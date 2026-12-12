@@ -8,6 +8,7 @@ const doc = @import("doc.zig");
 const layout = @import("layout.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
+const pdf_mod = @import("pdf.zig");
 const tags = @import("tags.zig");
 const chart = @import("chart.zig");
 const images = @import("images.zig");
@@ -346,6 +347,13 @@ pub const Page = struct {
     pub fn drawStroke(p: *Page, r: *gl.Renderer, d: *const doc.Doc, s: *doc.Stroke, th: *const theme.Theme, v: View) void {
         const o = p.strokeOrigin(d, s);
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
+        const paper0 = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
+        if (r.vec) |vv| {
+            ink.mesh(p.gpa, s.points, s.width, s.tool, &p.verts) catch return;
+            vv.mesh(p.verts.items, v.ox + o[0], v.oy + o[1], 1, paperInk(th, s.color, s.tool, paper0));
+            s.mesh_dirty = true;
+            return;
+        }
         if (s.mesh_dirty) {
             ink.mesh(p.gpa, s.points, s.width, s.tool, &p.verts) catch return;
             s.mesh.upload(p.verts.items);
@@ -444,7 +452,17 @@ pub const Page = struct {
                 if (b.attrs.page > 0) {
                     r.shadow(sr, th.crust.alpha(0.25), 3 * s, 8 * s);
                     const pimg: ?*const images.Img = if (p.images) |ims| ims.getPage(p.dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(rc.w)), @intFromFloat(@ceil(rc.h))) else null;
-                    if (pimg != null and pimg.?.tex != 0) r.imageQuad(sr, pimg.?.tex, 2 * s, 1) else r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
+                    if (r.vec) |vv| {
+                        var pb: [4096]u8 = undefined;
+                        const pw: u32 = @intFromFloat(@min(2400, @ceil(rc.w * 3)));
+                        const ph: u32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(pw)) * rc.h / @max(rc.w, 1)));
+                        if (images.pdfName(&pb, p.dir, b.attrs.media)) |path| {
+                            if (pdf_mod.render(path, b.attrs.page - 1, pw, ph)) |px| {
+                                defer pdf_mod.freePixels(px);
+                                vv.image(sr.x, sr.y, sr.w, sr.h, px, pw, ph, 2 * s, 1);
+                            } else |_| r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
+                        } else |_| {}
+                    } else if (pimg != null and pimg.?.tex != 0) r.imageQuad(sr, pimg.?.tex, 2 * s, 1) else r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
                     fg = th.subtext;
                     return;
                 }
@@ -456,7 +474,7 @@ pub const Page = struct {
                     defer line.deinit(p.gpa);
                     line.set(fonts, "Picture missing", fonts.fileFor(.sans, .{}, false), 11 * s);
                     fonts.draw(r, line.glyphs.items, sr.x + (sr.w - line.width) / 2, sr.y + sr.h / 2 + 4 * s, th.dim);
-                } else r.imageQuad(sr, img.tex, 8 * s, 1);
+                } else r.imageQuadPx(sr, img.tex, img.w, img.h, 8 * s, 1);
                 fg = th.subtext;
             },
             .table => p.drawTable(r, fonts, b, bi, l, th, x, y),

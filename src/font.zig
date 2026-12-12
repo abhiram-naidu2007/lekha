@@ -8,6 +8,7 @@ const c = @import("c");
 const sys = @import("sys.zig");
 const gl = @import("gl.zig");
 const theme = @import("theme.zig");
+const vecout = @import("vecout.zig");
 
 pub const Family = enum(u2) { sans, mono, display };
 
@@ -43,6 +44,7 @@ pub const Sized = struct {
     ft: c.FT_Face,
     hb: *c.hb_font_t,
     size: f32,
+    file: u32 = 0,
     /// colour bitmap fonts (emoji) come in fixed strikes and are scaled when drawn
     scale: f32 = 1,
     color: bool = false,
@@ -315,7 +317,7 @@ pub const Fonts = struct {
         const info = f.files.items[file];
         var ft: c.FT_Face = null;
         if (c.FT_New_Face(f.lib, info.path.ptr, info.index, &ft) != 0) return error.FreeType;
-        var sz: Sized = .{ .ft = ft, .hb = undefined, .size = size, .ascent = 0, .descent = 0 };
+        var sz: Sized = .{ .ft = ft, .hb = undefined, .size = size, .file = file, .ascent = 0, .descent = 0 };
         if (c.FT_HAS_COLOR(ft) and ft.*.num_fixed_sizes > 0) {
             // colour bitmaps: choose the strike closest above the wanted size
             var best: c_int = 0;
@@ -538,6 +540,7 @@ pub const Fonts = struct {
 
     /// Draws a shaped run. (x, baseline) is the pen position of the run start.
     pub fn draw(f: *Fonts, r: *gl.Renderer, glyphs: []const Shaped, x: f32, baseline: f32, col: theme.Color) void {
+        if (r.vec) |v| return f.drawVector(v, glyphs, x, baseline, col);
         for (glyphs) |s| {
             if (s.gid == 0) continue;
             // quarter-pixel positions: the glyph is rasterized shifted by the fraction
@@ -548,6 +551,31 @@ pub const Fonts = struct {
             const py = @round(baseline + s.y) - g.top;
             r.glyph(px, py, g.w, g.h, g.uv, col, g.rgba);
         }
+    }
+
+    fn drawVector(f: *Fonts, v: *vecout.Doc, glyphs: []const Shaped, x: f32, baseline: f32, col: theme.Color) void {
+        var ids: [256]u32 = undefined;
+        var xs: [256][2]f32 = undefined;
+        var i: usize = 0;
+        while (i < glyphs.len) {
+            const run_face = glyphs[i].face;
+            var n: usize = 0;
+            while (i < glyphs.len and glyphs[i].face == run_face and n < ids.len) : (i += 1) {
+                if (glyphs[i].gid == 0) continue;
+                ids[n] = glyphs[i].gid;
+                xs[n] = .{ x + glyphs[i].x, baseline + glyphs[i].y };
+                n += 1;
+            }
+            if (run_face >= f.sized.items.len) continue;
+            const sz = f.sized.items[run_face];
+            if (sz.color) continue;
+            const info = f.files.items[sz.file];
+            v.glyphRun(info.path, info.index, sz.size, ids[0..n], xs[0..n], col);
+        }
+    }
+
+    pub fn ftLib(f: *Fonts) c.FT_Library {
+        return f.lib;
     }
 
     pub fn deinit(f: *Fonts) void {

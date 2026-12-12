@@ -248,3 +248,7 @@ pub fn allText(gpa: std.mem.Allocator, path: []const u8, out: *std.ArrayList(u8)
         try out.append(gpa, '\n');
     }
 }
+
+pub fn freePixels(px: []u8) void {
+    alloc.free(px);
+}

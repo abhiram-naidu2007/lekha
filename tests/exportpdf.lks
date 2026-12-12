@@ -1,0 +1,12 @@
+# Export to PDF: real text with embedded fonts, ink as vectors, long notes split into A4 pages
+type Exported\n
+type First paragraph with some words.
+key Return
+key alt+p
+pen 450 300 520 340 600 300 640 360
+key alt+t
+gen 200 20
+exportpdf
+expecttoast pages)
+expectfile .exports/Exported.pdf %PDF-1.
+expectfile .exports/Exported.pdf Inter

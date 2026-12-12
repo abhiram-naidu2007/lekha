@@ -12,6 +12,7 @@ const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 const store = @import("store.zig");
 const page_mod = @import("page.zig");
+const vecout = @import("vecout.zig");
 const icons = @import("icons.zig");
 const fuzzy = @import("fuzzy.zig");
 const tags_mod = @import("tags.zig");
@@ -153,6 +154,7 @@ pub const Cmd = enum {
     color_purple,
     color_grey,
     color_none,
+    export_pdf,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -260,6 +262,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .color_purple, .name = "Text colour: purple", .keys = "" },
     .{ .cmd = .color_grey, .name = "Text colour: grey", .keys = "" },
     .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
+    .{ .cmd = .export_pdf, .name = "Export note as PDF", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -1752,6 +1755,112 @@ pub const App = struct {
         if (sys.getenv("LEKHA_DIR")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/.exports", .{d}) catch "";
         const home = sys.getenv("HOME") orelse "/tmp";
         return std.fmt.bufPrint(buf, "{s}/Pictures/Lekha", .{home}) catch "";
+    }
+
+    fn pdfDir(buf: []u8) []const u8 {
+        if (sys.getenv("LEKHA_DIR")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/.exports", .{d}) catch "";
+        const home = sys.getenv("HOME") orelse "/tmp";
+        return std.fmt.bufPrint(buf, "{s}/Documents/Lekha exports", .{home}) catch "";
+    }
+
+    pub fn exportPdf(a: *App) void {
+        if (!vecout.available()) return a.say("PDF export needs cairo (libcairo2)");
+        var db: [1024]u8 = undefined;
+        const dir = pdfDir(&db);
+        sys.makePath(dir) catch return a.say("Cannot make the export folder");
+        var stem_b: [96]u8 = undefined;
+        var sn: usize = 0;
+        const name = if (a.d.title().len > 0) a.d.title() else "note";
+        for (name) |ch_| {
+            if (sn >= 60) break;
+            if (std.ascii.isAlphanumeric(ch_) or ch_ == '-' or ch_ == '_' or ch_ >= 0x80) {
+                stem_b[sn] = ch_;
+                sn += 1;
+            } else if ((ch_ == ' ' or ch_ == '.') and sn > 0 and stem_b[sn - 1] != ' ') {
+                stem_b[sn] = ' ';
+                sn += 1;
+            }
+        }
+        while (sn > 0 and (stem_b[sn - 1] == ' ' or !std.unicode.utf8ValidateSlice(stem_b[0..sn]))) sn -= 1;
+        const stem = if (sn > 0) stem_b[0..sn] else "note";
+        var pb: [1300]u8 = undefined;
+        var path: [:0]const u8 = std.fmt.bufPrintSentinel(&pb, "{s}/{s}.pdf", .{ dir, stem }, 0) catch return;
+        var n: u32 = 2;
+        while (sys.exists(path) and n < 1000) : (n += 1) path = std.fmt.bufPrintSentinel(&pb, "{s}/{s} {d}.pdf", .{ dir, stem, n }, 0) catch return;
+        var tb: [256]u8 = undefined;
+        const title_z = std.fmt.bufPrintSentinel(&tb, "{s}", .{name[0..@min(name.len, 200)]}, 0) catch "note";
+
+        const w_pt: f64 = 595.28;
+        const h_pt: f64 = 841.89;
+        const margin: f64 = 54;
+        const saved_zoom = a.zoom;
+        a.zoom = 1;
+        a.syncInk();
+        const cw = a.u(640);
+        a.page.sync(&a.eng, &a.d, cw, a.scale);
+        defer {
+            a.zoom = saved_zoom;
+            a.syncInk();
+            a.page.reset();
+            a.needs_frame = true;
+        }
+        const k: f64 = (w_pt - 2 * margin) / cw;
+        const ch: f32 = @floatCast((h_pt - 2 * margin) / k);
+        const tops = a.page.tops.items;
+        var bottom: f32 = tops[tops.len - 1];
+        for (a.d.strokes.items) |*s| {
+            const o = a.page.strokeOrigin(&a.d, s);
+            bottom = @max(bottom, o[1] + s.bounds.y + s.bounds.h);
+        }
+        const out = vecout.Doc.open(a.gpa, path, w_pt, h_pt, title_z, a.fonts.ftLib()) catch return a.say("Cannot write the PDF");
+        const light = theme.Theme.light;
+        a.r.vec = out;
+        var top: f32 = 0;
+        var pages: u32 = 0;
+        while (top < bottom - 1 and pages < 2000) : (pages += 1) {
+            var next = top + ch;
+            if (next < bottom) {
+                var best: f32 = 0;
+                for (tops) |t| if (t > top + ch * 0.55 and t <= next) {
+                    best = t;
+                };
+                if (best > 0) next = best;
+            }
+            out.beginPage(margin, k, cw, next - top, top, light.bg.alpha(0), w_pt, h_pt);
+            const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
+            a.page.draw(a.r, a.fonts, &a.d, &light, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
+            out.endPage();
+            top = next;
+        }
+        a.r.vec = null;
+        if (!out.close()) return a.say("The PDF could not be finished");
+        var mb: [1400]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Saved {s}.pdf ({d} page{s}) in {s}", .{ std.fs.path.stem(path), pages, if (pages == 1) "" else "s", dir }) catch "PDF saved");
+        if (sys.getenv("LEKHA_DIR") == null) {
+            var cb: [1500]u8 = undefined;
+            const cmdline = std.fmt.bufPrintSentinel(&cb, "xdg-open {s} >/dev/null 2>&1 &", .{shellQuote(path, &db)}, 0) catch return;
+            _ = c.system(cmdline.ptr);
+        }
+    }
+
+    fn shellQuote(s: []const u8, buf: []u8) []const u8 {
+        var n: usize = 0;
+        if (n < buf.len) buf[n] = '\'';
+        n += 1;
+        for (s) |ch| {
+            if (ch == '\'') {
+                for ("'\\''") |q| {
+                    if (n < buf.len) buf[n] = q;
+                    n += 1;
+                }
+            } else {
+                if (n < buf.len) buf[n] = ch;
+                n += 1;
+            }
+        }
+        if (n < buf.len) buf[n] = '\'';
+        n += 1;
+        return buf[0..@min(n, buf.len)];
     }
 
     fn exportChart(a: *App) void {
@@ -3891,6 +4000,7 @@ pub const App = struct {
             .color_purple => a.setTextColor(6),
             .color_grey => a.setTextColor(7),
             .color_none => a.setTextColor(0),
+            .export_pdf => a.exportPdf(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {

@@ -6,6 +6,7 @@
 //!          so ink is never re-rasterized and stays sharp at every zoom
 //! The window framebuffer has 4x MSAA for ink edges. Colours are premultiplied.
 const std = @import("std");
+const vecout = @import("vecout.zig");
 const c = @import("c");
 const theme = @import("theme.zig");
 const Color = theme.Color;
@@ -362,6 +363,7 @@ pub const Renderer = struct {
     stream: std.ArrayList([2]f32) = .empty,
     cmds: std.ArrayList(Cmd) = .empty,
     svg: ?*Svg = null,
+    vec: ?*vecout.Doc = null,
     width: f32 = 1,
     height: f32 = 1,
     image: c.GLuint = 0,
@@ -481,6 +483,7 @@ pub const Renderer = struct {
     pub fn rect(r: *Renderer, x: f32, y: f32, w: f32, h: f32, col: Color, radius: f32) void {
         if (col.a <= 0) return;
         if (r.svg) |s| s.rect(x, y, w, h, col, radius, null, 0);
+        if (r.vec) |v| v.rect(x, y, w, h, col, radius, null, 0);
         r.pushQuad(.{ .rect = .{ x, y, w, h }, .color = col.pack(), .params = .{ radius, 0, 0, 0 } }, 0);
     }
 
@@ -490,6 +493,7 @@ pub const Renderer = struct {
 
     pub fn border(r: *Renderer, rc: Rect, fill: Color, line: Color, width: f32, radius: f32) void {
         if (r.svg) |s| s.rect(rc.x, rc.y, rc.w, rc.h, fill, radius, line, width);
+        if (r.vec) |v| v.rect(rc.x, rc.y, rc.w, rc.h, fill, radius, line, width);
         r.pushQuad(.{ .rect = .{ rc.x, rc.y, rc.w, rc.h }, .color = fill.pack(), .bcolor = line.pack(), .params = .{ radius, width, 0, 0 } }, 0);
     }
 
@@ -499,6 +503,17 @@ pub const Renderer = struct {
 
     pub fn glyph(r: *Renderer, x: f32, y: f32, w: f32, h: f32, uv: [4]f32, col: Color, rgba: bool) void {
         r.pushQuad(.{ .rect = .{ x, y, w, h }, .uv = uv, .color = col.pack(), .params = .{ 0, 0, if (rgba) 2 else 1, 0 } }, 0);
+    }
+
+    pub fn imageQuadPx(r: *Renderer, rc: Rect, tex: c.GLuint, pw: u32, ph: u32, radius: f32, opacity: f32) void {
+        if (r.vec) |v| {
+            if (readTexture(r.gpa, tex, pw, ph)) |px| {
+                defer r.gpa.free(px);
+                v.image(rc.x, rc.y, rc.w, rc.h, px, pw, ph, radius, opacity);
+            } else |_| {}
+            return;
+        }
+        r.imageQuad(rc, tex, radius, opacity);
     }
 
     pub fn imageQuad(r: *Renderer, rc: Rect, tex: c.GLuint, radius: f32, opacity: f32) void {
@@ -533,6 +548,7 @@ pub const Renderer = struct {
     pub fn streamMesh(r: *Renderer, verts: []const [2]f32, tx: f32, ty: f32, scale: f32, col: Color, fill: Fill) void {
         if (verts.len == 0) return;
         if (r.svg) |s| s.mesh(verts, tx, ty, scale, col);
+        if (r.vec) |v| v.mesh(verts, tx, ty, scale, col);
         const start: u32 = @intCast(r.stream.items.len);
         r.stream.appendSlice(r.gpa, verts) catch return;
         const p = col.pack();
@@ -794,3 +810,20 @@ pub const Offscreen = struct {
         return px;
     }
 };
+
+pub fn readTexture(gpa: std.mem.Allocator, tex: c.GLuint, w: u32, h: u32) ![]u8 {
+    if (tex == 0 or w == 0 or h == 0) return error.Empty;
+    var prev: c.GLint = 0;
+    c.glGetIntegerv(c.GL_FRAMEBUFFER_BINDING, &prev);
+    var fbo: c.GLuint = 0;
+    c.glGenFramebuffers(1, &fbo);
+    defer c.glDeleteFramebuffers(1, &fbo);
+    c.glBindFramebuffer(c.GL_FRAMEBUFFER, fbo);
+    defer c.glBindFramebuffer(c.GL_FRAMEBUFFER, @intCast(prev));
+    c.glFramebufferTexture2D(c.GL_FRAMEBUFFER, c.GL_COLOR_ATTACHMENT0, c.GL_TEXTURE_2D, tex, 0);
+    if (c.glCheckFramebufferStatus(c.GL_FRAMEBUFFER) != c.GL_FRAMEBUFFER_COMPLETE) return error.Fbo;
+    const px = try gpa.alloc(u8, @as(usize, w) * h * 4);
+    c.glPixelStorei(c.GL_PACK_ALIGNMENT, 1);
+    c.glReadPixels(0, 0, @intCast(w), @intCast(h), c.GL_RGBA, c.GL_UNSIGNED_BYTE, px.ptr);
+    return px;
+}

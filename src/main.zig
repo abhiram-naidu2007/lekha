@@ -776,6 +776,8 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const body = sys.readFile(gpa, p, 64 << 20) catch fail(ln_no, "cannot read", p);
                 defer gpa.free(body);
                 if (std.mem.count(u8, body, rest[fsp + 1 ..]) == 0) fail(ln_no, "file lacks", rest[fsp + 1 ..]);
+            } else if (std.mem.eql(u8, cmd, "exportpdf")) {
+                a.exportPdf();
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {
