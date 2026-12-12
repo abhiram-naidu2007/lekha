@@ -1,0 +1,59 @@
+# Headless editing test: lekha --render OUT.png --script tests/editing.lks (LEKHA_DIR set to a temp dir)
+type Title line
+key Return
+expectkind 0 p
+type [] milk
+expectkind 1 check
+expect 1 milk
+key Return
+type eggs
+expectkind 2 check
+key Return
+key Return
+expectkind 3 p
+type Some **bold** text
+expect 3 Some bold text
+key ctrl+z
+expect 3 Some bold
+key ctrl+z
+expect 3 Some **bold**
+key ctrl+shift+z
+key ctrl+shift+z
+expect 3 Some bold text
+key Return
+type # Heading
+expectkind 4 h1
+expect 4 Heading
+key Home
+key BackSpace
+expectkind 4 p
+key BackSpace
+expect 3 Some bold textHeading
+expectblocks 4
+key ctrl+Delete
+expect 3 Some bold text
+key Return
+type 1. one
+key Return
+type two
+expectkind 5 number
+paste alpha\nbeta\ngamma
+expectblocks 8
+expect 7 gamma
+key ctrl+a
+key BackSpace
+expectblocks 1
+expect 0 
+key ctrl+z
+expectblocks 8
+key ctrl+End
+type snake_case_word and 2*3*4
+expect 7 gammasnake_case_word and 2*3*4
+pen 500 500 560 470 620 520
+expectstrokes 1
+key alt+e
+drag 520 480 600 520
+expectstrokes 0
+key ctrl+z
+expectstrokes 1
+save

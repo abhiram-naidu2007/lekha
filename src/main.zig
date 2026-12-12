@@ -1,0 +1,379 @@
+//! lekha: notes with text, ink and (later) diagrams on one page.
+//!
+//!   lekha                         open the window
+//!   lekha --render OUT.png [--size WxH] [--scale S] [--script FILE]
+//!                                 draw headless (EGL surfaceless) and write a PNG; the script
+//!                                 drives the app like a user would, for tests
+//!
+//! Notes live in $LEKHA_DIR, or ~/Documents/Notes.
+const std = @import("std");
+const c = @import("c");
+pub const sys = @import("sys.zig");
+pub const theme = @import("theme.zig");
+pub const gl = @import("gl.zig");
+pub const font = @import("font.zig");
+pub const doc = @import("doc.zig");
+pub const layout = @import("layout.zig");
+pub const ink = @import("ink.zig");
+pub const store = @import("store.zig");
+pub const page = @import("page.zig");
+pub const app = @import("app.zig");
+pub const wl = @import("wl.zig");
+
+fn usage() noreturn {
+    std.debug.print("usage: lekha [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
+    std.process.exit(2);
+}
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    _ = c.setlocale(c.LC_ALL, "");
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+
+    var render_out: ?[]const u8 = null;
+    var script: ?[]const u8 = null;
+    var w: u32 = 1200;
+    var h: u32 = 780;
+    var scale: f32 = 1;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--render")) {
+            render_out = nextArg(args, &i);
+        } else if (std.mem.eql(u8, a, "--script")) {
+            script = nextArg(args, &i);
+        } else if (std.mem.eql(u8, a, "--size")) {
+            const s = nextArg(args, &i);
+            const x = std.mem.indexOfScalar(u8, s, 'x') orelse usage();
+            w = std.fmt.parseInt(u32, s[0..x], 10) catch usage();
+            h = std.fmt.parseInt(u32, s[x + 1 ..], 10) catch usage();
+        } else if (std.mem.eql(u8, a, "--scale")) {
+            scale = std.fmt.parseFloat(f32, nextArg(args, &i)) catch usage();
+        } else usage();
+    }
+
+    if (render_out) |out| return headless(gpa, out, script, w, h, scale);
+    try wl.run(gpa);
+}
+
+fn nextArg(list: []const [:0]const u8, k: *usize) []const u8 {
+    k.* += 1;
+    if (k.* >= list.len) usage();
+    return list[k.*];
+}
+
+fn settle(a: *app.App, w: u32, h: u32, s: f32) void {
+    // the first frame lays out; let smooth scrolling come to rest
+    var k: u32 = 0;
+    while (k < 30) : (k += 1) {
+        a.frame(@floatFromInt(w), @floatFromInt(h), s);
+        if (!a.anim) break;
+    }
+}
+
+fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u32, h0: u32, scale: f32) !void {
+    var egl = try gl.Egl.init(null);
+    defer egl.deinit();
+    var w = w0;
+    var h = h0;
+    var r = try gl.Renderer.init(gpa);
+    defer r.deinit();
+    const fonts = try font.Fonts.init(gpa);
+    defer fonts.deinit();
+    const a = try app.App.init(gpa, fonts, &r, null);
+    defer a.deinit();
+    a.focused = true;
+
+    var off = gl.Offscreen.init(@intCast(w), @intCast(h));
+    settle(a, w, h, scale);
+
+    if (script) |path| {
+        const data = try sys.readFile(gpa, path, 1 << 22);
+        defer gpa.free(data);
+        var lines = std.mem.splitScalar(u8, data, '\n');
+        var ln_no: u32 = 0;
+        while (lines.next()) |raw| {
+            ln_no += 1;
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            const sp = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
+            const cmd = line[0..sp];
+            const rest = if (sp < line.len) line[sp + 1 ..] else "";
+            var nums: [64]f32 = undefined;
+            var nn: usize = 0;
+            {
+                var it = std.mem.tokenizeAny(u8, rest, " ,");
+                while (it.next()) |t| {
+                    if (nn == nums.len) break;
+                    nums[nn] = std.fmt.parseFloat(f32, t) catch break;
+                    nn += 1;
+                }
+            }
+            if (std.mem.eql(u8, cmd, "type")) {
+                // the rest of the line, verbatim; \n is Enter
+                var k: usize = 0;
+                while (k < rest.len) {
+                    if (rest[k] == '\\' and k + 1 < rest.len and rest[k + 1] == 'n') {
+                        a.key(c.XKB_KEY_Return, "", .{});
+                        k += 2;
+                        continue;
+                    }
+                    const n = std.unicode.utf8ByteSequenceLength(rest[k]) catch 1;
+                    const s = rest[k..@min(rest.len, k + n)];
+                    const cp = std.unicode.utf8Decode(s) catch ' ';
+                    a.key(c.xkb_utf32_to_keysym(cp), s, .{});
+                    k += n;
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                }
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "key")) {
+                // key ctrl+shift+Left [count]
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                const combo = it.next() orelse continue;
+                const count = std.fmt.parseInt(u32, it.next() orelse "1", 10) catch 1;
+                var mods: app.Mods = .{};
+                var parts = std.mem.splitScalar(u8, combo, '+');
+                var name: []const u8 = "";
+                while (parts.next()) |p| {
+                    if (std.mem.eql(u8, p, "ctrl")) {
+                        mods.ctrl = true;
+                    } else if (std.mem.eql(u8, p, "shift")) {
+                        mods.shift = true;
+                    } else if (std.mem.eql(u8, p, "alt")) {
+                        mods.alt = true;
+                    } else name = p;
+                }
+                var zbuf: [64]u8 = undefined;
+                const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{name}, 0) catch continue;
+                const sym = c.xkb_keysym_from_name(z.ptr, c.XKB_KEYSYM_NO_FLAGS);
+                if (sym == 0) fail(ln_no, "unknown key", name);
+                var k: u32 = 0;
+                while (k < count) : (k += 1) {
+                    a.key(sym, "", mods);
+                    settle(a, w, h, scale);
+                }
+            } else if (std.mem.eql(u8, cmd, "move") and nn >= 2) {
+                a.pointerMove(nums[0], nums[1]);
+                settle(a, w, h, scale);
+            } else if ((std.mem.eql(u8, cmd, "click") or std.mem.eql(u8, cmd, "shiftclick")) and nn >= 2) {
+                a.clicked.time = 0;
+                a.pointerMove(nums[0], nums[1]);
+                a.button(.left, true, .{ .shift = cmd[0] == 's' });
+                a.button(.left, false, .{});
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "dblclick") and nn >= 2) {
+                a.clicked.time = 0;
+                a.pointerMove(nums[0], nums[1]);
+                a.button(.left, true, .{});
+                a.button(.left, false, .{});
+                a.button(.left, true, .{});
+                a.button(.left, false, .{});
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "drag") and nn >= 4) {
+                // drag x0 y0 x1 y1 [...]: a mouse path with the button held
+                a.clicked.time = 0;
+                a.pointerMove(nums[0], nums[1]);
+                a.button(.left, true, .{});
+                walk(a, nums[0..nn], false);
+                a.button(.left, false, .{});
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "pen") and nn >= 4) {
+                // pen x0 y0 x1 y1 [...]: a tablet pen, pressure rising then falling
+                a.penDown(.pen, nums[0], nums[1], 0.3);
+                walk(a, nums[0..nn], true);
+                a.penUp();
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "scroll") and nn >= 1) {
+                a.scrollBy(0, nums[0], false);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "paste")) {
+                var buf: std.ArrayList(u8) = .empty;
+                defer buf.deinit(gpa);
+                var k: usize = 0;
+                while (k < rest.len) : (k += 1) {
+                    if (rest[k] == '\\' and k + 1 < rest.len and rest[k + 1] == 'n') {
+                        try buf.append(gpa, '\n');
+                        k += 1;
+                    } else try buf.append(gpa, rest[k]);
+                }
+                a.paste(buf.items);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "copy")) {
+                a.key(c.XKB_KEY_c, "", .{ .ctrl = true });
+            } else if (std.mem.eql(u8, cmd, "pasteclip")) {
+                const t = a.takeClipboard() orelse fail(ln_no, "clipboard empty", "");
+                defer gpa.free(t);
+                a.paste(t);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "size") and nn >= 2) {
+                w = @intFromFloat(nums[0]);
+                h = @intFromFloat(nums[1]);
+                off = gl.Offscreen.init(@intCast(w), @intCast(h));
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "theme")) {
+                const td = sys.readFile(gpa, rest, 1 << 20) catch fail(ln_no, "cannot read", rest);
+                defer gpa.free(td);
+                a.th = theme.parse(gpa, td);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "bench") and nn >= 1) {
+                // bench N: N frames while scrolling through the note; prints frame times
+                const frames: u32 = @intFromFloat(nums[0]);
+                var times: std.ArrayList(f64) = .empty;
+                defer times.deinit(gpa);
+                var k: u32 = 0;
+                while (k < frames) : (k += 1) {
+                    a.scrollBy(0, 37, false);
+                    const t0 = nowNs();
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                    c.glFinish();
+                    try times.append(gpa, @as(f64, @floatFromInt(nowNs() - t0)) / 1e6);
+                }
+                std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
+                const n = times.items.len;
+                std.debug.print("bench: {d} blocks, {d} strokes, {d} frames: median {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms\n", .{ a.d.blocks.items.len, a.d.strokes.items.len, n, times.items[n / 2], times.items[n * 95 / 100], times.items[n - 1] });
+            } else if (std.mem.eql(u8, cmd, "benchtype") and nn >= 1) {
+                // benchtype N: N keystrokes, each with its frame; prints keystroke-to-pixels times
+                const count: u32 = @intFromFloat(nums[0]);
+                var times: std.ArrayList(f64) = .empty;
+                defer times.deinit(gpa);
+                var k: u32 = 0;
+                while (k < count) : (k += 1) {
+                    const t0 = nowNs();
+                    if (k % 20 == 19) a.key(c.XKB_KEY_Return, "", .{}) else a.key(c.XKB_KEY_a, "a", .{});
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                    c.glFinish();
+                    try times.append(gpa, @as(f64, @floatFromInt(nowNs() - t0)) / 1e6);
+                }
+                std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
+                const n = times.items.len;
+                std.debug.print("benchtype: {d} blocks, {d} keys: median {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms\n", .{ a.d.blocks.items.len, n, times.items[n / 2], times.items[n * 95 / 100], times.items[n - 1] });
+            } else if (std.mem.eql(u8, cmd, "gen") and nn >= 2) {
+                // gen BLOCKS STROKES: a big note, for benchmarks
+                const blocks: u32 = @intFromFloat(nums[0]);
+                const strokes: u32 = @intFromFloat(nums[1]);
+                var buf: std.ArrayList(u8) = .empty;
+                defer buf.deinit(gpa);
+                var k: u32 = 0;
+                while (k < blocks) : (k += 1) {
+                    try buf.print(gpa, "Paragraph {d}: the quick brown fox jumps over the lazy dog, then writes notes about café prices, ünïcode and emoji 🦊 for a while longer.\n", .{k});
+                }
+                a.paste(buf.items);
+                k = 0;
+                while (k < strokes) : (k += 1) {
+                    const y = 80 + @as(f32, @floatFromInt(k % 400)) * 1.5;
+                    const x = 420 + @as(f32, @floatFromInt((k * 37) % 300));
+                    a.setTool(.pen);
+                    a.scrollBy(0, if (k % 400 == 0) 900 else 0, false);
+                    a.penDown(.pen, x, y, 0.5);
+                    var j: u32 = 0;
+                    while (j < 40) : (j += 1) a.penMove(x + @as(f32, @floatFromInt(j)) * 2, y + @sin(@as(f32, @floatFromInt(j)) * 0.4) * 8, 0.6);
+                    a.penUp();
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                }
+                a.setTool(.text);
+                a.scrollBy(0, -1e9, false);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "save")) {
+                a.saveNow();
+            } else if (std.mem.eql(u8, cmd, "shot")) {
+                settle(a, w, h, scale);
+                try writePng(gpa, &off, rest);
+            } else if (std.mem.eql(u8, cmd, "expect")) {
+                // expect <block> <text>: stop with an error when the block's text differs
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = it.rest();
+                const got = if (bi < a.d.blocks.items.len) a.d.blocks.items[bi].text.items else "<none>";
+                if (!std.mem.eql(u8, got, want)) {
+                    std.log.err("script line {d}: block {d} is \"{s}\", expected \"{s}\"", .{ ln_no, bi, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectkind")) {
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = it.rest();
+                const got = if (bi < a.d.blocks.items.len) @tagName(a.d.blocks.items[bi].attrs.kind) else "<none>";
+                if (!std.mem.eql(u8, got, want)) {
+                    std.log.err("script line {d}: block {d} is {s}, expected {s}", .{ ln_no, bi, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectblocks") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.d.blocks.items.len != want) {
+                    std.log.err("script line {d}: {d} blocks, expected {d}", .{ ln_no, a.d.blocks.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectstrokes") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.d.strokes.items.len != want) {
+                    std.log.err("script line {d}: {d} strokes, expected {d}", .{ ln_no, a.d.strokes.items.len, want });
+                    std.process.exit(1);
+                }
+            } else fail(ln_no, "unknown command", cmd);
+        }
+    }
+    settle(a, w, h, scale);
+    try writePng(gpa, &off, out);
+}
+
+fn nowNs() i64 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+    return @as(i64, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+}
+
+fn fail(ln: u32, what: []const u8, arg: []const u8) noreturn {
+    std.log.err("script line {d}: {s} {s}", .{ ln, what, arg });
+    std.process.exit(2);
+}
+
+/// Walks the pointer (or pen) along a polyline in small steps, like real input events.
+fn walk(a: *app.App, pts: []const f32, pen: bool) void {
+    const n = pts.len / 2;
+    var total: f32 = 0;
+    var k: usize = 1;
+    while (k < n) : (k += 1) total += std.math.hypot(pts[2 * k] - pts[2 * k - 2], pts[2 * k + 1] - pts[2 * k - 1]);
+    var done: f32 = 0;
+    k = 1;
+    while (k < n) : (k += 1) {
+        const x0 = pts[2 * k - 2];
+        const y0 = pts[2 * k - 1];
+        const x1 = pts[2 * k];
+        const y1 = pts[2 * k + 1];
+        const len = std.math.hypot(x1 - x0, y1 - y0);
+        const steps: u32 = @max(1, @as(u32, @intFromFloat(len / 4)));
+        var s: u32 = 1;
+        while (s <= steps) : (s += 1) {
+            const t = @as(f32, @floatFromInt(s)) / @as(f32, @floatFromInt(steps));
+            const x = x0 + (x1 - x0) * t;
+            const y = y0 + (y1 - y0) * t;
+            if (pen) {
+                const f = (done + len * t) / @max(total, 1);
+                a.penMove(x, y, 0.3 + 0.6 * @sin(f * std.math.pi));
+            } else a.pointerMove(x, y);
+        }
+        done += len;
+    }
+}
+
+fn writePng(gpa: std.mem.Allocator, off: *gl.Offscreen, path: []const u8) !void {
+    const px = try off.read(gpa);
+    defer gpa.free(px);
+    var img: c.png_image = std.mem.zeroes(c.png_image);
+    img.version = c.PNG_IMAGE_VERSION;
+    img.width = @intCast(off.w);
+    img.height = @intCast(off.h);
+    img.format = c.PNG_FORMAT_RGBA;
+    // the window is opaque
+    var k: usize = 3;
+    while (k < px.len) : (k += 4) px[k] = 255;
+    var zbuf: [4096]u8 = undefined;
+    const z = try std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0);
+    if (c.png_image_write_to_file(&img, z.ptr, 0, px.ptr, 0, null) == 0) return error.PngWrite;
+}
+
+test {
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(app.App);
+    std.testing.refAllDecls(page.Page);
+}

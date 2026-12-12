@@ -1,0 +1,547 @@
+//! The note: a flat list of blocks (paragraphs, headings, list items, checklists, quotes, code)
+//! with inline styles, plus ink strokes that float over the page.
+//!
+//! Design rules learnt from other editors:
+//! - Block types are semantic; the theme decides the look. No styles, no direct fonts: nothing
+//!   invisible can stick to text (Word, LibreOffice).
+//! - Styles are one byte per text byte. Typing takes the style of the character before the
+//!   caret, except code and links, which do not grow at their end (Emacs' stickiness,
+//!   ProseMirror's `inclusive`).
+//! - List numbers come from structure, never stored, so they are always right.
+//! - Every stroke is pinned to a block (block id + offset). Editing text above moves the ink
+//!   with its paragraph; ink never pushes text, so there are no layout feedback loops
+//!   (LibreOffice's anchored frames).
+//! - Every change is an invertible operation; undo replays inverses (one history for text and
+//!   ink).
+const std = @import("std");
+const sys = @import("sys.zig");
+const theme = @import("theme.zig");
+const font = @import("font.zig");
+const gl = @import("gl.zig");
+
+pub const Kind = enum(u8) {
+    p,
+    h1,
+    h2,
+    h3,
+    bullet,
+    number,
+    check,
+    quote,
+    code,
+
+    pub fn isList(k: Kind) bool {
+        return k == .bullet or k == .number or k == .check;
+    }
+    pub fn tag(k: Kind) []const u8 {
+        return @tagName(k);
+    }
+};
+
+pub const Attrs = struct {
+    kind: Kind = .p,
+    indent: u8 = 0,
+    checked: bool = false,
+};
+
+pub const Block = struct {
+    id: u64,
+    attrs: Attrs = .{},
+    text: std.ArrayList(u8) = .empty,
+    styles: std.ArrayList(u8) = .empty,
+    /// bumped on every change; layout caches compare it
+    version: u32 = 0,
+
+    pub fn deinit(b: *Block, gpa: std.mem.Allocator) void {
+        b.text.deinit(gpa);
+        b.styles.deinit(gpa);
+    }
+    pub fn len(b: *const Block) u32 {
+        return @intCast(b.text.items.len);
+    }
+};
+
+pub const Tool = enum(u8) { pen, marker };
+
+pub const Point = struct { x: f32, y: f32, p: f32 };
+
+pub const Stroke = struct {
+    id: u64,
+    /// pinned to this block; (x, y) is the stroke origin relative to the block's top-left
+    /// corner of the text column
+    block: u64,
+    x: f32,
+    y: f32,
+    tool: Tool = .pen,
+    color: theme.Ink = .ink,
+    width: f32 = 2.2,
+    /// points relative to the origin; p is pressure 0..1
+    points: []Point,
+    /// bounds of the points (relative to the origin), widened by the stroke radius
+    bounds: gl.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    mesh: gl.Mesh = .{},
+    mesh_dirty: bool = true,
+
+    pub fn computeBounds(s: *Stroke) void {
+        if (s.points.len == 0) return;
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        var x1: f32 = -std.math.inf(f32);
+        var y1: f32 = -std.math.inf(f32);
+        for (s.points) |p| {
+            x0 = @min(x0, p.x);
+            y0 = @min(y0, p.y);
+            x1 = @max(x1, p.x);
+            y1 = @max(y1, p.y);
+        }
+        const r = s.width * (if (s.tool == .marker) @as(f32, 4) else 1.2);
+        s.bounds = .{ .x = x0 - r, .y = y0 - r, .w = x1 - x0 + 2 * r, .h = y1 - y0 + 2 * r };
+    }
+};
+
+pub const Pos = struct {
+    block: u32,
+    off: u32,
+    pub fn lt(a: Pos, b: Pos) bool {
+        return a.block < b.block or (a.block == b.block and a.off < b.off);
+    }
+    pub fn eql(a: Pos, b: Pos) bool {
+        return a.block == b.block and a.off == b.off;
+    }
+};
+
+/// One invertible change. Text is copied into the op, so undo needs nothing else.
+pub const Op = union(enum) {
+    /// replace bytes [at, at+old.len) of block `id` with `new`; styles travel with the bytes
+    text: struct { id: u64, at: u32, old: []u8, old_st: []u8, new: []u8, new_st: []u8 },
+    /// insert a whole block at index
+    insert: struct { index: u32, block: Saved },
+    /// remove the block at index (saved for undo)
+    remove: struct { index: u32, block: Saved },
+    attrs: struct { id: u64, old: Attrs, new: Attrs },
+    add_stroke: struct { stroke: SavedStroke },
+    del_stroke: struct { stroke: SavedStroke },
+    /// re-pin a stroke (when its block goes away)
+    pin: struct { id: u64, old_block: u64, old_x: f32, old_y: f32, new_block: u64, new_x: f32, new_y: f32 },
+};
+
+pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []u8 };
+pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point };
+
+pub const TxnKind = enum { typing, other };
+
+pub const Txn = struct {
+    ops: std.ArrayList(Op) = .empty,
+    before: Sel,
+    after: Sel,
+    kind: TxnKind = .other,
+    time: i64 = 0,
+};
+
+pub const Sel = struct {
+    anchor: Pos = .{ .block = 0, .off = 0 },
+    head: Pos = .{ .block = 0, .off = 0 },
+    pub fn caret(p: Pos) Sel {
+        return .{ .anchor = p, .head = p };
+    }
+    pub fn empty(s: Sel) bool {
+        return s.anchor.eql(s.head);
+    }
+    pub fn start(s: Sel) Pos {
+        return if (s.anchor.lt(s.head)) s.anchor else s.head;
+    }
+    pub fn end(s: Sel) Pos {
+        return if (s.anchor.lt(s.head)) s.head else s.anchor;
+    }
+};
+
+pub const Doc = struct {
+    gpa: std.mem.Allocator,
+    blocks: std.ArrayList(Block) = .empty,
+    strokes: std.ArrayList(Stroke) = .empty,
+    undo: std.ArrayList(Txn) = .empty,
+    redo: std.ArrayList(Txn) = .empty,
+    cur: ?Txn = null,
+    /// bumped on every change (autosave, list previews)
+    version: u64 = 0,
+    saved_version: u64 = 0,
+    /// bumped when strokes change (layout of the page height)
+    ink_version: u64 = 0,
+
+    pub fn init(gpa: std.mem.Allocator) Doc {
+        return .{ .gpa = gpa };
+    }
+
+    /// A new note has one empty paragraph.
+    pub fn initEmpty(gpa: std.mem.Allocator) !Doc {
+        var d = Doc.init(gpa);
+        try d.blocks.append(gpa, .{ .id = sys.newId() });
+        return d;
+    }
+
+    pub fn deinit(d: *Doc) void {
+        for (d.blocks.items) |*b| b.deinit(d.gpa);
+        d.blocks.deinit(d.gpa);
+        for (d.strokes.items) |*s| {
+            s.mesh.deinit();
+            d.gpa.free(s.points);
+        }
+        d.strokes.deinit(d.gpa);
+        if (d.cur) |*t| freeTxn(d.gpa, t);
+        for (d.undo.items) |*t| freeTxn(d.gpa, t);
+        for (d.redo.items) |*t| freeTxn(d.gpa, t);
+        d.undo.deinit(d.gpa);
+        d.redo.deinit(d.gpa);
+    }
+
+    pub fn dirty(d: *const Doc) bool {
+        return d.version != d.saved_version;
+    }
+
+    pub fn indexOf(d: *const Doc, id: u64) ?u32 {
+        for (d.blocks.items, 0..) |b, i| if (b.id == id) return @intCast(i);
+        return null;
+    }
+
+    pub fn strokeIndex(d: *const Doc, id: u64) ?usize {
+        for (d.strokes.items, 0..) |s, i| if (s.id == id) return i;
+        return null;
+    }
+
+    // ------------------------------------------------------------ transactions
+
+    pub fn begin(d: *Doc, sel: Sel, kind: TxnKind) void {
+        const now = sys.nowMs();
+        if (d.cur != null) return;
+        // consecutive typing within a second joins the last transaction (one undo per burst)
+        if (kind == .typing and d.undo.items.len > 0) {
+            const last = &d.undo.items[d.undo.items.len - 1];
+            if (last.kind == .typing and now - last.time < 1000 and last.after.head.eql(sel.head) and d.redo.items.len == 0) {
+                d.cur = d.undo.pop().?;
+                d.cur.?.time = now;
+                return;
+            }
+        }
+        d.cur = .{ .before = sel, .after = sel, .kind = kind, .time = now };
+    }
+
+    pub fn commit(d: *Doc, sel: Sel) void {
+        var t = d.cur orelse return;
+        d.cur = null;
+        if (t.ops.items.len == 0) {
+            freeTxn(d.gpa, &t);
+            return;
+        }
+        t.after = sel;
+        d.undo.append(d.gpa, t) catch freeTxn(d.gpa, &t);
+        for (d.redo.items) |*r| freeTxn(d.gpa, r);
+        d.redo.clearRetainingCapacity();
+        // keep history bounded
+        if (d.undo.items.len > 2000) {
+            var old = d.undo.orderedRemove(0);
+            freeTxn(d.gpa, &old);
+        }
+    }
+
+    /// Stops the current typing burst from absorbing the next keystroke.
+    pub fn breakTyping(d: *Doc) void {
+        if (d.undo.items.len > 0) d.undo.items[d.undo.items.len - 1].kind = .other;
+    }
+
+    fn record(d: *Doc, op: Op) void {
+        if (d.cur) |*t| {
+            t.ops.append(d.gpa, op) catch freeOp(d.gpa, op);
+        } else freeOp(d.gpa, op);
+    }
+
+    pub fn undoOnce(d: *Doc) ?Sel {
+        var t = d.undo.pop() orelse return null;
+        var i = t.ops.items.len;
+        while (i > 0) {
+            i -= 1;
+            d.applyRaw(invert(t.ops.items[i]));
+        }
+        d.redo.append(d.gpa, t) catch freeTxn(d.gpa, &t);
+        return t.before;
+    }
+
+    pub fn redoOnce(d: *Doc) ?Sel {
+        var t = d.redo.pop() orelse return null;
+        for (t.ops.items) |op| d.applyRaw(op);
+        d.undo.append(d.gpa, t) catch freeTxn(d.gpa, &t);
+        return t.after;
+    }
+
+    fn invert(op: Op) Op {
+        return switch (op) {
+            .text => |t| .{ .text = .{ .id = t.id, .at = t.at, .old = t.new, .old_st = t.new_st, .new = t.old, .new_st = t.old_st } },
+            .insert => |x| .{ .remove = .{ .index = x.index, .block = x.block } },
+            .remove => |x| .{ .insert = .{ .index = x.index, .block = x.block } },
+            .attrs => |a| .{ .attrs = .{ .id = a.id, .old = a.new, .new = a.old } },
+            .add_stroke => |s| .{ .del_stroke = .{ .stroke = s.stroke } },
+            .del_stroke => |s| .{ .add_stroke = .{ .stroke = s.stroke } },
+            .pin => |p| .{ .pin = .{ .id = p.id, .old_block = p.new_block, .old_x = p.new_x, .old_y = p.new_y, .new_block = p.old_block, .new_x = p.old_x, .new_y = p.old_y } },
+        };
+    }
+
+    /// Applies an operation without recording it (undo/redo and apply()).
+    fn applyRaw(d: *Doc, op: Op) void {
+        d.version += 1;
+        switch (op) {
+            .text => |t| {
+                const i = d.indexOf(t.id) orelse return;
+                const b = &d.blocks.items[i];
+                b.text.replaceRange(d.gpa, t.at, t.old.len, t.new) catch return;
+                b.styles.replaceRange(d.gpa, t.at, t.old_st.len, t.new_st) catch return;
+                b.version +%= 1;
+            },
+            .insert => |x| {
+                var b: Block = .{ .id = x.block.id, .attrs = x.block.attrs };
+                b.text.appendSlice(d.gpa, x.block.text) catch return;
+                b.styles.appendSlice(d.gpa, x.block.styles) catch return;
+                d.blocks.insert(d.gpa, @min(x.index, d.blocks.items.len), b) catch return;
+            },
+            .remove => |x| {
+                if (x.index >= d.blocks.items.len) return;
+                var b = d.blocks.orderedRemove(x.index);
+                b.deinit(d.gpa);
+            },
+            .attrs => |a| {
+                const i = d.indexOf(a.id) orelse return;
+                d.blocks.items[i].attrs = a.new;
+                d.blocks.items[i].version +%= 1;
+            },
+            .add_stroke => |s| {
+                const pts = d.gpa.dupe(Point, s.stroke.points) catch return;
+                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts };
+                st.computeBounds();
+                d.strokes.append(d.gpa, st) catch d.gpa.free(pts);
+                d.ink_version += 1;
+            },
+            .del_stroke => |s| {
+                const i = d.strokeIndex(s.stroke.id) orelse return;
+                var st = d.strokes.orderedRemove(i);
+                st.mesh.deinit();
+                d.gpa.free(st.points);
+                d.ink_version += 1;
+            },
+            .pin => |p| {
+                const i = d.strokeIndex(p.id) orelse return;
+                d.strokes.items[i].block = p.new_block;
+                d.strokes.items[i].x = p.new_x;
+                d.strokes.items[i].y = p.new_y;
+                d.ink_version += 1;
+            },
+        }
+    }
+
+    fn apply(d: *Doc, op: Op) void {
+        d.applyRaw(op);
+        d.record(op);
+    }
+
+    // ------------------------------------------------------------ edits (recorded)
+
+    /// Replaces [at, at+del) of block `bi` with `text`, every new byte styled `style`.
+    pub fn replace(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, style: u8) !void {
+        const b = &d.blocks.items[bi];
+        const old = try d.gpa.dupe(u8, b.text.items[at .. at + del]);
+        errdefer d.gpa.free(old);
+        const old_st = try d.gpa.dupe(u8, b.styles.items[at .. at + del]);
+        errdefer d.gpa.free(old_st);
+        const new = try d.gpa.dupe(u8, text);
+        errdefer d.gpa.free(new);
+        const new_st = try d.gpa.alloc(u8, text.len);
+        @memset(new_st, style);
+        d.apply(.{ .text = .{ .id = b.id, .at = at, .old = old, .old_st = old_st, .new = new, .new_st = new_st } });
+    }
+
+    /// Like replace, with explicit per-byte styles (paste, merge).
+    pub fn replaceStyled(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, styles: []const u8) !void {
+        const b = &d.blocks.items[bi];
+        const old = try d.gpa.dupe(u8, b.text.items[at .. at + del]);
+        const old_st = try d.gpa.dupe(u8, b.styles.items[at .. at + del]);
+        d.apply(.{ .text = .{ .id = b.id, .at = at, .old = old, .old_st = old_st, .new = try d.gpa.dupe(u8, text), .new_st = try d.gpa.dupe(u8, styles) } });
+    }
+
+    /// Restyles [from, to) of a block: set (on=true) or clear a style bit.
+    pub fn restyle(d: *Doc, bi: u32, from: u32, to: u32, mask: u8, on: bool) !void {
+        if (to <= from) return;
+        const b = &d.blocks.items[bi];
+        const st = try d.gpa.dupe(u8, b.styles.items[from..to]);
+        defer d.gpa.free(st);
+        for (st) |*s| s.* = if (on) s.* | mask else s.* & ~mask;
+        const text = try d.gpa.dupe(u8, b.text.items[from..to]);
+        defer d.gpa.free(text);
+        try d.replaceStyled(bi, from, to - from, text, st);
+    }
+
+    pub fn setAttrs(d: *Doc, bi: u32, a: Attrs) void {
+        const b = &d.blocks.items[bi];
+        if (std.meta.eql(b.attrs, a)) return;
+        d.apply(.{ .attrs = .{ .id = b.id, .old = b.attrs, .new = a } });
+    }
+
+    fn save(d: *Doc, b: *const Block) !Saved {
+        return .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) };
+    }
+
+    /// Splits block `bi` at `off`: the tail becomes a new block after it with `attrs`.
+    pub fn split(d: *Doc, bi: u32, off: u32, attrs: Attrs) !void {
+        const b = &d.blocks.items[bi];
+        const tail: Saved = .{
+            .id = sys.newId(),
+            .attrs = attrs,
+            .text = try d.gpa.dupe(u8, b.text.items[off..]),
+            .styles = try d.gpa.dupe(u8, b.styles.items[off..]),
+        };
+        if (off < b.len()) try d.replace(bi, off, b.len() - off, "", 0);
+        d.apply(.{ .insert = .{ .index = bi + 1, .block = tail } });
+    }
+
+    /// Joins block `bi+1` onto the end of block `bi`. Ink pinned to the removed block moves to
+    /// `bi` at the same place on the page (dy = offset of the old block, from layout).
+    pub fn join(d: *Doc, bi: u32, dy_of_next: f32) !void {
+        if (bi + 1 >= d.blocks.items.len) return;
+        const next = &d.blocks.items[bi + 1];
+        const text = try d.gpa.dupe(u8, next.text.items);
+        defer d.gpa.free(text);
+        const st = try d.gpa.dupe(u8, next.styles.items);
+        defer d.gpa.free(st);
+        const next_id = next.id;
+        try d.removeBlock(bi + 1, d.blocks.items[bi].id, dy_of_next);
+        try d.replaceStyled(bi, d.blocks.items[bi].len(), 0, text, st);
+        _ = next_id;
+    }
+
+    /// Removes block `bi`; its ink is pinned to block `to` shifted by `dy`.
+    pub fn removeBlock(d: *Doc, bi: u32, to: u64, dy: f32) !void {
+        const id = d.blocks.items[bi].id;
+        for (d.strokes.items) |s| {
+            if (s.block == id) d.apply(.{ .pin = .{ .id = s.id, .old_block = s.block, .old_x = s.x, .old_y = s.y, .new_block = to, .new_x = s.x, .new_y = s.y + dy } });
+        }
+        d.apply(.{ .remove = .{ .index = bi, .block = try d.save(&d.blocks.items[bi]) } });
+    }
+
+    pub fn insertBlock(d: *Doc, index: u32, attrs: Attrs, text: []const u8) !u64 {
+        const id = sys.newId();
+        const st = try d.gpa.alloc(u8, text.len);
+        @memset(st, 0);
+        d.apply(.{ .insert = .{ .index = index, .block = .{ .id = id, .attrs = attrs, .text = try d.gpa.dupe(u8, text), .styles = st } } });
+        return id;
+    }
+
+    pub fn addStroke(d: *Doc, s: SavedStroke) !void {
+        var copy = s;
+        copy.points = try d.gpa.dupe(Point, s.points);
+        d.apply(.{ .add_stroke = .{ .stroke = copy } });
+    }
+
+    pub fn deleteStroke(d: *Doc, i: usize) !void {
+        const s = d.strokes.items[i];
+        d.apply(.{ .del_stroke = .{ .stroke = .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = try d.gpa.dupe(Point, s.points) } } });
+    }
+
+    // ------------------------------------------------------------ queries
+
+    /// Plain text of the whole note (search, previews, export).
+    pub fn plain(d: *const Doc, gpa: std.mem.Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (d.blocks.items, 0..) |b, i| {
+            if (i > 0) try out.append(gpa, '\n');
+            try out.appendSlice(gpa, b.text.items);
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// The note's title: its first non-empty line.
+    pub fn title(d: *const Doc) []const u8 {
+        for (d.blocks.items) |b| {
+            const t = std.mem.trim(u8, b.text.items, " \t");
+            if (t.len > 0) return t;
+        }
+        return "";
+    }
+
+    /// Number shown before a numbered list item (1-based), counted from structure.
+    pub fn listNumber(d: *const Doc, bi: u32) u32 {
+        const b = d.blocks.items[bi];
+        var n: u32 = 1;
+        var i = bi;
+        while (i > 0) {
+            i -= 1;
+            const p = d.blocks.items[i];
+            if (p.attrs.kind.isList() and p.attrs.indent > b.attrs.indent) continue;
+            if (p.attrs.kind == .number and p.attrs.indent == b.attrs.indent) n += 1 else break;
+        }
+        return n;
+    }
+};
+
+fn freeOp(gpa: std.mem.Allocator, op: Op) void {
+    switch (op) {
+        .text => |t| {
+            gpa.free(t.old);
+            gpa.free(t.old_st);
+            gpa.free(t.new);
+            gpa.free(t.new_st);
+        },
+        .insert => |x| {
+            gpa.free(x.block.text);
+            gpa.free(x.block.styles);
+        },
+        .remove => |x| {
+            gpa.free(x.block.text);
+            gpa.free(x.block.styles);
+        },
+        .add_stroke => |s| gpa.free(s.stroke.points),
+        .del_stroke => |s| gpa.free(s.stroke.points),
+        .attrs, .pin => {},
+    }
+}
+
+fn freeTxn(gpa: std.mem.Allocator, t: *Txn) void {
+    for (t.ops.items) |op| freeOp(gpa, op);
+    t.ops.deinit(gpa);
+}
+
+test "split, type, undo, redo" {
+    const gpa = std.testing.allocator;
+    var d = try Doc.initEmpty(gpa);
+    defer d.deinit();
+    d.begin(Sel.caret(.{ .block = 0, .off = 0 }), .typing);
+    try d.replace(0, 0, 0, "hello world", 0);
+    d.commit(Sel.caret(.{ .block = 0, .off = 11 }));
+    d.begin(Sel.caret(.{ .block = 0, .off = 5 }), .other);
+    try d.split(0, 5, .{});
+    d.commit(Sel.caret(.{ .block = 1, .off = 0 }));
+    try std.testing.expectEqual(@as(usize, 2), d.blocks.items.len);
+    try std.testing.expectEqualStrings("hello", d.blocks.items[0].text.items);
+    try std.testing.expectEqualStrings(" world", d.blocks.items[1].text.items);
+    _ = d.undoOnce();
+    try std.testing.expectEqual(@as(usize, 1), d.blocks.items.len);
+    try std.testing.expectEqualStrings("hello world", d.blocks.items[0].text.items);
+    _ = d.redoOnce();
+    try std.testing.expectEqualStrings(" world", d.blocks.items[1].text.items);
+    _ = d.undoOnce();
+    _ = d.undoOnce();
+    try std.testing.expectEqualStrings("", d.blocks.items[0].text.items);
+}
+
+test "list numbers follow structure" {
+    const gpa = std.testing.allocator;
+    var d = try Doc.initEmpty(gpa);
+    defer d.deinit();
+    d.blocks.items[0].attrs.kind = .number;
+    d.begin(.{}, .other);
+    _ = try d.insertBlock(1, .{ .kind = .number }, "b");
+    _ = try d.insertBlock(2, .{ .kind = .number, .indent = 1 }, "b.1");
+    _ = try d.insertBlock(3, .{ .kind = .number }, "c");
+    _ = try d.insertBlock(4, .{ .kind = .p }, "x");
+    _ = try d.insertBlock(5, .{ .kind = .number }, "again");
+    d.commit(.{});
+    try std.testing.expectEqual(@as(u32, 2), d.listNumber(1));
+    try std.testing.expectEqual(@as(u32, 1), d.listNumber(2));
+    try std.testing.expectEqual(@as(u32, 3), d.listNumber(3));
+    try std.testing.expectEqual(@as(u32, 1), d.listNumber(5));
+}
