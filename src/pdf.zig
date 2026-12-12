@@ -20,6 +20,10 @@ const Api = struct {
     bmp_fill: *const fn (Bitmap, c_int, c_int, c_int, c_int, u32) callconv(.c) c_int,
     bmp_destroy: *const fn (Bitmap) callconv(.c) void,
     render: *const fn (Bitmap, Page, c_int, c_int, c_int, c_int, c_int, c_int) callconv(.c) void,
+    text_load: *const fn (Page) callconv(.c) ?*anyopaque,
+    text_close: *const fn (?*anyopaque) callconv(.c) void,
+    text_count: *const fn (?*anyopaque) callconv(.c) c_int,
+    text_get: *const fn (?*anyopaque, c_int, c_int, [*]u16) callconv(.c) c_int,
 };
 
 const bitmap_bgrx = 3;
@@ -63,6 +67,10 @@ fn ensure() ?*const Api {
         .bmp_fill = sym(h, @FieldType(Api, "bmp_fill"), "FPDFBitmap_FillRect") orelse return null,
         .bmp_destroy = sym(h, @FieldType(Api, "bmp_destroy"), "FPDFBitmap_Destroy") orelse return null,
         .render = sym(h, @FieldType(Api, "render"), "FPDF_RenderPageBitmap") orelse return null,
+        .text_load = sym(h, @FieldType(Api, "text_load"), "FPDFText_LoadPage") orelse return null,
+        .text_close = sym(h, @FieldType(Api, "text_close"), "FPDFText_ClosePage") orelse return null,
+        .text_count = sym(h, @FieldType(Api, "text_count"), "FPDFText_CountChars") orelse return null,
+        .text_get = sym(h, @FieldType(Api, "text_get"), "FPDFText_GetText") orelse return null,
     };
     init();
     return &api.?;
@@ -215,3 +223,28 @@ pub const Worker = struct {
 };
 
 pub var worker: Worker = .{};
+
+pub fn allText(gpa: std.mem.Allocator, path: []const u8, out: *std.ArrayList(u8)) !void {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return error.NoPdfium;
+    const d = open(a, path) orelse return error.BadPdf;
+    const n = a.count(d);
+    var k: c_int = 0;
+    while (k < n) : (k += 1) {
+        const pg = a.load_page(d, k) orelse continue;
+        defer a.close_page(pg);
+        const tp = a.text_load(pg) orelse continue;
+        defer a.text_close(tp);
+        const cnt = a.text_count(tp);
+        if (cnt <= 0) continue;
+        const buf = try gpa.alloc(u16, @as(usize, @intCast(cnt)) + 1);
+        defer gpa.free(buf);
+        const got = a.text_get(tp, 0, cnt, buf.ptr);
+        if (got <= 1) continue;
+        const utf8 = std.unicode.utf16LeToUtf8Alloc(gpa, buf[0..@as(usize, @intCast(got - 1))]) catch continue;
+        defer gpa.free(utf8);
+        for (utf8) |ch| try out.append(gpa, if (ch == '\r' or ch == 0) ' ' else ch);
+        try out.append(gpa, '\n');
+    }
+}

@@ -747,6 +747,24 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 a.button(.right, true, a.held);
                 a.button(.right, false, a.held);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "writefile")) {
+                const wsp = std.mem.indexOfScalar(u8, rest, ' ') orelse fail(ln_no, "writefile NAME TEXT", rest);
+                var pb: [1024]u8 = undefined;
+                const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ sys.getenv("LEKHA_DIR") orelse ".", rest[0..wsp] }) catch fail(ln_no, "path", rest);
+                sys.writeAtomic(p, rest[wsp + 1 ..]) catch fail(ln_no, "cannot write", p);
+            } else if (std.mem.eql(u8, cmd, "indexink")) {
+                a.indexInkPub();
+            } else if (std.mem.eql(u8, cmd, "expectsearch") and nn >= 1) {
+                var it2 = std.mem.splitScalar(u8, rest, ' ');
+                const want: usize = std.fmt.parseInt(usize, it2.next() orelse "0", 10) catch 0;
+                const q = it2.rest();
+                var got: usize = 0;
+                for (a.st.notes.items) |*mm2| if (store.Store.matches(mm2, q)) {
+                    got += 1;
+                };
+                if (got != want) fail(ln_no, "search hits differ", rest);
+            } else if (std.mem.eql(u8, cmd, "loadkeys")) {
+                a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {
                 const got: usize = if (a.ctx) |m| m.n else 0;
                 if (got != @as(usize, @intFromFloat(nums[0]))) fail(ln_no, "context menu rows differ", rest);

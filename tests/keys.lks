@@ -1,0 +1,10 @@
+# keys.conf: a command gets new keys, picked up while lekha runs
+type Keys\n
+type bold me
+key shift+Home
+key F5
+expectstyle 1 0 0
+writefile .keys.conf bold = F5
+loadkeys
+key F5
+expectstyle 1 0 1

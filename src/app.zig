@@ -141,6 +141,7 @@ pub const Cmd = enum {
     tablet,
     import_pdf,
     ink_to_text,
+    edit_keys,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -236,6 +237,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
     .{ .cmd = .import_pdf, .name = "Import a PDF to write on", .keys = "" },
     .{ .cmd = .ink_to_text, .name = "Turn the lassoed handwriting into text", .keys = "Ctrl Shift T" },
+    .{ .cmd = .edit_keys, .name = "Edit keyboard shortcuts", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -335,6 +337,8 @@ const Side = struct {
 };
 
 pub var capture_mode: bool = false;
+
+const Bind = struct { mods: Mods, sym: u32, cmd: Cmd, label: [40]u8 = undefined, label_len: u8 = 0 };
 pub var gtrace_step: i64 = 0;
 pub var gtrace_draw: i64 = 0;
 pub var open_path: ?[]const u8 = null;
@@ -430,7 +434,11 @@ pub const App = struct {
     capture: bool = false,
     quit: bool = false,
     htr_model: ?*htr.Model = null,
+    ink_dirty: bool = false,
     ctx: ?Ctx = null,
+    binds: std.ArrayList(Bind) = .empty,
+    keys_stamp: i64 = -1,
+    keys_check: i64 = 0,
     speller: spell_mod.Speller = undefined,
     speller_ready: bool = false,
     spell_due: i64 = 0,
@@ -574,6 +582,7 @@ pub const App = struct {
         if (a.speller_ready) a.speller.deinit();
         a.dropLabelCache();
         a.label_cache.deinit(a.gpa);
+        a.binds.deinit(a.gpa);
         if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
@@ -940,11 +949,10 @@ pub const App = struct {
         return std.fmt.bufPrint(buf, "{s}/.local/share/lekha/htr.bin", .{home}) catch "";
     }
 
-    pub fn inkToText(a: *App) void {
-        if (a.ink_sel.items.len == 0) return a.say("Circle the handwriting with the lasso first (Alt L)");
+    fn readInk(a: *App, only: ?[]const u64, texts: *std.ArrayList([]u8), max_y_out: *f32) bool {
         if (a.htr_model == null) {
             var pb: [1024]u8 = undefined;
-            a.htr_model = htr.Model.load(a.gpa, htrPath(&pb)) catch return a.say("Handwriting needs its model: run tools/get-htr.sh in the lekha repo");
+            a.htr_model = htr.Model.load(a.gpa, htrPath(&pb)) catch return false;
         }
         const model = a.htr_model.?;
         const Item = struct { idx: usize, top: f32, bot: f32 };
@@ -953,7 +961,7 @@ pub const App = struct {
         var max_y: f32 = -std.math.inf(f32);
         for (a.d.strokes.items, 0..) |*s, si| {
             if (s.tool == .marker or s.points.len == 0) continue;
-            if (std.mem.indexOfScalar(u64, a.ink_sel.items, s.id) == null) continue;
+            if (only) |o| if (std.mem.indexOfScalar(u64, o, s.id) == null) continue;
             const o = a.pg().strokeOrigin(&a.d, s);
             var top: f32 = std.math.inf(f32);
             var bot: f32 = -std.math.inf(f32);
@@ -962,10 +970,9 @@ pub const App = struct {
                 bot = @max(bot, o[1] + p.y);
             }
             max_y = @max(max_y, bot);
-            items.append(a.gpa, .{ .idx = si, .top = top, .bot = bot }) catch return;
+            items.append(a.gpa, .{ .idx = si, .top = top, .bot = bot }) catch return false;
         }
-        if (items.items.len == 0) return a.say("There is no handwriting in the selection");
-        const t0 = sys.nowNs();
+        if (items.items.len == 0) return true;
         var lines: std.ArrayList(std.ArrayList(usize)) = .empty;
         defer {
             for (lines.items) |*l| l.deinit(a.gpa);
@@ -973,14 +980,14 @@ pub const App = struct {
         }
         var spans: std.ArrayList([2]f32) = .empty;
         defer spans.deinit(a.gpa);
-        const sorted = a.gpa.dupe(Item, items.items) catch return;
+        const sorted = a.gpa.dupe(Item, items.items) catch return false;
         defer a.gpa.free(sorted);
         std.mem.sort(Item, sorted, {}, struct {
             fn lt(_: void, x: Item, y: Item) bool {
                 return x.top + x.bot < y.top + y.bot;
             }
         }.lt);
-        const hs = a.gpa.alloc(f32, sorted.len) catch return;
+        const hs = a.gpa.alloc(f32, sorted.len) catch return false;
         defer a.gpa.free(hs);
         for (sorted, 0..) |it, k| hs[k] = it.bot - it.top;
         std.mem.sort(f32, hs, {}, std.sort.asc(f32));
@@ -1006,19 +1013,14 @@ pub const App = struct {
                         spans.items[li][0] = @min(spans.items[li][0], it.top);
                         spans.items[li][1] = @max(spans.items[li][1], it.bot);
                     }
-                    lines.items[li].append(a.gpa, it.idx) catch return;
+                    lines.items[li].append(a.gpa, it.idx) catch return false;
                 } else {
-                    spans.append(a.gpa, .{ it.top, it.bot }) catch return;
+                    spans.append(a.gpa, .{ it.top, it.bot }) catch return false;
                     var l: std.ArrayList(usize) = .empty;
-                    l.append(a.gpa, it.idx) catch return;
-                    lines.append(a.gpa, l) catch return;
+                    l.append(a.gpa, it.idx) catch return false;
+                    lines.append(a.gpa, l) catch return false;
                 }
             }
-        }
-        var texts: std.ArrayList([]u8) = .empty;
-        defer {
-            for (texts.items) |t| a.gpa.free(t);
-            texts.deinit(a.gpa);
         }
         for (lines.items) |*l| {
             std.mem.sort(usize, l.items, {}, std.sort.asc(usize));
@@ -1030,11 +1032,11 @@ pub const App = struct {
             for (l.items) |si| {
                 const s = &a.d.strokes.items[si];
                 const o = a.pg().strokeOrigin(&a.d, s);
-                const pts = a.gpa.alloc([2]f32, s.points.len) catch return;
+                const pts = a.gpa.alloc([2]f32, s.points.len) catch return false;
                 for (s.points, 0..) |p, k| pts[k] = .{ o[0] + p.x, o[1] + p.y };
                 strokes.append(a.gpa, pts) catch {
                     a.gpa.free(pts);
-                    return;
+                    return false;
                 };
             }
             const pts = htr.fromInk(a.gpa, strokes.items) catch continue;
@@ -1046,6 +1048,59 @@ pub const App = struct {
             }
             texts.append(a.gpa, txt) catch a.gpa.free(txt);
         }
+        max_y_out.* = max_y;
+        return true;
+    }
+
+    fn indexInk(a: *App) void {
+        a.ink_dirty = false;
+        const i = a.note orelse return;
+        var pb: [1024]u8 = undefined;
+        if (!sys.exists(htrPath(&pb))) return;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a.gpa);
+        if (a.d.strokes.items.len > 0) {
+            var texts: std.ArrayList([]u8) = .empty;
+            defer {
+                for (texts.items) |t| a.gpa.free(t);
+                texts.deinit(a.gpa);
+            }
+            var my: f32 = 0;
+            if (!a.readInk(null, &texts, &my)) return;
+            for (texts.items) |t| {
+                out.appendSlice(a.gpa, t) catch return;
+                out.append(a.gpa, '\n') catch return;
+            }
+        }
+        var tb: [4096]u8 = undefined;
+        const tp = std.fmt.bufPrint(&tb, "{s}/ink.txt", .{a.st.notes.items[i].dir}) catch return;
+        const old = sys.readFile(a.gpa, tp, 64 << 20) catch null;
+        defer if (old) |o| a.gpa.free(o);
+        if (old) |o| if (std.mem.eql(u8, o, out.items)) return;
+        if (old == null and out.items.len == 0) return;
+        sys.writeAtomic(tp, out.items) catch return;
+        a.st.refill(i, &a.d);
+        a.refilter();
+    }
+
+    pub fn indexInkPub(a: *App) void {
+        a.indexInk();
+    }
+
+    pub fn inkToText(a: *App) void {
+        if (a.ink_sel.items.len == 0) return a.say("Circle the handwriting with the lasso first (Alt L)");
+        if (!sys.exists(blk: {
+            var pb: [1024]u8 = undefined;
+            break :blk htrPath(&pb);
+        })) return a.say("Handwriting needs its model: run tools/get-htr.sh in the lekha repo");
+        var texts: std.ArrayList([]u8) = .empty;
+        defer {
+            for (texts.items) |t| a.gpa.free(t);
+            texts.deinit(a.gpa);
+        }
+        const t0 = sys.nowNs();
+        var max_y: f32 = 0;
+        if (!a.readInk(a.ink_sel.items, &texts, &max_y)) return a.say("Handwriting needs its model: run tools/get-htr.sh in the lekha repo");
         const ms = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6;
         if (texts.items.len == 0) return a.say("Could not read that. Try writing a little bigger and on one line");
         const below = @min(a.pg().blockAt(max_y), @as(u32, @intCast(a.d.blocks.items.len - 1)));
@@ -1258,6 +1313,107 @@ pub const App = struct {
         return true;
     }
 
+    fn keysPath(buf: []u8) []const u8 {
+        if (sys.getenv("LEKHA_DIR")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/.keys.conf", .{d}) catch "";
+        if (sys.getenv("XDG_CONFIG_HOME")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/lekha/keys.conf", .{d}) catch "";
+        const home = sys.getenv("HOME") orelse "/tmp";
+        return std.fmt.bufPrint(buf, "{s}/.config/lekha/keys.conf", .{home}) catch "";
+    }
+
+    pub fn loadKeys(a: *App) void {
+        var pb: [1024]u8 = undefined;
+        const path = keysPath(&pb);
+        const st = sys.stamp(path);
+        const mt: i64 = if (st) |s| s.mtime_ns else 0;
+        if (mt == a.keys_stamp) return;
+        a.keys_stamp = mt;
+        a.binds.clearRetainingCapacity();
+        if (st == null) return;
+        const data = sys.readFile(a.gpa, path, 1 << 18) catch return;
+        defer a.gpa.free(data);
+        var bad: u32 = 0;
+        var lines = std.mem.tokenizeAny(u8, data, "\r\n");
+        while (lines.next()) |raw| {
+            const ln = std.mem.trim(u8, raw, " \t");
+            if (ln.len == 0 or ln[0] == '#') continue;
+            const eq = std.mem.indexOfScalar(u8, ln, '=') orelse {
+                bad += 1;
+                continue;
+            };
+            const name = std.mem.trim(u8, ln[0..eq], " \t");
+            const chord = std.mem.trim(u8, ln[eq + 1 ..], " \t");
+            const cmd = std.meta.stringToEnum(Cmd, name) orelse {
+                bad += 1;
+                continue;
+            };
+            var b: Bind = .{ .mods = .{}, .sym = 0, .cmd = cmd };
+            var parts = std.mem.tokenizeAny(u8, chord, "+ ");
+            while (parts.next()) |p| {
+                if (std.ascii.eqlIgnoreCase(p, "ctrl") or std.ascii.eqlIgnoreCase(p, "control")) {
+                    b.mods.ctrl = true;
+                } else if (std.ascii.eqlIgnoreCase(p, "shift")) {
+                    b.mods.shift = true;
+                } else if (std.ascii.eqlIgnoreCase(p, "alt")) {
+                    b.mods.alt = true;
+                } else if (std.ascii.eqlIgnoreCase(p, "super") or std.ascii.eqlIgnoreCase(p, "mod")) {
+                    b.mods.super = true;
+                } else {
+                    var zb: [64]u8 = undefined;
+                    const z = std.fmt.bufPrintSentinel(&zb, "{s}", .{p}, 0) catch continue;
+                    const s = c.xkb_keysym_from_name(z.ptr, c.XKB_KEYSYM_CASE_INSENSITIVE);
+                    if (s != 0) b.sym = c.xkb_keysym_to_lower(s);
+                }
+            }
+            if (b.sym == 0) {
+                bad += 1;
+                continue;
+            }
+            const n = @min(chord.len, b.label.len);
+            @memcpy(b.label[0..n], chord[0..n]);
+            for (b.label[0..n]) |*ch| if (ch.* == '+') {
+                ch.* = ' ';
+            };
+            b.label_len = @intCast(n);
+            a.binds.append(a.gpa, b) catch {};
+        }
+        if (bad > 0) {
+            var mb: [120]u8 = undefined;
+            a.say(std.fmt.bufPrint(&mb, "keys.conf: {d} line{s} not understood, the rest work", .{ bad, if (bad == 1) "" else "s" }) catch "keys.conf has lines lekha doesn't understand");
+        }
+    }
+
+    fn bindFor(a: *const App, cmd: Cmd) ?[]const u8 {
+        for (a.binds.items) |*b| if (b.cmd == cmd) return b.label[0..b.label_len];
+        return null;
+    }
+
+    fn matchBind(a: *App, sym: u32, m: Mods) ?Cmd {
+        if (a.binds.items.len == 0) return null;
+        const ls = c.xkb_keysym_to_lower(sym);
+        for (a.binds.items) |b| {
+            if (b.sym == ls and b.mods.ctrl == m.ctrl and b.mods.shift == m.shift and b.mods.alt == m.alt and b.mods.super == m.super) return b.cmd;
+        }
+        return null;
+    }
+
+    fn editKeys(a: *App) void {
+        var pb: [1024]u8 = undefined;
+        const path = keysPath(&pb);
+        if (!sys.exists(path)) {
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(a.gpa);
+            out.appendSlice(a.gpa, "# lekha keyboard shortcuts. One per line: command = keys, for example\n#   bold = Ctrl+Shift+B\n# Keys are xkb names (Return, space, F5, a, comma ...) with Ctrl, Shift, Alt or Super.\n# Saved changes work at once. Every command, with its usual keys:\n#\n") catch return;
+            for (commands) |cm| out.print(a.gpa, "# {s} = {s}    ({s})\n", .{ @tagName(cm.cmd), cm.keys, cm.name }) catch return;
+            if (std.fs.path.dirname(path)) |d| sys.makePath(d) catch {};
+            sys.writeAtomic(path, out.items) catch return a.say("Cannot write keys.conf");
+        }
+        var cb: [1200]u8 = undefined;
+        const cmdline = std.fmt.bufPrintSentinel(&cb, "xdg-open '{s}' >/dev/null 2>&1 &", .{path}, 0) catch return;
+        _ = c.system(cmdline.ptr);
+        var mb: [1200]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Opened {s}. Saved changes work straight away", .{path}) catch "Opened keys.conf");
+    }
+
     fn pickPdf(a: *App) void {
         if (pick_state.load(.acquire) != 0) return;
         pick_state.store(1, .release);
@@ -1318,6 +1474,17 @@ pub const App = struct {
         a.saveNow();
         a.scroll = 0;
         a.scroll_target = 0;
+        var txt: std.ArrayList(u8) = .empty;
+        defer txt.deinit(a.gpa);
+        if (pdf_mod.allText(a.gpa, path, &txt)) {
+            if (a.note) |ni| {
+                var tb: [4096]u8 = undefined;
+                if (std.fmt.bufPrint(&tb, "{s}/pdf.txt", .{a.st.notes.items[ni].dir})) |tp| {
+                    sys.writeAtomic(tp, txt.items) catch {};
+                    a.st.refill(ni, &a.d);
+                } else |_| {}
+            }
+        } else |_| {}
         var mb: [160]u8 = undefined;
         a.say(std.fmt.bufPrint(&mb, "{d} pages. Pick the pen and write on them", .{inf.pages}) catch "PDF imported");
     }
@@ -1967,6 +2134,7 @@ pub const App = struct {
         a.pending_style = null;
         a.needs_frame = true;
         if (!a.navigating) a.pushHistory();
+        a.ink_dirty = a.d.strokes.items.len > 0;
         a.refreshLinks();
         if (a.graph_on) if (a.gv) |*g| {
             if (g.local) {
@@ -2198,6 +2366,7 @@ pub const App = struct {
     }
 
     fn changed(a: *App) void {
+        a.ink_dirty = true;
         a.save_at = sys.nowMs() + 700;
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
@@ -2215,6 +2384,16 @@ pub const App = struct {
             next = if (next) |n| @min(n, now + 16) else now + 16;
         };
         if (a.imgs.poll()) a.needs_frame = true;
+        if (a.ink_dirty and !a.capture) {
+            const due = a.blink_epoch + 2000;
+            if (a.save_at == null and a.drag == .none and a.rewind == null and now >= due) {
+                a.indexInk();
+            } else next = if (next) |n| @min(n, @max(due, now + 50)) else @max(due, now + 50);
+        }
+        if (now >= a.keys_check) {
+            a.keys_check = now + 1000;
+            a.loadKeys();
+        }
         if (a.cfg.spell and !a.speller_ready and !a.capture and now >= a.spell_due) {
             a.speller = .{ .gpa = a.gpa };
             a.speller_ready = true;
@@ -3572,6 +3751,7 @@ pub const App = struct {
             .tablet => a.toggleTablet(),
             .import_pdf => a.pickPdf(),
             .ink_to_text => a.inkToText(),
+            .edit_keys => a.editKeys(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -3772,7 +3952,7 @@ pub const App = struct {
                     if (folder.len > 0) _ = a.text(folder, row.x + row.w - fw - a.u(10), base, f_reg, a.u(11), th.dim, null);
                 },
                 .cmd => |ci| {
-                    const keys = commands[ci].keys;
+                    const keys = a.bindFor(commands[ci].cmd) orelse commands[ci].keys;
                     const kw = if (keys.len > 0) a.textW(keys, f_reg, a.u(11)) else 0;
                     a.textHits(it.text, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - kw - a.u(40));
                     if (keys.len > 0) _ = a.text(keys, row.x + row.w - kw - a.u(10), base, f_reg, a.u(11), th.dim, null);
@@ -6099,6 +6279,7 @@ pub const App = struct {
         if (a.ctx != null and a.ctxKey(sym)) return;
         if (a.panel != .none) return a.panelKey(sym, utf8, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
+        if (a.matchBind(sym, m)) |cmd| return a.run(cmd);
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
         if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
         if (sym == c.XKB_KEY_F11) return a.toggleTablet();

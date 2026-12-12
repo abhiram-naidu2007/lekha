@@ -356,6 +356,12 @@ pub const Store = struct {
     }
 
     /// Title, preview and search text from a document.
+    pub fn refill(s: *Store, index: usize, d: *const doc.Doc) void {
+        if (index >= s.notes.items.len) return;
+        s.fill(&s.notes.items[index], d) catch {};
+        s.index_dirty = true;
+    }
+
     fn fill(s: *Store, m: *Meta, d: *const doc.Doc) !void {
         s.gpa.free(m.title);
         s.gpa.free(m.preview);
@@ -375,9 +381,21 @@ pub const Store = struct {
             if (prev.items.len > 160) break;
         }
         m.preview = try prev.toOwnedSlice(s.gpa);
+        var plain_list: std.ArrayList(u8) = .empty;
+        errdefer plain_list.deinit(s.gpa);
         const plain = try d.plain(s.gpa);
-        for (plain) |*ch| ch.* = std.ascii.toLower(ch.*);
-        m.search = plain;
+        defer s.gpa.free(plain);
+        try plain_list.appendSlice(s.gpa, plain);
+        for ([_][]const u8{ "pdf.txt", "ink.txt" }) |side| {
+            var pb: [4096]u8 = undefined;
+            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ m.dir, side }) catch continue;
+            const extra = sys.readFile(s.gpa, p, 64 << 20) catch continue;
+            defer s.gpa.free(extra);
+            try plain_list.append(s.gpa, '\n');
+            try plain_list.appendSlice(s.gpa, extra);
+        }
+        for (plain_list.items) |*ch| ch.* = std.ascii.toLower(ch.*);
+        m.search = try plain_list.toOwnedSlice(s.gpa);
         m.strokes = @intCast(d.strokes.items.len);
         // tags, links and tasks
         var tags: std.ArrayList(u8) = .empty;
