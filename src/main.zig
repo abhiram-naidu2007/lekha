@@ -254,6 +254,34 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     rw.rp.events.items.len, rw.rp.data.len / 1024, @as(f64, @floatFromInt(rw.rp.data.len)) / @as(f64, @floatFromInt(rw.rp.events.items.len)), rw.rp.ckpts.items.len, rec_ms, save_ms, load_ms, times.items[100], times.items[190], times.items[199], pmax, rw.rp.memory() / 1024,
                 });
                 a.exitReplay(false);
+            } else if (std.mem.eql(u8, cmd, "expectpanel")) {
+                // expectpanel none|help|settings
+                if (!std.mem.eql(u8, @tagName(a.panel), rest)) {
+                    std.log.err("script line {d}: panel is {s}", .{ ln_no, @tagName(a.panel) });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectmenu") and nn >= 1) {
+                // expectmenu N: the Insert menu shows N rows (0: closed)
+                const n: usize = if (a.menu) |m| m.n else 0;
+                if (n != @as(usize, @intFromFloat(nums[0]))) {
+                    std.log.err("script line {d}: menu has {d} rows", .{ ln_no, n });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectsetting")) {
+                // expectsetting NAME VALUE (as written in settings.conf)
+                var buf: [2048]u8 = undefined;
+                const all = a.cfg.write(&buf);
+                var want_b: [128]u8 = undefined;
+                const want = std.fmt.bufPrint(&want_b, "\n{s}\n", .{blk: {
+                    var it = std.mem.splitScalar(u8, rest, ' ');
+                    const nm = it.next() orelse "";
+                    var vb: [96]u8 = undefined;
+                    break :blk std.fmt.bufPrint(&vb, "{s} = {s}", .{ nm, it.rest() }) catch "";
+                }}) catch "";
+                if (std.mem.indexOf(u8, all, want) == null) {
+                    std.log.err("script line {d}: settings are\n{s}", .{ ln_no, all });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "reopen")) {
                 // reopen: read the note again from disk, as a new session would
                 a.reopenPub();

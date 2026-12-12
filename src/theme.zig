@@ -99,6 +99,28 @@ pub const Theme = struct {
         .paper = false,
     };
 
+    /// A fixed light theme (paper), for when the desktop palette is not wanted.
+    pub const light: Theme = .{
+        .crust = Color.hex("c9c4bb").?,
+        .mantle = Color.hex("efebe4").?,
+        .bg = Color.hex("fbf9f5").?,
+        .surface = Color.hex("f0ece5").?,
+        .surface1 = Color.hex("e2ddd4").?,
+        .surface2 = Color.hex("cfc9be").?,
+        .fg = Color.hex("2a2624").?,
+        .subtext = Color.hex("5c5550").?,
+        .dim = Color.hex("8f8780").?,
+        .accent = Color.hex("3d5a80").?,
+        .accent2 = Color.hex("b5523b").?,
+        .red = Color.hex("c0392b").?,
+        .green = Color.hex("3f8f4f").?,
+        .yellow = Color.hex("c79a1e").?,
+        .blue = Color.hex("2f6fbf").?,
+        .magenta = Color.hex("9a4fb0").?,
+        .cyan = Color.hex("2a8f96").?,
+        .paper = true,
+    };
+
     pub fn ink(t: *const Theme, i: Ink) Color {
         return switch (i) {
             .ink => t.fg,

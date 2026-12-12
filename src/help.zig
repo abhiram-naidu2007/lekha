@@ -1,0 +1,90 @@
+//! What lekha can do, for the Help sheet (F1) and the Welcome note: every feature with the
+//! key, gesture or button that starts it. `cmd` names a command the row runs when clicked.
+pub const Item = struct { what: []const u8, how: []const u8, cmd: []const u8 = "" };
+pub const Section = struct { title: []const u8, items: []const Item };
+
+pub const sections = [_]Section{
+    .{ .title = "Start here", .items = &.{
+        .{ .what = "Every action, searchable", .how = "Ctrl P", .cmd = "commands" },
+        .{ .what = "Insert a heading, list, table, chart…", .how = "+ button · / on an empty line", .cmd = "insert_menu" },
+        .{ .what = "New note", .how = "Ctrl N", .cmd = "new_note" },
+        .{ .what = "Open a note by name", .how = "Ctrl O" },
+        .{ .what = "Search all notes", .how = "Ctrl Shift F", .cmd = "find" },
+        .{ .what = "Today's note", .how = "Ctrl Shift D", .cmd = "daily" },
+        .{ .what = "Settings", .how = "Ctrl ,", .cmd = "settings" },
+        .{ .what = "This help", .how = "F1 · Ctrl /" },
+    } },
+    .{ .title = "Writing", .items = &.{
+        .{ .what = "Heading, subheading, small heading", .how = "# space · ## space · Ctrl 1 2 3", .cmd = "h1" },
+        .{ .what = "Bulleted / numbered list", .how = "- space · 1. space", .cmd = "bullet" },
+        .{ .what = "Checklist; tick an item", .how = "[] space · Ctrl Enter", .cmd = "check" },
+        .{ .what = "Quote", .how = "> space", .cmd = "quote" },
+        .{ .what = "Code block", .how = "``` space", .cmd = "code_block" },
+        .{ .what = "Bold, italic, underline", .how = "Ctrl B · Ctrl I · Ctrl U" },
+        .{ .what = "Strikethrough, highlight, inline code", .how = "Ctrl Shift X · Ctrl Shift H · Ctrl E" },
+        .{ .what = "Move a paragraph", .how = "Ctrl Shift Up / Down" },
+        .{ .what = "Table (or paste rows with tabs)", .how = "Ctrl Alt T", .cmd = "table" },
+        .{ .what = "Picture", .how = "paste it, or drop a file" },
+        .{ .what = "Find, find and replace", .how = "Ctrl F · Ctrl H", .cmd = "find_note" },
+        .{ .what = "Undo, redo", .how = "Ctrl Z · Ctrl Shift Z" },
+    } },
+    .{ .title = "Pen and tablet", .items = &.{
+        .{ .what = "Pen; press again for the next brush", .how = "Alt P", .cmd = "tool_pen" },
+        .{ .what = "Brushes and sizes (fountain, ball, brush, pencil, nib)", .how = "click the pen twice", .cmd = "brushes" },
+        .{ .what = "Thinner / thicker", .how = "[ and ]" },
+        .{ .what = "Highlighter", .how = "Alt H", .cmd = "tool_marker" },
+        .{ .what = "Eraser; again for the part eraser", .how = "Alt E", .cmd = "tool_eraser" },
+        .{ .what = "Lasso: move, recolour, copy ink", .how = "Alt L", .cmd = "tool_lasso" },
+        .{ .what = "Snap a stroke to a shape", .how = "hold the pen still at the end" },
+        .{ .what = "Delete ink or words", .how = "scribble over them" },
+        .{ .what = "Strike words through", .how = "draw a line through them" },
+        .{ .what = "Erase while held", .how = "lower barrel button" },
+        .{ .what = "Tool ring at the pen", .how = "upper barrel button: click" },
+        .{ .what = "Scroll the page with the pen", .how = "upper barrel button: drag" },
+        .{ .what = "Back to typing", .how = "Alt T · Aa in the toolbar", .cmd = "tool_text" },
+    } },
+    .{ .title = "Charts and diagrams", .items = &.{
+        .{ .what = "Chart from rows of data", .how = "``` chart space, then: label  number", .cmd = "chart" },
+        .{ .what = "Change the chart type", .how = "click the chip under the chart" },
+        .{ .what = "Days you wrote (calendar)", .how = "command", .cmd = "chart_days" },
+        .{ .what = "Tags across notes", .how = "command", .cmd = "chart_tags" },
+        .{ .what = "Checklist progress", .how = "command", .cmd = "chart_tasks" },
+    } },
+    .{ .title = "History", .items = &.{
+        .{ .what = "Replay how the note was written", .how = "Ctrl Shift R · clock button", .cmd = "replay" },
+        .{ .what = "Play / pause; slower, faster", .how = "Space · J K L" },
+        .{ .what = "Step one change; ten seconds", .how = "← → · Ctrl ← →" },
+        .{ .what = "Make the moment shown the note", .how = "Enter (undo takes it back)" },
+    } },
+    .{ .title = "Links and tags", .items = &.{
+        .{ .what = "Link to a note", .how = "[[ then a name" },
+        .{ .what = "Tag", .how = "#word" },
+        .{ .what = "Notes that link here", .how = "under the note" },
+        .{ .what = "Graph of all notes; of this note", .how = "Ctrl G · Ctrl Shift G", .cmd = "graph" },
+        .{ .what = "Back, forward", .how = "Alt ← · Alt →" },
+        .{ .what = "Copy the note as Markdown", .how = "command", .cmd = "copy_markdown" },
+    } },
+};
+
+/// The Welcome note: a page that shows what it explains. Each line is "kind|text".
+pub const welcome = [_][]const u8{
+    "h1|Welcome to lekha",
+    "p|A notes app for typing and handwriting on one page. This note is yours: change it, draw on it, delete it.",
+    "h2|Find anything",
+    "bullet|Ctrl P lists every action. Type a few letters of what you want.",
+    "bullet|The + button at the top (or / on an empty line) inserts headings, lists, tables and charts.",
+    "bullet|F1 shows every key. The gear opens Settings.",
+    "h2|Write",
+    "check|Tick me with Ctrl Enter, or click the box",
+    "check|Type [] and a space to start a checklist",
+    "quote|Type > and a space for a quote, # and a space for a heading.",
+    "h2|Draw",
+    "p|Press Alt P (or the pen in the toolbar) and write here. Click the pen again for brushes. Hold the pen still at the end of a line to snap it into a shape. Scribble over ink or words to delete them; draw a line through words to strike them out.",
+    "h2|Charts",
+    "chart|bar Hours of focus\nMon  2.5\nTue  4\nWed  3.2\nThu  5\nFri  1.5",
+    "p|The chart above is plain text: edit the numbers and it redraws. Click the chip under it to try other kinds.",
+    "h2|Go back in time",
+    "p|Press Ctrl Shift R (or the clock at the top) to replay how this note was written. Space plays, J K L change speed, Enter brings back the moment shown.",
+    "h2|Connect",
+    "p|Write [[ and a note's name to link to it. A word written right after # becomes a tag that gathers notes. Ctrl G shows the graph of everything.",
+};

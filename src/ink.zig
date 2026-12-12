@@ -27,6 +27,11 @@ pub const Builder = struct {
     width: f32 = 2.2,
     tool: doc.Tool = .pen,
     active: bool = false,
+    /// pen smoothing (1-euro cutoff at rest, speed factor) and pressure curve exponent;
+    /// the app sets these from the settings
+    min_hz: f32 = 3.0,
+    beta: f32 = 0.03,
+    gamma: f32 = 0.75,
 
     pub fn start(b: *Builder, x: f32, y: f32, p: ?f32, width: f32, tool: doc.Tool) void {
         b.points.clearRetainingCapacity();
@@ -40,7 +45,7 @@ pub const Builder = struct {
         b.width = width;
         b.tool = tool;
         b.active = true;
-        b.points.append(b.gpa, .{ .x = 0, .y = 0, .p = curve(b.pressure) }) catch {};
+        b.points.append(b.gpa, .{ .x = 0, .y = 0, .p = curveG(b.pressure, b.gamma) }) catch {};
     }
 
     pub fn add(b: *Builder, x: f32, y: f32, p: ?f32) void {
@@ -56,8 +61,8 @@ pub const Builder = struct {
         const dt = std.math.clamp(@as(f32, @floatFromInt(now - b.last_ns)) / 1e9, 0.004, 0.05);
         b.last_ns = now;
         b.speed += (dist / dt - b.speed) * alpha(1.0, dt);
-        const min_hz: f32 = if (b.has_pressure) 3.0 else 2.0;
-        const beta: f32 = if (b.has_pressure) 0.03 else 0.02;
+        const min_hz: f32 = if (b.has_pressure) b.min_hz else b.min_hz * 0.67;
+        const beta: f32 = if (b.has_pressure) b.beta else b.beta * 0.67;
         const t = alpha(min_hz + beta * b.speed, dt);
         b.smooth[0] += (x - b.smooth[0]) * t;
         b.smooth[1] += (y - b.smooth[1]) * t;
@@ -69,7 +74,7 @@ pub const Builder = struct {
             const rp = @min(1.0, 1.0 - sp);
             b.pressure += (rp - b.pressure) * (sp * 0.275);
         }
-        b.points.append(b.gpa, .{ .x = b.smooth[0] - b.origin[0], .y = b.smooth[1] - b.origin[1], .p = curve(b.pressure) }) catch {};
+        b.points.append(b.gpa, .{ .x = b.smooth[0] - b.origin[0], .y = b.smooth[1] - b.origin[1], .p = curveG(b.pressure, b.gamma) }) catch {};
     }
 
     /// Ends the stroke: the last point goes exactly where the pen lifted.
@@ -120,8 +125,13 @@ test "1-euro smoothing: steady at rest, close behind a fast pen" {
 
 /// Pressure to width factor: a soft curve with a floor, so light touches still leave a line.
 fn curve(p: f32) f32 {
+    return curveG(p, 0.75);
+}
+
+/// Pen pressure to width factor; `g` below 1 thickens early (a soft feel).
+fn curveG(p: f32, g: f32) f32 {
     const q = std.math.clamp(p, 0, 1);
-    return 0.35 + 0.9 * std.math.pow(f32, q, 0.75);
+    return 0.35 + 0.9 * std.math.pow(f32, q, g);
 }
 
 fn catmull(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) f32 {

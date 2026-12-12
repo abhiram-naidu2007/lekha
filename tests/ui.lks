@@ -1,0 +1,44 @@
+# Finding features: the "/" Insert menu, the + button menu, Help (F1), Settings (Ctrl ,)
+type Menus\n
+type /
+expectmenu 19
+type ta
+expectmenu 7
+key Escape
+expectmenu 0
+expect 1 /ta
+key BackSpace
+key BackSpace
+key BackSpace
+# "/chec" then Enter: the line becomes a checklist item and the "/chec" goes
+type /chec
+key Return
+expectkind 1 check
+expect 1 
+# the + button: a menu that filters as you type
+click 1006 19
+expectmenu 19
+type quote
+expectmenu 1
+key Return
+expectkind 1 quote
+# Help: searchable; Escape closes
+key F1
+expectpanel help
+type barrel
+key Escape
+expectpanel none
+# Settings: a click changes a setting at once and saves it
+key ctrl+comma
+expectpanel settings
+click 870 161
+expectsetting theme light
+click 920 218
+expectsetting page wide
+key Escape
+expectpanel none
+# the Welcome note, from the command menu
+key ctrl+p
+type welcome note
+key Return
+expect 0 Welcome to lekha
