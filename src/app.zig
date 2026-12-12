@@ -156,6 +156,9 @@ pub const Cmd = enum {
     color_none,
     export_pdf,
     insert_space,
+    sort_edited,
+    sort_created,
+    sort_title,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -265,6 +268,9 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
     .{ .cmd = .export_pdf, .name = "Export note as PDF", .keys = "" },
     .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
+    .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
+    .{ .cmd = .sort_created, .name = "Sort notes by date created", .keys = "" },
+    .{ .cmd = .sort_title, .name = "Sort notes by title", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -3606,7 +3612,13 @@ pub const App = struct {
             const live_title = if (sel) a.d.title() else m.title;
             const t = if (live_title.len == 0) "New Note" else live_title;
             const tsz = a.u(12);
-            _ = a.text(t, row.x + a.u(10), y + a.u(19), f_semi, tsz, th.fg, row.w - a.u(20));
+            const pr = a.pinRect(row);
+            const show_pin = m.pinned or a.hover(row);
+            _ = a.text(t, row.x + a.u(10), y + a.u(19), f_semi, tsz, th.fg, row.w - a.u(20) - (if (show_pin) a.u(22) else 0));
+            if (show_pin) {
+                const pin_col = if (m.pinned) th.ink(.accent) else if (a.hover(pr)) th.subtext else th.dim.alpha(0.7);
+                a.painter.draw(r, .pin, pr.x + a.u(1), pr.y + a.u(1), a.u(16), pin_col, 1.45);
+            }
             var db: [64]u8 = undefined;
             const date = formatDate(&db, m.modified, false);
             const ssz = a.u(10.5);
@@ -4007,6 +4019,9 @@ pub const App = struct {
             .color_grey => a.setTextColor(7),
             .color_none => a.setTextColor(0),
             .export_pdf => a.exportPdf(),
+            .sort_edited => a.setSort(.edited),
+            .sort_created => a.setSort(.created),
+            .sort_title => a.setSort(.title),
             .insert_space => {
                 a.space_armed = true;
                 a.say("Drag down from where the room should go. With an ink tool, the left margin does this too");
@@ -4031,6 +4046,33 @@ pub const App = struct {
         a.d.setAttrs(bi, at);
         a.d.commit(a.sel);
         a.changed();
+    }
+
+    fn resort(a: *App) void {
+        const keep: ?[*]const u8 = if (a.note) |i| a.st.notes.items[i].dir.ptr else null;
+        a.st.sort();
+        if (keep) |kp| for (a.st.notes.items, 0..) |m, k| if (m.dir.ptr == kp) {
+            a.note = k;
+        };
+        a.refilter();
+    }
+
+    fn pinAt(a: *App, i: usize) void {
+        if (a.note != null and a.note.? == i) return a.togglePin();
+        const on = !a.st.notes.items[i].pinned;
+        a.st.setPinned(i, on) catch return a.say("Could not pin that note");
+        a.resort();
+        a.say(if (on) "Pinned to the top" else "Unpinned");
+    }
+
+    fn setSort(a: *App, o: settings_mod.Sort) void {
+        a.cfg.sort = o;
+        a.applySettings(true);
+        a.say(switch (o) {
+            .edited => "Notes sorted by when they were edited",
+            .created => "Notes sorted by when they were made",
+            .title => "Notes sorted by title",
+        });
     }
 
     fn togglePin(a: *App) void {
@@ -4950,6 +4992,15 @@ pub const App = struct {
             .dark => theme.Theme.fallback,
         };
         a.erase_whole = a.cfg.erase_whole;
+        const want_order: store.Order = switch (a.cfg.sort) {
+            .edited => .edited,
+            .created => .created,
+            .title => .title,
+        };
+        if (a.st.order != want_order) {
+            a.st.order = want_order;
+            a.resort();
+        }
         const sp = a.cfg.smoothingParams();
         a.feel = .{ sp[0], sp[1], a.cfg.pressureGamma() };
         a.builder.min_hz = sp[0];
@@ -5988,8 +6039,17 @@ pub const App = struct {
         }
         if (y >= nt) {
             const row: usize = @intFromFloat((y - nt + a.list_scroll) / a.noteRowH());
-            if (row < a.visible.items.len) a.open(a.visible.items[row]);
+            if (row < a.visible.items.len) {
+                const ry = nt - a.list_scroll + @as(f32, @floatFromInt(row)) * a.noteRowH();
+                const rrow: Rect = .{ .x = a.u(6), .y = ry + 1, .w = a.sidebarW() - a.u(12), .h = a.noteRowH() - 2 };
+                if (a.pinRect(rrow).contains(a.mx, y)) return a.pinAt(a.visible.items[row]);
+                a.open(a.visible.items[row]);
+            }
         }
+    }
+
+    fn pinRect(a: *const App, row: Rect) Rect {
+        return .{ .x = row.x + row.w - a.u(26), .y = row.y + a.u(5), .w = a.u(18), .h = a.u(18) };
     }
 
     fn makeFolder(a: *App) void {

@@ -6,7 +6,7 @@ const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 
-pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo, checkbox };
+pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo, checkbox, pin };
 
 const P = [2]f32;
 
@@ -22,6 +22,10 @@ fn shapes(i: Icon) []const Shape {
         .lasso => &.{
             .{ .loop = &.{ .{ 12, 4.5 }, .{ 17, 5.5 }, .{ 19.5, 8.5 }, .{ 18.5, 11.5 }, .{ 14.5, 13.5 }, .{ 9.5, 13.5 }, .{ 5.5, 12 }, .{ 4.5, 9 }, .{ 6.5, 6 } } },
             .{ .line = &.{ .{ 7.5, 13 }, .{ 8.5, 16 }, .{ 7, 18.5 }, .{ 9, 20 } } },
+        },
+        .pin => &.{
+            .{ .loop = &.{ .{ 9, 3.5 }, .{ 15, 3.5 }, .{ 14, 9 }, .{ 17.5, 13 }, .{ 6.5, 13 }, .{ 10, 9 } } },
+            .{ .line = &.{ .{ 12, 13 }, .{ 12, 20.5 } } },
         },
         .sidebar => &.{
             .{ .rrect = .{ .x = 3, .y = 4.5, .w = 18, .h = 15, .r = 3 } },

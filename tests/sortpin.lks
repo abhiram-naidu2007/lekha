@@ -1,0 +1,25 @@
+# Notes list: pin any note from its row, sort by edited, created or title
+type Banana\n
+type yellow
+key ctrl+n
+type Apple\n
+type red
+key ctrl+n
+type Cherry\n
+type dark
+save
+expectorder Cherry Apple Banana
+key ctrl+p
+type sort notes by title
+key Return
+expectorder Apple Banana Cherry
+expectsetting sort title
+click 226 252
+expectorder Cherry Apple Banana
+click 226 252
+expectorder Banana Cherry Apple
+expectfile Banana.lekha/note.json "pinned": true
+key ctrl+p
+type sort notes by date edited
+key Return
+expectorder Cherry Banana Apple

@@ -70,11 +70,14 @@ pub const Meta = struct {
     }
 };
 
+pub const Order = enum { edited, created, title };
+
 pub const Store = struct {
     gpa: std.mem.Allocator,
     root: []u8,
     notes: std.ArrayList(Meta) = .empty,
     folders: std.ArrayList([]u8) = .empty,
+    order: Order = .edited,
     /// background writer; null writes synchronously (tests, headless runs)
     saver: ?*saver_mod.Saver = null,
     /// the list changed since the index was written
@@ -316,11 +319,39 @@ pub const Store = struct {
         }
     }
 
+    pub fn setPinned(s: *Store, i: usize, on: bool) !void {
+        const m = &s.notes.items[i];
+        var pb: [4096]u8 = undefined;
+        const p = try std.fmt.bufPrint(&pb, "{s}/note.json", .{m.dir});
+        const data = try sys.readFile(s.gpa, p, 256 << 20);
+        defer s.gpa.free(data);
+        const from: []const u8 = if (on) "\"pinned\": false" else "\"pinned\": true";
+        const to: []const u8 = if (on) "\"pinned\": true" else "\"pinned\": false";
+        const at = std.mem.indexOf(u8, data[0..@min(data.len, 400)], from) orelse return error.NoHeader;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(s.gpa);
+        try out.appendSlice(s.gpa, data[0..at]);
+        try out.appendSlice(s.gpa, to);
+        try out.appendSlice(s.gpa, data[at + from.len ..]);
+        try sys.writeAtomic(p, out.items);
+        m.pinned = on;
+        s.index_dirty = true;
+    }
+
     pub fn sort(s: *Store) void {
-        std.mem.sort(Meta, s.notes.items, {}, struct {
-            fn lt(_: void, a: Meta, b: Meta) bool {
+        std.mem.sort(Meta, s.notes.items, s.order, struct {
+            fn lt(order: Order, a: Meta, b: Meta) bool {
                 if (a.pinned != b.pinned) return a.pinned;
-                return a.modified > b.modified;
+                switch (order) {
+                    .edited => return a.modified > b.modified,
+                    .created => return if (a.created != b.created) a.created > b.created else a.modified > b.modified,
+                    .title => {
+                        const at = if (a.title.len > 0) a.title else "\u{ffff}";
+                        const bt = if (b.title.len > 0) b.title else "\u{ffff}";
+                        const o = std.ascii.orderIgnoreCase(at, bt);
+                        return if (o != .eq) o == .lt else a.modified > b.modified;
+                    },
+                }
             }
         }.lt);
         std.mem.sort([]u8, s.folders.items, {}, struct {

@@ -778,6 +778,15 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 if (std.mem.count(u8, body, rest[fsp + 1 ..]) == 0) fail(ln_no, "file lacks", rest[fsp + 1 ..]);
             } else if (std.mem.eql(u8, cmd, "exportpdf")) {
                 a.exportPdf();
+            } else if (std.mem.eql(u8, cmd, "expectorder")) {
+                var it2 = std.mem.tokenizeScalar(u8, rest, ' ');
+                var k: usize = 0;
+                while (it2.next()) |want| : (k += 1) {
+                    if (k >= a.visible.items.len) fail(ln_no, "list too short for", want);
+                    const ni = a.visible.items[k];
+                    const got = if (a.note != null and a.note.? == ni) a.d.title() else a.st.notes.items[ni].title;
+                    if (!std.mem.eql(u8, got, want)) fail(ln_no, "list has", got);
+                }
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {

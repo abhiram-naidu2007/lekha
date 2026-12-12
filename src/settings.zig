@@ -8,6 +8,7 @@ pub const Level = enum { light, normal, strong };
 pub const Feel = enum { soft, normal, firm };
 pub const Width = enum { narrow, wide };
 pub const Paper = enum { plain, lines, dots, grid };
+pub const Sort = enum { edited, created, title };
 
 pub const Settings = struct {
     /// colours: the desktop palette (follows the wallpaper), or a fixed light or dark one
@@ -35,6 +36,7 @@ pub const Settings = struct {
     /// keep every change on the note's tape (replay, restore any moment)
     tape: bool = true,
     spell: bool = true,
+    sort: Sort = .edited,
 
     pub fn path(buf: []u8) []const u8 {
         if (sys.getenv("LEKHA_CONFIG")) |p| return std.fmt.bufPrint(buf, "{s}", .{p}) catch "";
