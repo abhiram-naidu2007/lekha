@@ -168,7 +168,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
             } else if ((std.mem.eql(u8, cmd, "click") or std.mem.eql(u8, cmd, "shiftclick")) and nn >= 2) {
                 a.clicked.time = 0;
                 a.pointerMove(nums[0], nums[1]);
-                a.button(.left, true, .{ .shift = cmd[0] == 's' });
+                a.button(.left, true, .{ .shift = cmd[0] == 's' or a.held.shift, .ctrl = a.held.ctrl, .alt = a.held.alt });
                 a.button(.left, false, .{});
                 settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "dblclick") and nn >= 2) {
@@ -621,6 +621,9 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: block {d} calculates {d}, expected {d}", .{ ln_no, bi, got, nums[1] });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "expectside")) {
+                const got: []const u8 = if (a.side) |s| s.d.title() else "-";
+                if (!std.mem.eql(u8, got, rest)) fail(ln_no, "side pane shows", got);
             } else if (std.mem.eql(u8, cmd, "expectpins") and nn >= 1) {
                 // expectpins N: the graph holds N pinned notes
                 const got: usize = if (a.gv) |g| g.pins.count() else 0;

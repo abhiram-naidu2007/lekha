@@ -1,0 +1,25 @@
+# Ctrl click on a link opens the note beside this one; the cross closes it
+type Transformers
+key Return
+type Attention paper notes #ml #reading
+save
+key ctrl+n
+type Reading list
+key Return
+type Read [[Transf
+key Return
+type  next week
+save
+expectside -
+hold ctrl
+click 430 108
+hold none
+expectside Transformers
+expect 0 Reading list
+click 1179 17
+expectside -
+hold ctrl
+click 430 108
+click 377 108
+hold none
+expectside -

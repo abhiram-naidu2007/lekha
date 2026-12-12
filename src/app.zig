@@ -307,6 +307,13 @@ const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 }
 
 const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub };
 
+const Side = struct {
+    d: doc.Doc,
+    page: page_mod.Page,
+    dir: []u8,
+    scroll: f32 = 0,
+};
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     fonts: *font.Fonts,
@@ -370,6 +377,10 @@ pub const App = struct {
     tip_key: u64 = 0,
     tip_since: i64 = 0,
     tip_wait: bool = false,
+    side: ?*Side = null,
+    peek_key: u64 = 0,
+    peek_since: i64 = 0,
+    peek_wait: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
     /// modifier keys held right now (Shift while drawing rules a straight line)
@@ -481,6 +492,7 @@ pub const App = struct {
     pub fn deinit(a: *App) void {
         a.exitReplay(false);
         a.saveNow();
+        a.closeSide();
         a.tw.deinit();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
@@ -538,7 +550,198 @@ pub const App = struct {
 
     fn canvasRect(a: *const App) Rect {
         const x = a.sidebarW();
-        return .{ .x = x, .y = 0, .w = a.width - x, .h = a.height };
+        return .{ .x = x, .y = 0, .w = a.width - x - a.sideW(), .h = a.height };
+    }
+
+    fn sideW(a: *const App) f32 {
+        if (a.side == null) return 0;
+        return @round(@min(a.u(440), (a.width - a.sidebarW()) * 0.42));
+    }
+
+    fn sideRect(a: *const App) Rect {
+        const w = a.sideW();
+        return .{ .x = a.width - w, .y = 0, .w = w, .h = a.height };
+    }
+
+    fn sideCloseRect(a: *const App) Rect {
+        const rc = a.sideRect();
+        const hh = a.headerH();
+        return .{ .x = rc.x + rc.w - a.u(32), .y = (hh - a.u(22)) / 2, .w = a.u(22), .h = a.u(22) };
+    }
+
+    fn sidePad(a: *const App) f32 {
+        return @round(a.u(22));
+    }
+
+    fn sideOrigin(a: *const App, s: *const Side) [2]f32 {
+        const rc = a.sideRect();
+        return .{ rc.x + a.sidePad(), rc.y + a.headerH() + a.u(12) - @round(s.scroll) };
+    }
+
+    fn noteByTitle(a: *App, t: []const u8) ?usize {
+        for (a.st.notes.items, 0..) |*m, i| {
+            const ti = if (a.note == i) a.d.title() else m.title;
+            if (std.ascii.eqlIgnoreCase(ti, t)) return i;
+        }
+        return null;
+    }
+
+    fn openSide(a: *App, target: []const u8) void {
+        const t = std.mem.trim(u8, target, " ");
+        if (t.len == 0) return;
+        const i = a.noteByTitle(t) orelse return a.followLink(t);
+        if (a.note == i) return;
+        const dir = a.st.notes.items[i].dir;
+        if (a.side) |s| if (std.mem.eql(u8, s.dir, dir)) return a.closeSide();
+        a.saveNow();
+        const d = a.st.load(dir) catch |e| {
+            std.log.err("cannot open {s}: {s}", .{ dir, @errorName(e) });
+            return;
+        };
+        const owned = a.gpa.dupe(u8, dir) catch {
+            var dd = d;
+            dd.deinit();
+            return;
+        };
+        a.closeSide();
+        const s = a.gpa.create(Side) catch {
+            var dd = d;
+            dd.deinit();
+            a.gpa.free(owned);
+            return;
+        };
+        s.* = .{ .d = d, .page = .{ .gpa = a.gpa }, .dir = owned };
+        a.side = s;
+        a.needs_frame = true;
+    }
+
+    fn closeSide(a: *App) void {
+        const s = a.side orelse return;
+        s.d.deinit();
+        s.page.deinit();
+        a.gpa.free(s.dir);
+        a.gpa.destroy(s);
+        a.side = null;
+        a.needs_frame = true;
+    }
+
+    fn sideMax(a: *const App, s: *const Side) f32 {
+        const vh = a.height - a.headerH() - a.u(12);
+        return @max(0, s.page.height(vh) - vh);
+    }
+
+    fn drawSide(a: *App) void {
+        const s = a.side orelse return;
+        const r = a.r;
+        const th = &a.th;
+        const rc = a.sideRect();
+        const hh = a.headerH();
+        r.rect(rc.x, rc.y, rc.w, rc.h, th.mantle, 0);
+        r.rect(rc.x, rc.y, 1, rc.h, th.surface1.alpha(0.8), 0);
+        s.page.vault = &a.vault;
+        s.page.dir = s.dir;
+        s.page.sync(&a.eng, &s.d, rc.w - 2 * a.sidePad(), a.scale);
+        s.scroll = std.math.clamp(s.scroll, 0, a.sideMax(s));
+        const o = a.sideOrigin(s);
+        const view: page_mod.Page.View = .{
+            .ox = o[0],
+            .oy = o[1],
+            .y0 = rc.y + hh - o[1],
+            .y1 = rc.y + rc.h - o[1],
+            .clip = .{ .x = rc.x + 1, .y = rc.y + hh, .w = rc.w - 1, .h = rc.h - hh },
+            .mouse = .{ a.mx, a.my },
+        };
+        s.page.draw(r, a.fonts, &s.d, th, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
+        if (s.scroll > 1) r.rect(rc.x + 1, rc.y + hh - 1, rc.w - 1, 1, th.surface1.alpha(0.6), 0);
+        const f = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(10.5);
+        const name = s.d.title();
+        const hot_title = a.my < hh and a.mx >= rc.x and a.mx < a.sideCloseRect().x;
+        _ = a.text(if (name.len == 0) "Untitled" else name, rc.x + a.sidePad(), rc.y + hh * 0.5 + sz * 0.36, f, sz, if (hot_title) th.fg else th.subtext, rc.w - a.sidePad() - a.u(44));
+        const cr = a.sideCloseRect();
+        if (a.hover(cr)) r.rect(cr.x, cr.y, cr.w, cr.h, th.surface1.alpha(0.8), cr.w * 0.25);
+        const k = a.u(6);
+        const cx = cr.x + cr.w / 2;
+        const cy = cr.y + cr.h / 2;
+        const lw = a.u(1.5);
+        var pts: std.ArrayList([2]f32) = .empty;
+        defer pts.deinit(a.gpa);
+        edgeQuad(&pts, a.gpa, .{ cx - k, cy - k }, .{ cx + k, cy + k }, lw);
+        edgeQuad(&pts, a.gpa, .{ cx - k, cy + k }, .{ cx + k, cy - k }, lw);
+        r.streamMesh(pts.items, 0, 0, 1, th.subtext, .solid);
+    }
+
+    fn sidePress(a: *App, x: f32, y: f32) void {
+        const s = a.side orelse return;
+        if (a.sideCloseRect().contains(x, y)) return a.closeSide();
+        if (y < a.headerH()) {
+            const i = a.noteByDir(s.dir) orelse return a.closeSide();
+            a.closeSide();
+            a.open(i);
+            a.ensureVisible(i);
+            return;
+        }
+        const o = a.sideOrigin(s);
+        const pos = s.page.hit(&s.d, x - o[0], y - o[1]);
+        const sp = linkSpan(&s.d, pos) orelse return;
+        const t = a.gpa.dupe(u8, s.d.blocks.items[pos.block].text.items[sp[0]..sp[1]]) catch return;
+        defer a.gpa.free(t);
+        if (a.noteByTitle(t)) |i| if (a.note == i) return;
+        a.openSide(t);
+    }
+
+    fn drawLinkPeek(a: *App) void {
+        a.peek_wait = false;
+        if (a.graph_on or a.tool != .text or a.panel != .none or a.menu != null or a.quick != null or a.drag != .none or a.pen_near or a.rewind != null) return;
+        const cv = a.canvasRect();
+        if (!cv.contains(a.mx, a.my) or a.my < a.headerH()) return;
+        const p = a.toPage(a.mx, a.my);
+        const pos = a.pg().hit(&a.d, p[0], p[1]);
+        const sp = linkSpan(&a.d, pos) orelse {
+            a.peek_key = 0;
+            return;
+        };
+        var rects: std.ArrayList(Rect) = .empty;
+        defer rects.deinit(a.gpa);
+        a.pg().rangeRects(&a.d, pos.block, sp[0], sp[1], &rects, false);
+        var over = false;
+        for (rects.items) |rc| if (rc.contains(p[0], p[1])) {
+            over = true;
+        };
+        if (!over) {
+            a.peek_key = 0;
+            return;
+        }
+        const pk = (@as(u64, pos.block) << 32 | sp[0]) +% 1;
+        const now = sys.nowMs();
+        if (pk != a.peek_key) {
+            a.peek_key = pk;
+            a.peek_since = now;
+        }
+        if (now - a.peek_since < tip_delay) {
+            a.peek_wait = true;
+            return;
+        }
+        const t = std.mem.trim(u8, a.d.blocks.items[pos.block].text.items[sp[0]..sp[1]], " ");
+        const ni = a.noteByTitle(t);
+        const th = &a.th;
+        const r = a.r;
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const cw = a.u(260);
+        const ch = a.u(62);
+        var x = a.mx + a.u(14);
+        var y = a.my + a.u(16);
+        if (x + cw > a.width) x = a.mx - cw - a.u(14);
+        if (y + ch > a.height) y = a.my - ch - a.u(14);
+        const rc: Rect = .{ .x = @round(x), .y = @round(y), .w = cw, .h = ch };
+        r.shadow(rc, th.crust.alpha(0.35), a.u(10), a.u(14));
+        r.border(rc, th.mantle, th.surface1.alpha(0.8), 1, a.u(10));
+        const head = if (ni) |i| a.noteTitle(i) else t;
+        _ = a.text(head, rc.x + a.u(12), rc.y + a.u(21), f_med, a.u(11.5), th.fg, cw - a.u(24));
+        const body = if (ni) |i| (if (a.st.notes.items[i].preview.len > 0) a.st.notes.items[i].preview else "Empty note") else "No note yet: click to create it";
+        _ = a.text(body, rc.x + a.u(12), rc.y + a.u(41), f_reg, a.u(10.5), th.subtext, cw - a.u(24));
+        if (ni != null and ni != a.note) _ = a.text("Ctrl click: open beside", rc.x + a.u(12), rc.y + a.u(56), f_reg, a.u(9.5), th.dim, cw - a.u(24));
     }
 
     fn headerH(a: *const App) f32 {
@@ -816,6 +1019,7 @@ pub const App = struct {
         a.exitReplay(false);
         a.saveNow();
         const m = &a.st.notes.items[index];
+        if (a.side) |s| if (std.mem.eql(u8, s.dir, m.dir)) a.closeSide();
         const d = a.st.load(m.dir) catch |e| {
             std.log.err("cannot open {s}: {s}", .{ m.dir, @errorName(e) });
             return;
@@ -1071,6 +1275,10 @@ pub const App = struct {
             a.rewindPlay();
             next = if (next) |n| @min(n, now + 16) else now + 16;
         };
+        if (a.peek_wait) {
+            const due = a.peek_since + tip_delay;
+            if (now >= due) a.needs_frame = true else next = if (next) |n| @min(n, due) else due;
+        }
         if (a.tip_wait) {
             const due = a.tip_since + tip_delay;
             if (now >= due) a.needs_frame = true else next = if (next) |n| @min(n, due) else due;
@@ -1142,6 +1350,7 @@ pub const App = struct {
         } else a.scroll = a.scroll_target;
 
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
+        a.drawSide();
         if (a.sidebar) a.drawSidebar();
         if (a.rewind != null and !a.graph_on) {
             a.drawRewindBar();
@@ -1157,6 +1366,7 @@ pub const App = struct {
         if (a.menu != null) a.drawMenu();
         if (a.quick != null) a.drawQuick();
         if (a.panel != .none) a.drawPanel();
+        a.drawLinkPeek();
         a.drawTips();
 
         a.fonts.upload(r);
@@ -1241,7 +1451,8 @@ pub const App = struct {
             const f = a.fonts.fileForWeight(.sans, .regular);
             const sz = a.u(10.5);
             const tw = a.textW(date, f, sz);
-            _ = a.text(date, cv.x + (cv.w - tw) / 2, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
+            const dx = cv.x + (cv.w - tw) / 2;
+            if (dx + tw + a.u(10) < a.headBtnRect(0).x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
         }
         // header buttons: sidebar toggle (left), new note (right)
         a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
@@ -1707,8 +1918,9 @@ pub const App = struct {
             };
             const head = std.fmt.bufPrint(&cb, "{s} · {d} notes · {d} links", .{ if (g.local) "Local graph" else "Graph", shown, links }) catch "Graph";
             const tw = a.textW(head, f, sz2);
-            _ = a.text(head, cv.x + (cv.w - tw) / 2, cv.y + hh * 0.5 + sz2 * 0.36, f, sz2, th.dim, null);
             const btns = a.graphButtons();
+            const hx = cv.x + (cv.w - tw) / 2;
+            if (hx + tw + a.u(10) < btns[0].x) _ = a.text(head, hx, cv.y + hh * 0.5 + sz2 * 0.36, f, sz2, th.dim, null);
             const on = [_]bool{ g.local, g.show_tags, false };
             const names = [_][]const u8{ "Local", "Tags", "Fit" };
             for (btns, 0..) |rc, i| {
@@ -2128,7 +2340,12 @@ pub const App = struct {
 
     /// The link under a caret position: its text, if the byte after or before is a link.
     fn linkAt(a: *App, pos: doc.Pos) ?[]const u8 {
-        const b = a.blk(pos.block);
+        const sp = linkSpan(&a.d, pos) orelse return null;
+        return a.blk(pos.block).text.items[sp[0]..sp[1]];
+    }
+
+    fn linkSpan(d: *const doc.Doc, pos: doc.Pos) ?[2]u32 {
+        const b = &d.blocks.items[pos.block];
         const link: u8 = font.Style.bits(.{ .link = true });
         var k = pos.off;
         if (k < b.len() and b.styles.items[k] & link != 0) {} else if (k > 0 and b.styles.items[k - 1] & link != 0) k -= 1 else return null;
@@ -2136,7 +2353,7 @@ pub const App = struct {
         while (s0 > 0 and b.styles.items[s0 - 1] & link != 0) s0 -= 1;
         var e = k;
         while (e < b.len() and b.styles.items[e] & link != 0) e += 1;
-        return b.text.items[s0..e];
+        return .{ s0, e };
     }
 
     /// A new note with a title and the caret on the line below, ready to write.
@@ -3902,6 +4119,7 @@ pub const App = struct {
             a.paletteClick(x);
             return;
         }
+        if (a.side != null and x >= a.sideRect().x) return a.sidePress(x, y);
         // sidebar
         if (x < a.sidebarW()) {
             a.sidebarClick(x, y);
@@ -4065,7 +4283,7 @@ pub const App = struct {
             if (a.linkAt(pos)) |t| {
                 const target = a.gpa.dupe(u8, t) catch return;
                 defer a.gpa.free(target);
-                a.followLink(target);
+                if (mods.ctrl) a.openSide(target) else a.followLink(target);
                 return;
             }
         }
@@ -4546,6 +4764,10 @@ pub const App = struct {
             a.list_scroll += dy;
             return;
         }
+        if (a.side) |s| if (a.mx >= a.sideRect().x) {
+            s.scroll = std.math.clamp(s.scroll + dy, 0, a.sideMax(s));
+            return;
+        };
         if (a.graph_on) return a.graphZoom(a.mx, a.my, @exp(-dy * 0.0025));
         a.scroll_target = std.math.clamp(a.scroll_target + dy, 0, a.maxScroll());
         if (!smooth) a.scroll = a.scroll_target;
@@ -4557,7 +4779,7 @@ pub const App = struct {
         a.mx = x;
         a.my = y;
         if (a.rewind != null) return a.button(.left, true, .{});
-        if (x < a.sidebarW() or a.paletteRect().contains(x, y) or y < a.headerH()) {
+        if (x < a.sidebarW() or (a.side != null and x >= a.sideRect().x) or a.paletteRect().contains(x, y) or y < a.headerH()) {
             a.button(.left, true, .{});
             return;
         }
