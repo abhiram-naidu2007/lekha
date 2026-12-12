@@ -105,3 +105,14 @@ expect 0 Field trip
 key ctrl+g
 key Escape
 expect 0 Field trip
+# drag a note: it stays pinned there (saved with the notes); Alt+click lets it float again
+key ctrl+g
+key f
+expectpins 0
+dragnode Field trip
+expectpins 1
+hold alt
+clicknode Field trip
+hold none
+expectpins 0
+key Escape

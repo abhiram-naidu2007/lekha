@@ -187,6 +187,17 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 walk(a, nums[0..nn], false);
                 a.button(.left, false, a.held);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "dragnode") or std.mem.eql(u8, cmd, "clicknode")) {
+                const p = a.graphNodePub(rest) orelse fail(ln_no, "no graph node", rest);
+                a.clicked.time = 0;
+                a.pointerMove(p[0], p[1]);
+                a.button(.left, true, a.held);
+                if (cmd[0] == 'd') {
+                    const pts = [_]f32{ p[0], p[1], p[0] + 40, p[1] + 40, p[0] + 80, p[1] + 80 };
+                    walk(a, &pts, false);
+                }
+                a.button(.left, false, a.held);
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "hover") and nn >= 2) {
                 // hover X Y: a tablet pen above the page
                 a.penHover(nums[0], nums[1]);
@@ -608,6 +619,13 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const got = if (res) |rv| rv.value else std.math.nan(f64);
                 if (!(@abs(got - nums[1]) < 1e-3)) {
                     std.log.err("script line {d}: block {d} calculates {d}, expected {d}", .{ ln_no, bi, got, nums[1] });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectpins") and nn >= 1) {
+                // expectpins N: the graph holds N pinned notes
+                const got: usize = if (a.gv) |g| g.pins.count() else 0;
+                if (got != @as(usize, @intFromFloat(nums[0]))) {
+                    std.log.err("script line {d}: {d} pins", .{ ln_no, got });
                     std.process.exit(1);
                 }
             } else if (std.mem.eql(u8, cmd, "expectfold")) {

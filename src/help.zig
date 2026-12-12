@@ -78,6 +78,7 @@ pub const sections = [_]Section{
         .{ .what = "Tag", .how = "#word" },
         .{ .what = "Notes that link here", .how = "under the note" },
         .{ .what = "Graph of all notes; of this note", .how = "Ctrl G · Ctrl Shift G", .cmd = "graph" },
+        .{ .what = "Graph: drag a note to pin it there (kept); let it float again", .how = "drag · Alt click" },
         .{ .what = "Back, forward", .how = "Alt ← · Alt →" },
         .{ .what = "Copy the note as Markdown", .how = "command", .cmd = "copy_markdown" },
     } },

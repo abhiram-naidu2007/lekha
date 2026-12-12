@@ -17,6 +17,8 @@ pub const Node = struct {
     deg: u32 = 0,
     color: theme.Ink = .ink,
     fixed: bool = false,
+    /// dragged into place by the user: stays put (fixed) until unpinned
+    pinned: bool = false,
     /// passes the search filter (or no filter)
     lit: bool = true,
     /// shown in local mode (near the open note)
@@ -36,6 +38,8 @@ pub const Graph = struct {
     adj_start: std.ArrayList(u32) = .empty,
     /// remembered positions by note directory or tag
     memory: std.StringHashMapUnmanaged([2]f32) = .empty,
+    /// nodes the user dragged into place: they stay there, across runs (saved by the app)
+    pins: std.StringHashMapUnmanaged([2]f32) = .empty,
     alpha: f32 = 1,
     // camera: screen = (world - cam) * zoom + centre
     cam_x: f32 = 0,
@@ -62,6 +66,9 @@ pub const Graph = struct {
         var it = g.memory.keyIterator();
         while (it.next()) |k| g.gpa.free(k.*);
         g.memory.deinit(g.gpa);
+        var pit = g.pins.keyIterator();
+        while (pit.next()) |k| g.gpa.free(k.*);
+        g.pins.deinit(g.gpa);
     }
 
     fn clearNodes(g: *Graph) void {
@@ -82,6 +89,41 @@ pub const Graph = struct {
     fn keyOf(g: *const Graph, st: *const store.Store, n: *const Node) []const u8 {
         _ = g;
         return if (n.tag) |t| t else st.notes.items[n.note.?].dir;
+    }
+
+    /// Pins a node where it is (or unpins it); the app writes the pins to disk.
+    pub fn pin(g: *Graph, st: *const store.Store, i: u32, on: bool) void {
+        const n = &g.nodes.items[i];
+        n.pinned = on;
+        n.fixed = on;
+        const key = g.keyOf(st, n);
+        if (on) {
+            if (g.pins.getPtr(key)) |p| {
+                p.* = .{ n.x, n.y };
+                return;
+            }
+            const k = g.gpa.dupe(u8, key) catch return;
+            g.pins.put(g.gpa, k, .{ n.x, n.y }) catch g.gpa.free(k);
+        } else if (g.pins.fetchRemove(key)) |kv| g.gpa.free(kv.key);
+    }
+
+    /// Pins as text: "key<TAB>x<TAB>y" lines.
+    pub fn writePins(g: *const Graph, out: *std.ArrayList(u8)) !void {
+        var it = g.pins.iterator();
+        while (it.next()) |kv| try out.print(g.gpa, "{s}\t{d:.1}\t{d:.1}\n", .{ kv.key_ptr.*, kv.value_ptr.*[0], kv.value_ptr.*[1] });
+    }
+
+    pub fn readPins(g: *Graph, text: []const u8) void {
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |ln| {
+            var f = std.mem.splitScalar(u8, ln, '\t');
+            const key = f.next() orelse continue;
+            const x = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+            const y = std.fmt.parseFloat(f32, f.next() orelse continue) catch continue;
+            if (key.len == 0 or g.pins.contains(key)) continue;
+            const k = g.gpa.dupe(u8, key) catch return;
+            g.pins.put(g.gpa, k, .{ x, y }) catch g.gpa.free(k);
+        }
     }
 
     /// Saves where every node is, so a rebuild keeps the picture.
@@ -186,6 +228,13 @@ pub const Graph = struct {
             if (g.memory.get(g.keyOf(st, n))) |p| {
                 n.x = p[0];
                 n.y = p[1];
+                placed[i] = true;
+            }
+            if (g.pins.get(g.keyOf(st, n))) |p| {
+                n.x = p[0];
+                n.y = p[1];
+                n.fixed = true;
+                n.pinned = true;
                 placed[i] = true;
             }
         }

@@ -1302,10 +1302,31 @@ pub const App = struct {
 
     // ------------------------------------------------------------ graph view
 
+    /// Where the graph's pins live: a file in the notes folder, so they travel with the notes.
+    fn pinsPath(a: *const App, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{s}/.graph-pins", .{a.st.root}) catch "";
+    }
+
+    fn savePins(a: *App) void {
+        const g = &(a.gv orelse return);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a.gpa);
+        g.writePins(&out) catch return;
+        var pb: [1024]u8 = undefined;
+        sys.writeAtomic(a.pinsPath(&pb), out.items) catch {};
+    }
+
     fn openGraph(a: *App, local: bool) void {
         a.saveNow();
         a.closeQuick();
-        if (a.gv == null) a.gv = .{ .gpa = a.gpa };
+        if (a.gv == null) {
+            a.gv = .{ .gpa = a.gpa };
+            var pb: [1024]u8 = undefined;
+            if (sys.readFile(a.gpa, a.pinsPath(&pb), 1 << 20)) |data| {
+                defer a.gpa.free(data);
+                a.gv.?.readPins(data);
+            } else |_| {}
+        }
         const g = &a.gv.?;
         const was_local = g.local;
         g.local = local;
@@ -1380,6 +1401,12 @@ pub const App = struct {
         const ar = a.graphArea();
         const k = g.zoom * a.u(1);
         return .{ (wx - g.cam_x) * k + ar.x + ar.w / 2, (wy - g.cam_y) * k + ar.y + ar.h / 2 };
+    }
+
+    pub fn graphNodePub(a: *App, name: []const u8) ?[2]f32 {
+        const g = &(a.gv orelse return null);
+        for (g.nodes.items) |nd| if (nd.note) |ni| if (std.mem.eql(u8, a.noteTitle(ni), name)) return a.toScreen(g, nd.x, nd.y);
+        return null;
     }
 
     fn toWorld(a: *const App, g: *const graph_mod.Graph, sx: f32, sy: f32) [2]f32 {
@@ -1466,8 +1493,21 @@ pub const App = struct {
         const ni = g.drag orelse return;
         g.drag = null;
         const nd = &g.nodes.items[ni];
-        nd.fixed = false;
-        if (g.moved > 4) return;
+        // dragged somewhere: it stays there (saved); Alt+click lets it float again
+        if (g.moved > 4) {
+            g.pin(&a.st, ni, true);
+            a.savePins();
+            return;
+        }
+        nd.fixed = nd.pinned;
+        if (mods.alt) {
+            if (nd.pinned) {
+                g.pin(&a.st, ni, false);
+                a.savePins();
+                g.alpha = @max(g.alpha, 0.3);
+            }
+            return;
+        }
         // a click: a note opens (Ctrl keeps the graph, centred on it); a tag filters the notes
         if (nd.note) |note| {
             g.keep(&a.st);
@@ -1535,7 +1575,7 @@ pub const App = struct {
         const sz = a.u(10.5);
         const names = [_][]const u8{ "Local", "Tags", "Fit" };
         var out: [3]Rect = undefined;
-        var x = cv.x + cv.w - a.u(44);
+        var x = a.headBtnRect(0).x - a.u(8);
         var i: usize = names.len;
         while (i > 0) {
             i -= 1;
@@ -1620,6 +1660,8 @@ pub const App = struct {
                 // tags: a hollow ring
                 r.border(.{ .x = p[0] - rad, .y = p[1] - rad, .w = rad * 2, .h = rad * 2 }, th.bg, col, @max(1.5, rad * 0.3), rad);
             } else r.rect(p[0] - rad, p[1] - rad, rad * 2, rad * 2, col, rad);
+            // pinned: a small pin dot above the node
+            if (nd.pinned) r.rect(p[0] - a.u(1.6), p[1] - rad - a.u(4.5), a.u(3.2), a.u(3.2), th.fg.alpha(0.7 * alpha), a.u(1.6));
             if (current) {
                 const rr = rad + a.u(3);
                 r.border(.{ .x = p[0] - rr, .y = p[1] - rr, .w = rr * 2, .h = rr * 2 }, th.bg.alpha(0), th.ink(.accent).alpha(alpha), a.u(1.5), rr);
