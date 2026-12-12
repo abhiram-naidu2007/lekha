@@ -1,55 +1,59 @@
 # lekha
 
-lekha is a notes app for Linux where you can type and write with a pen on the same page.
+lekha is the notes app I wrote for myself. It runs on Linux, and you can type and write with a pen on the same page.
 
-![A note in lekha with text, a checklist, a flowchart and handwriting](docs/screenshot.png)
+![A note in lekha with text, a checklist, a flowchart and some handwriting](docs/screenshot.png)
 
-I started it because I bought a drawing tablet and couldn't find a notes app on Linux that I wanted to open every day. The good-looking ones were slow to start. The fast ones looked like they came from 2009. Nearly all of them shipped a whole web browser to show me a to-do list.
+## Why it exists
 
-So I wrote my own, in Zig, drawing straight to the screen with OpenGL. The name is Telugu: లేఖ means a letter, or something written.
+I was getting a drawing tablet and went looking for somewhere to write with it. I tried most of the notes apps on Linux. Some were lovely but took a couple of seconds to open, which is long enough to forget what you were about to write down. Some were fast but felt like filling in a tax form. A few shipped an entire web browser to show me a to-do list, which is a lot of browser for three checkboxes.
 
-## What it does
+I'd seen how good this can feel on an iPad with GoodNotes or Procreate, and I wanted that on my laptop. So I started building it, and slowly it turned into the app I now keep my notes in.
 
-You type the way you'd expect. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` and `**bold**` work as you type. Select some text and a small bar shows up with the formatting buttons. Right-click anything and you get the options that make sense for whatever is under the pointer.
+It's written in Zig and draws everything itself with OpenGL, straight on Wayland. That's the main reason it starts in about a thirtieth of a second. The name is Telugu: లేఖ means a letter, or something written by hand.
 
-When you pick up the pen, it writes wherever you put it, with pressure, five brush types and a highlighter. Hold the pen still at the end of a line and a shaky circle turns into a clean one. Scribble over something to delete it. Draw a line through words to cross them out. Lasso your handwriting and press Ctrl+Shift+T to turn it into typed text.
+## What you can do with it
 
-Drop a PDF in and you can write on its pages. This is mostly how I read lecture slides now.
+Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing.
 
-Charts and diagrams are written as plain text, the same way Mermaid works, and drawn as you type. Bar charts, flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards, and export any of them as PNG or SVG.
+Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you want your handwriting as text, lasso it and press Ctrl+Shift+T. It does well with neat handwriting. Doctor's-prescription handwriting, less so.
 
-Notes link to each other with `[[double brackets]]` and #tags. There's a graph view, and Ctrl+click on a link opens that note beside the one you're reading. lekha also keeps a record of how each note was written, so you can replay it and pull back a paragraph you deleted last week.
+Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides.
 
-You don't need to read anything first. F1 lists every feature with its key, and Ctrl+P finds any command by name.
+Charts and diagrams are written as a few lines of plain text and drawn while you type, a bit like Mermaid. Flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards and export any of it as a PNG or SVG.
 
-## How fast
+Notes link to each other with `[[double brackets]]` and #tags, there's a graph of everything, and Ctrl+click on a link opens that note beside the one you're in. lekha also remembers how each note was written, so you can replay it and bring back the paragraph you deleted at 2 am and regretted at 9.
 
-Measured on my laptop, an Intel Core i5-13420H with its built-in graphics, using the release build:
+You don't need to read any of this, honestly. F1 shows every feature and its key, and Ctrl+P finds any command by name.
+
+## How fast it is
+
+I measured these on my laptop, an Intel Core i5-13420H using its built-in graphics, with the release build:
 
 | | |
 |---|---|
-| Start, until the first frame is drawn | 30 ms |
+| Opening the app, until the first frame | 30 ms |
 | Memory with a note open | about 93 MB |
-| Typing, from key press to pixels, in a 2,000-paragraph note | 2.9 ms |
-| Scrolling the same note, one frame | 0.7 ms |
-| Turning one line of handwriting into text | 3 to 7 ms |
+| Typing, key press to pixels, in a 2,000-paragraph note | 2.9 ms |
+| Scrolling that note, one frame | 0.7 ms |
+| Reading one line of handwriting | 3 to 7 ms |
 | Drawing one PDF page | 8 to 30 ms |
 
-About 44 MB of that memory is a library the Intel graphics driver loads, and lekha can't avoid it. The graph view is the slow part: it's smooth up to about 500 notes, but with 2,000 notes each frame takes around 20 ms, because every link is a line the GPU has to draw.
+It isn't all good news. About 44 MB of that memory is a library the Intel graphics driver insists on loading, and I haven't found a way around it. The graph view is the slowest part: it's smooth up to around 500 notes, but with 2,000 notes each frame takes about 20 ms, because every link is a line the GPU has to draw.
 
 ## Installing
 
-You need Zig 0.17.1 and the usual Linux desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
+You'll need Zig 0.17.1 and the usual desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix ~/.local
-tools/get-pdfium.sh   # for PDFs
-tools/get-htr.sh      # for handwriting recognition
+tools/get-pdfium.sh   # if you want PDFs
+tools/get-htr.sh      # if you want handwriting to text
 ```
 
-The two scripts download PDFium and the handwriting model and check them against fixed hashes. lekha only loads them when you open a PDF or convert handwriting, so you can skip both if you don't need them.
+The two scripts download PDFium and the handwriting model and check them against fixed hashes. lekha only loads them the first time you open a PDF or convert handwriting, so you can skip either one.
 
-Notes are saved in `~/Documents/Notes`, one folder per note, with the text in a JSON file and pictures next to it. There's no database and nothing goes to the internet. Set `LEKHA_DIR` if you want them somewhere else.
+Your notes live in `~/Documents/Notes`, one folder per note, with the text in a JSON file and any pictures next to it. There's no database, no account, and nothing leaves your computer. Set `LEKHA_DIR` if you'd like them somewhere else.
 
 ## Tests
 
@@ -58,12 +62,18 @@ tests/run.sh
 tests/run.sh ReleaseFast
 ```
 
-Each test is a short script in `tests/` that types, clicks and draws in an invisible window and checks the result, so you can run them while you work.
+Each test is a short script in `tests/` that types, clicks and draws in an invisible window and then checks what happened. Nothing pops up on your screen.
 
-## Limits
+## What it can't do yet
 
-This is my personal project, and I use it every day. It isn't a finished product, and the note format may still change.
+There's no zoom, so you can't pinch in to write somewhere small. Handwriting recognition only knows English, gets about one character in sixteen wrong, and waits for you to ask instead of converting as you write. You can't search the text inside PDFs. And since it's a project I work on in my spare time, the note format might still change.
 
-Handwriting recognition reads English only. On the test samples it gets about 1 character in 16 wrong, and it works line by line. The model is [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, based on Google's paper on fast LSTM handwriting recognition (Carbune et al., 2020). It was trained on the IAM-OnDB dataset, which only allows non-commercial use, so the same applies to the model. The download script fetches it from the author's page; it isn't stored in this repository.
+I'd also love to say it's been tested with lots of tablets. So far the pen side has only met a mouse and my test scripts, because the tablet is still on its way.
 
-PDFs are drawn by Google's [PDFium](https://pdfium.googlesource.com/pdfium/), using [these builds](https://github.com/bblanchon/pdfium-binaries).
+## Thanks
+
+lekha borrows ideas from a lot of people's work. Apple Notes and GoodNotes showed me what a notes app should feel like, and Procreate showed how little interface a drawing app actually needs. Ink & Switch's Muse convinced me to keep modes and chrome out of the way. Steve Ruiz's perfect-freehand taught me a lot about how a stroke should start and end, and Rnote and Xournal++ proved this kind of app can be done on Linux.
+
+Handwriting recognition uses [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, based on Google's paper on fast LSTM handwriting recognition (Carbune et al., 2020). The model was trained on the IAM-OnDB dataset, which only allows non-commercial use, so the same goes for the model. The download script fetches it from the author's page; it isn't part of this repository.
+
+PDFs are drawn by Google's [PDFium](https://pdfium.googlesource.com/pdfium/), using [Benoit Blanchon's builds](https://github.com/bblanchon/pdfium-binaries).

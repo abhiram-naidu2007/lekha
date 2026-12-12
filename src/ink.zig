@@ -257,9 +257,8 @@ pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool:
     }
     // a brush tapers in and out like a lifted brush; its ends depend on the arc length
     var total: f32 = 0;
-    if (tool == .brush) {
-        for (1..pts.len) |i| total += @sqrt((pts[i].x - pts[i - 1].x) * (pts[i].x - pts[i - 1].x) + (pts[i].y - pts[i - 1].y) * (pts[i].y - pts[i - 1].y));
-    }
+    for (1..pts.len) |i| total += @sqrt((pts[i].x - pts[i - 1].x) * (pts[i].x - pts[i - 1].x) + (pts[i].y - pts[i - 1].y) * (pts[i].y - pts[i - 1].y));
+    const lift_skip: f32 = if (total > 12) 2.5 else 0;
     const t_in = @min(width * 5, total * 0.3);
     const t_out = @min(width * 8, total * 0.4);
     var along: f32 = 0;
@@ -272,6 +271,7 @@ pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool:
         const a = pts[if (i == 0) 0 else i - 1];
         const b = pts[@min(i + 1, pts.len - 1)];
         if (i > 0) along += @sqrt((p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y));
+        if (i > 0 and i + 1 < pts.len and total - along < lift_skip) continue;
         var tx = b.x - a.x;
         var ty = b.y - a.y;
         const tl = @sqrt(tx * tx + ty * ty);
