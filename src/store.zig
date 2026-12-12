@@ -785,6 +785,64 @@ pub const Store = struct {
         s.index_dirty = true;
     }
 
+    pub fn moveToFolder(s: *Store, index: usize, folder: []const u8) !void {
+        if (s.saver) |sv| sv.flush();
+        const m = &s.notes.items[index];
+        if (std.mem.eql(u8, m.folder, folder)) return error.Same;
+        const parent = if (folder.len == 0) try s.gpa.dupe(u8, s.root) else try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, folder });
+        defer s.gpa.free(parent);
+        try sys.makePath(parent);
+        const base = std.fs.path.basename(m.dir);
+        const stem = if (std.mem.endsWith(u8, base, ".lekha")) base[0 .. base.len - ".lekha".len] else base;
+        const dest = try s.uniqueDir(parent, stem);
+        errdefer s.gpa.free(dest);
+        try sys.rename(m.dir, dest);
+        s.gpa.free(m.dir);
+        m.dir = dest;
+        const nf = try s.gpa.dupe(u8, folder);
+        s.gpa.free(m.folder);
+        m.folder = nf;
+        s.index_dirty = true;
+    }
+
+    pub fn renameFolder(s: *Store, fi: usize, name: []const u8) !void {
+        if (name.len == 0 or name[0] == '.' or std.mem.indexOfAny(u8, name, "/\\") != null) return error.BadName;
+        if (s.saver) |sv| sv.flush();
+        const old = s.folders.items[fi];
+        if (std.mem.eql(u8, old, name)) return;
+        for (s.folders.items) |f| if (std.ascii.eqlIgnoreCase(f, name) and !std.ascii.eqlIgnoreCase(f, old)) return error.Taken;
+        const from = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, old });
+        defer s.gpa.free(from);
+        const to = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, name });
+        defer s.gpa.free(to);
+        try sys.rename(from, to);
+        for (s.notes.items) |*m| {
+            if (!std.mem.eql(u8, m.folder, old)) continue;
+            const nd = try std.fmt.allocPrint(s.gpa, "{s}{s}", .{ to, m.dir[from.len..] });
+            s.gpa.free(m.dir);
+            m.dir = nd;
+            const nf = try s.gpa.dupe(u8, name);
+            s.gpa.free(m.folder);
+            m.folder = nf;
+        }
+        const nn = try s.gpa.dupe(u8, name);
+        s.gpa.free(old);
+        s.folders.items[fi] = nn;
+        s.index_dirty = true;
+        s.sort();
+    }
+
+    pub fn deleteFolder(s: *Store, fi: usize) !void {
+        const name = s.folders.items[fi];
+        for (s.notes.items) |m| if (std.mem.eql(u8, m.folder, name)) return error.NotEmpty;
+        const p = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, name });
+        defer s.gpa.free(p);
+        try sys.removeDir(p);
+        s.gpa.free(name);
+        _ = s.folders.orderedRemove(fi);
+        s.index_dirty = true;
+    }
+
     pub fn createFolder(s: *Store, name: []const u8) !void {
         const p = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, name });
         defer s.gpa.free(p);

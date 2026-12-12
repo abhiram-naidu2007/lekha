@@ -770,7 +770,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const want = std.fmt.parseFloat(f32, rest) catch 1;
                 if (@abs(a.zoom - want) > 0.01) fail(ln_no, "zoom differs", rest);
             } else if (std.mem.eql(u8, cmd, "expectfile")) {
-                const fsp = std.mem.indexOfScalar(u8, rest, ' ') orelse fail(ln_no, "expectfile NAME TEXT", rest);
+                const fsp = std.mem.indexOfScalar(u8, rest, '|') orelse std.mem.indexOfScalar(u8, rest, ' ') orelse fail(ln_no, "expectfile NAME TEXT", rest);
                 var pb: [1024]u8 = undefined;
                 const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ sys.getenv("LEKHA_DIR") orelse ".", rest[0..fsp] }) catch fail(ln_no, "path", rest);
                 const body = sys.readFile(gpa, p, 64 << 20) catch fail(ln_no, "cannot read", p);
@@ -785,7 +785,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     if (k >= a.visible.items.len) fail(ln_no, "list too short for", want);
                     const ni = a.visible.items[k];
                     const got = if (a.note != null and a.note.? == ni) a.d.title() else a.st.notes.items[ni].title;
-                    if (!std.mem.eql(u8, got, want)) fail(ln_no, "list has", got);
+                    if (!std.mem.eql(u8, want, "-") and !std.mem.eql(u8, got, want)) fail(ln_no, "list has", got);
                 }
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();

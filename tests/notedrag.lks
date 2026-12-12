@@ -1,0 +1,10 @@
+# Drag a note from the list onto a folder; All Notes takes it back out
+type Recipes\n
+type flour
+save
+click 70 92
+click 70 65
+expectorder - Recipes
+drag 100 229 100 200 90 92
+expectfile New Folder/Recipes.lekha/note.json|flour
+expecttoast Moved to New Folder

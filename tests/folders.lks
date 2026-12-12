@@ -1,0 +1,31 @@
+# Folders: a new folder starts with its name selected for typing; double-click renames; notes inside follow
+type Recipes\n
+type flour
+save
+click 70 92
+type Kitchen
+key Return
+type Soup\n
+type water
+save
+expectfile Kitchen/Soup.lekha/note.json|water
+dblclick 70 92
+key End
+type  Stuff
+key Return
+expectfile Kitchen Stuff/Soup.lekha/note.json|water
+type  hot
+save
+expectfile Kitchen Stuff/Soup.lekha/note.json|water hot
+click 70 119
+type Empty one
+key Return
+key ctrl+p
+type delete this folder
+key Return
+expecttoast Folder deleted
+click 70 92
+key ctrl+p
+type delete this folder
+key Return
+expecttoast Move or delete its notes first

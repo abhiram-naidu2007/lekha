@@ -159,6 +159,8 @@ pub const Cmd = enum {
     sort_edited,
     sort_created,
     sort_title,
+    rename_folder,
+    delete_folder,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -271,6 +273,8 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
     .{ .cmd = .sort_created, .name = "Sort notes by date created", .keys = "" },
     .{ .cmd = .sort_title, .name = "Sort notes by title", .keys = "" },
+    .{ .cmd = .rename_folder, .name = "Rename this folder", .keys = "" },
+    .{ .cmd = .delete_folder, .name = "Delete this folder (when empty)", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -358,7 +362,7 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note };
 
 const DgDrag = struct { block: u32 = 0, node: u16 = 0, x0: f32 = 0, y0: f32 = 0, nx: f32 = 0, ny: f32 = 0, dx: f32 = 0, dy: f32 = 0, k: f32 = 1, moved: bool = false };
 
@@ -471,6 +475,8 @@ pub const App = struct {
     ctx: ?Ctx = null,
     zoom: f32 = 1,
     space_armed: bool = false,
+    note_press: ?struct { ni: usize, x: f32, y: f32 } = null,
+    folder_edit: ?struct { fi: usize, field: Field, fresh: bool = true } = null,
     space_y0: f32 = 0,
     space_dy: f32 = 0,
     fmt_pal: bool = false,
@@ -2781,6 +2787,7 @@ pub const App = struct {
         a.drawFmtBar();
         a.drawLinkPeek();
         a.drawContext();
+        a.drawNoteDrag();
         a.drawToast();
         a.drawTips();
 
@@ -3554,6 +3561,16 @@ pub const App = struct {
             const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
             if (sel) r.rectR(row, th.surface1.alpha(0.85), a.u(6)) else if (a.hover(row)) r.rectR(row, th.surface.alpha(0.8), a.u(6));
             a.icon(if (i == 0) .notes else .folder, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (sel) th.ink(.accent) else th.dim, false);
+            if (a.folder_edit != null and i > 0 and a.folder_edit.?.fi == i - 1) {
+                const fe = &a.folder_edit.?.field;
+                const box: Rect = .{ .x = row.x + a.u(22), .y = y + a.u(3), .w = row.w - a.u(28), .h = rh - a.u(6) };
+                r.border(box, th.bg, th.ink(.accent).alpha(0.8), 1.5, a.u(5));
+                if (a.folder_edit.?.fresh and fe.text.items.len > 0) r.rect(box.x + a.u(4), box.y + a.u(4), @min(box.w - a.u(8), a.textW(fe.text.items, f_med, sz) + a.u(2)), box.h - a.u(8), th.selection(), a.u(2));
+                _ = a.text(fe.text.items, box.x + a.u(5), y + rh / 2 + sz * 0.36, f_med, sz, th.fg, box.w - a.u(10));
+                r.rect(box.x + a.u(5) + @min(box.w - a.u(10), a.textW(fe.text.items[0..fe.caret], f_med, sz)), box.y + a.u(4), 1.5, box.h - a.u(8), th.fg, 0);
+                y += rh;
+                continue;
+            }
             _ = a.text(name, row.x + a.u(26), y + rh / 2 + sz * 0.36, if (sel) f_semi else f_med, sz, th.fg, row.w - a.u(60));
             var cnt: usize = 0;
             for (a.st.notes.items) |m| {
@@ -4022,6 +4039,18 @@ pub const App = struct {
             .sort_edited => a.setSort(.edited),
             .sort_created => a.setSort(.created),
             .sort_title => a.setSort(.title),
+            .rename_folder => if (a.folder) |fi| a.startFolderEdit(fi) else a.say("Pick a folder in the sidebar first"),
+            .delete_folder => if (a.folder) |fi| {
+                if (a.note) |i| if (a.noteIsEmpty() and std.mem.eql(u8, a.st.notes.items[i].folder, a.st.folders.items[fi])) {
+                    a.st.trash(i) catch {};
+                    a.note = null;
+                };
+                a.st.deleteFolder(fi) catch |e| return a.say(if (e == error.NotEmpty) "Move or delete its notes first" else "Could not delete the folder");
+                a.folder = null;
+                a.refilter();
+                if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
+                a.say("Folder deleted");
+            } else a.say("Pick a folder in the sidebar first"),
             .insert_space => {
                 a.space_armed = true;
                 a.say("Drag down from where the room should go. With an ink tool, the left margin does this too");
@@ -5735,8 +5764,73 @@ pub const App = struct {
                 const p = a.toPage(x, y);
                 a.space_dy = p[1] - a.space_y0;
             },
+            .none => if (a.note_press) |np| {
+                if (@abs(x - np.x) + @abs(y - np.y) > a.u(8)) a.drag = .note;
+            },
             else => {},
         }
+    }
+
+    fn folderRowAt(a: *App, x: f32, y: f32) ?usize {
+        if (x > a.sidebarW()) return null;
+        const ft = a.foldersTop();
+        if (y < ft or y >= a.tagsTop()) return null;
+        const row: usize = @intFromFloat((y - ft) / a.folderRowH());
+        if (row > a.st.folders.items.len) return null;
+        return row;
+    }
+
+    fn dropNote(a: *App) void {
+        const np = a.note_press orelse return;
+        a.note_press = null;
+        const row = a.folderRowAt(a.mx, a.my) orelse return;
+        const folder: []const u8 = if (row == 0) "" else a.st.folders.items[row - 1];
+        a.moveNote(np.ni, folder);
+    }
+
+    pub fn moveNote(a: *App, ni: usize, folder: []const u8) void {
+        if (ni >= a.st.notes.items.len) return;
+        const is_open = a.note != null and a.note.? == ni;
+        if (is_open) a.saveNow();
+        const old_dir = a.gpa.dupe(u8, a.st.notes.items[ni].dir) catch return;
+        defer a.gpa.free(old_dir);
+        a.st.moveToFolder(ni, folder) catch |e| {
+            if (e != error.Same) a.say("Could not move the note");
+            return;
+        };
+        const new_dir = a.st.notes.items[ni].dir;
+        for (a.hist.items) |*h| if (std.mem.eql(u8, h.*, old_dir)) {
+            const nd = a.gpa.dupe(u8, new_dir) catch continue;
+            a.gpa.free(h.*);
+            h.* = nd;
+        };
+        if (is_open) a.tw.flush(new_dir, a.st.saved_hash);
+        a.refreshLinks();
+        a.refilter();
+        var mb: [200]u8 = undefined;
+        a.say(if (folder.len == 0) "Moved out of its folder" else std.fmt.bufPrint(&mb, "Moved to {s}", .{folder}) catch "Moved");
+    }
+
+    fn drawNoteDrag(a: *App) void {
+        if (a.drag != .note) return;
+        const np = a.note_press orelse return;
+        if (np.ni >= a.st.notes.items.len) return;
+        const r = a.r;
+        const th = &a.th;
+        const m = &a.st.notes.items[np.ni];
+        const t = if (a.note != null and a.note.? == np.ni) a.d.title() else m.title;
+        const label = if (t.len == 0) "New Note" else t;
+        const f = a.fonts.fileForWeight(.sans, .semibold);
+        const sz = a.u(11.5);
+        const w = @min(a.textW(label, f, sz) + a.u(24), a.u(240));
+        if (a.folderRowAt(a.mx, a.my)) |row| {
+            const ry = a.foldersTop() + @as(f32, @floatFromInt(row)) * a.folderRowH();
+            r.border(.{ .x = a.u(6), .y = ry, .w = a.sidebarW() - a.u(12), .h = a.folderRowH() }, th.ink(.accent).alpha(0.12), th.ink(.accent).alpha(0.8), 1.5, a.u(6));
+        }
+        const rc: Rect = .{ .x = a.mx + a.u(10), .y = a.my - a.u(14), .w = w, .h = a.u(28) };
+        r.shadow(rc, th.crust.alpha(0.4), a.u(8), a.u(10));
+        r.border(rc, th.surface.alpha(0.97), th.surface1, 1, a.u(8));
+        _ = a.text(label, rc.x + a.u(12), rc.y + rc.h / 2 + sz * 0.36, f, sz, th.fg, w - a.u(24));
     }
 
     fn inGutter(a: *App, x: f32, y: f32) bool {
@@ -6031,7 +6125,12 @@ pub const App = struct {
         }
         if (y >= ft and y < a.tagsTop()) {
             const row: usize = @intFromFloat((y - ft) / rh);
-            if (row == 0) a.folder = null else if (row - 1 < a.st.folders.items.len) a.folder = row - 1 else a.makeFolder();
+            if (a.folder_edit) |fe| if (row == 0 or fe.fi != row - 1) a.commitFolderEdit();
+            if (row > 0 and row - 1 < a.st.folders.items.len and a.clicked.count >= 2) return a.startFolderEdit(row - 1);
+            if (row == 0) a.folder = null else if (row - 1 < a.st.folders.items.len) a.folder = row - 1 else {
+                a.makeFolder();
+                if (a.folder) |fi| a.startFolderEdit(fi);
+            }
             a.list_scroll = 0;
             a.refilter();
             if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
@@ -6043,13 +6142,102 @@ pub const App = struct {
                 const ry = nt - a.list_scroll + @as(f32, @floatFromInt(row)) * a.noteRowH();
                 const rrow: Rect = .{ .x = a.u(6), .y = ry + 1, .w = a.sidebarW() - a.u(12), .h = a.noteRowH() - 2 };
                 if (a.pinRect(rrow).contains(a.mx, y)) return a.pinAt(a.visible.items[row]);
+                a.note_press = .{ .ni = a.visible.items[row], .x = a.mx, .y = y };
                 a.open(a.visible.items[row]);
+                if (a.note) |cur| a.note_press.?.ni = cur;
             }
         }
     }
 
     fn pinRect(a: *const App, row: Rect) Rect {
         return .{ .x = row.x + row.w - a.u(26), .y = row.y + a.u(5), .w = a.u(18), .h = a.u(18) };
+    }
+
+    fn startFolderEdit(a: *App, fi: usize) void {
+        if (fi >= a.st.folders.items.len) return;
+        var f: Field = .{};
+        f.insert(a.gpa, a.st.folders.items[fi]);
+        a.folder_edit = .{ .fi = fi, .field = f };
+        a.search_focus = false;
+        a.needs_frame = true;
+    }
+
+    fn cancelFolderEdit(a: *App) void {
+        if (a.folder_edit) |*fe| fe.field.text.deinit(a.gpa);
+        a.folder_edit = null;
+        a.needs_frame = true;
+    }
+
+    fn commitFolderEdit(a: *App) void {
+        const fe = a.folder_edit orelse return;
+        defer a.cancelFolderEdit();
+        const name = std.mem.trim(u8, fe.field.text.items, " \t");
+        if (fe.fi >= a.st.folders.items.len) return;
+        if (std.mem.eql(u8, name, a.st.folders.items[fe.fi])) return;
+        if (a.note != null) a.saveNow();
+        const open_dir: ?[]u8 = if (a.note) |i| a.gpa.dupe(u8, a.st.notes.items[i].dir) catch null else null;
+        defer if (open_dir) |od| a.gpa.free(od);
+        const was = a.gpa.dupe(u8, a.st.folders.items[fe.fi]) catch return;
+        defer a.gpa.free(was);
+        a.st.renameFolder(fe.fi, name) catch |e| {
+            a.say(switch (e) {
+                error.Taken => "There is a folder with that name already",
+                error.BadName => "A folder name can't be empty, start with a dot or hold a slash",
+                else => "Could not rename the folder",
+            });
+            return;
+        };
+        for (a.st.folders.items, 0..) |f, k| if (std.mem.eql(u8, f, name)) {
+            if (a.folder != null) a.folder = k;
+        };
+        if (open_dir) |od| {
+            var ob: [4096]u8 = undefined;
+            const old_prefix = std.fmt.bufPrint(&ob, "{s}/{s}/", .{ a.st.root, was }) catch return;
+            var nb: [4096]u8 = undefined;
+            const new_dir = if (std.mem.startsWith(u8, od, old_prefix)) std.fmt.bufPrint(&nb, "{s}/{s}/{s}", .{ a.st.root, name, od[old_prefix.len..] }) catch return else od;
+            for (a.st.notes.items, 0..) |m, k| if (std.mem.eql(u8, m.dir, new_dir)) {
+                a.note = k;
+            };
+            for (a.hist.items) |*h| if (std.mem.startsWith(u8, h.*, old_prefix)) {
+                const nd = std.fmt.allocPrint(a.gpa, "{s}/{s}/{s}", .{ a.st.root, name, h.*[old_prefix.len..] }) catch continue;
+                a.gpa.free(h.*);
+                h.* = nd;
+            };
+            if (a.note) |i| a.tw.flush(a.st.notes.items[i].dir, a.st.saved_hash);
+        }
+        a.refreshLinks();
+        a.refilter();
+    }
+
+    fn folderEditKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
+        const fe = &a.folder_edit.?.field;
+        const fresh = a.folder_edit.?.fresh;
+        a.folder_edit.?.fresh = false;
+        if (fresh and (sym == c.XKB_KEY_BackSpace or sym == c.XKB_KEY_Delete or (utf8.len > 0 and !m.ctrl and utf8[0] >= 0x20))) fe.clear();
+        if (fresh and sym == c.XKB_KEY_BackSpace) {
+            a.needs_frame = true;
+            return;
+        }
+        switch (sym) {
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => return a.commitFolderEdit(),
+            c.XKB_KEY_Escape => return a.cancelFolderEdit(),
+            c.XKB_KEY_BackSpace => fe.backspace(),
+            c.XKB_KEY_Left => if (fe.caret > 0) {
+                fe.caret -= 1;
+                while (fe.caret > 0 and (fe.text.items[fe.caret] & 0xC0) == 0x80) fe.caret -= 1;
+            },
+            c.XKB_KEY_Right => if (fe.caret < fe.text.items.len) {
+                fe.caret += 1;
+                while (fe.caret < fe.text.items.len and (fe.text.items[fe.caret] & 0xC0) == 0x80) fe.caret += 1;
+            },
+            c.XKB_KEY_Home => fe.caret = 0,
+            c.XKB_KEY_End => fe.caret = fe.text.items.len,
+            else => if (m.ctrl and (sym == c.XKB_KEY_a or sym == c.XKB_KEY_A)) {
+                fe.caret = fe.text.items.len;
+                a.folder_edit.?.fresh = true;
+            } else if (utf8.len > 0 and !m.ctrl and utf8[0] >= 0x20 and fe.text.items.len < 80) fe.insert(a.gpa, utf8),
+        }
+        a.needs_frame = true;
     }
 
     fn makeFolder(a: *App) void {
@@ -6564,6 +6752,7 @@ pub const App = struct {
     }
 
     fn endDrag(a: *App) void {
+        if (a.drag != .note) a.note_press = null;
         switch (a.drag) {
             .scrub => {
                 a.d.commit(a.sel);
@@ -6580,6 +6769,10 @@ pub const App = struct {
             .space => {
                 a.drag = .none;
                 return a.insertSpace(a.space_y0, a.space_dy);
+            },
+            .note => {
+                a.drag = .none;
+                return a.dropNote();
             },
             .dg_node => {
                 a.drag = .none;
@@ -6646,7 +6839,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
-            .select, .lasso, .move_ink, .space => a.pointerMove(x, y),
+            .select, .lasso, .move_ink, .space, .note => a.pointerMove(x, y),
             else => {},
         }
     }
@@ -6714,6 +6907,7 @@ pub const App = struct {
         if (a.ctx != null and a.ctxKey(sym)) return;
         if (a.panel != .none) return a.panelKey(sym, utf8, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
+        if (a.folder_edit != null) return a.folderEditKey(sym, utf8, m);
         if (a.matchBind(sym, m)) |cmd| return a.run(cmd);
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
         if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();

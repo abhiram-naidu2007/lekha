@@ -161,6 +161,11 @@ pub fn rename(from: []const u8, to: []const u8) Error!void {
     if (c.rename(try a.of(from), try b.of(to)) != 0) return error.Io;
 }
 
+pub fn removeDir(path: []const u8) Error!void {
+    var pz: PathZ = .{};
+    if (c.rmdir(try pz.of(path)) != 0) return error.Io;
+}
+
 pub const Entry = struct { name: []u8, dir: bool };
 
 /// Directory entries (no dot files), names owned by `gpa`.
