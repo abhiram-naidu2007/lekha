@@ -1,67 +1,69 @@
 # lekha
 
-*లేఖ (lekha): Telugu for a letter, or a piece of writing. Also the name of the app I won't shut up about.*
+lekha is a notes app for Linux where you can type and write with a pen on the same page.
 
-A notes app for people who think Electron was a mistake.
+![A note in lekha with text, a checklist, a flowchart and handwriting](docs/screenshot.png)
 
-You type in it, you write in it with a pen, you scribble on PDFs from class. Then it turns your handwriting into text, in about 5 milliseconds, without sending a single byte anywhere.
+I started it because I bought a drawing tablet and couldn't find a notes app on Linux that I wanted to open every day. The good-looking ones were slow to start. The fast ones looked like they came from 2009. Nearly all of them shipped a whole web browser to show me a to-do list.
 
-## How this happened
-
-I was buying a drawing tablet and went looking for a notes app on Linux. Every one I tried did at least one of these:
-
-- looked like it was designed in 2009 and never told
-- took two seconds to open, to show me a to-do list
-- shipped an entire web browser to render that to-do list
-
-Apple Notes and GoodNotes get this right on Apple hardware. I don't have Apple hardware. So I wrote one.
-
-No GTK. No Qt. No Electron. lekha is written in Zig and paints every pixel itself with OpenGL ES, straight on Wayland. The whole thing is an 11 MB binary that starts in a tenth of a second. Your text editor probably takes longer to load its plugins.
+So I wrote my own, in Zig, drawing straight to the screen with OpenGL. The name is Telugu: లేఖ means a letter, or something written.
 
 ## What it does
 
-- **Writing.** Headings, lists, checklists, quotes, code, tables, pictures. Markdown works as you type (`# `, `- `, `[] `, `**bold**`), or select text and use the little format bar.
-- **Pen.** Fountain, ballpoint, brush, pencil and nib, all pressure-sensitive, plus a highlighter, eraser and lasso. Hold the pen still at the end of a line and your wobbly circle becomes a real circle. Scribble over something to delete it. Strike through words to cross them out, like a civilised person.
-- **Handwriting to text.** Lasso what you wrote and press Ctrl+Shift+T. A small neural network (245k numbers, 1 MB) reads it right on your CPU in 3 to 7 ms per line. No cloud, no account, no "AI assistant".
-- **PDFs.** Drop one in and every page becomes part of a note you can write on. It only draws the pages you're looking at, on a separate thread, so an 80-page textbook opens before you finish blinking.
-- **Charts and diagrams from text.** Bar, line, pie and friends. Flowcharts, mind maps, sequence, class, database, state, Gantt and Sankey diagrams. Paste Mermaid and it just draws. Drag boxes where you want them. Export as PNG or SVG.
-- **Links.** `[[links]]`, #tags, backlinks and a graph of everything. Ctrl+click a link to read that note beside the one you're in.
-- **Time travel.** lekha records how each note was written. Replay it like a video and bring back any moment, including the paragraph you deleted at 2 am.
-- **Quick note.** Super+Alt+N from anywhere, type, Ctrl+Enter, gone. It's filed.
-- **Tablet mode.** F11 and everything but the page disappears.
+You type the way you'd expect. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` and `**bold**` work as you type. Select some text and a small bar shows up with the formatting buttons. Right-click anything and you get the options that make sense for whatever is under the pointer.
 
-Don't read a manual. **F1** lists every feature and its key, **Ctrl+P** finds any command, and **/** on an empty line inserts stuff.
+When you pick up the pen, it writes wherever you put it, with pressure, five brush types and a highlighter. Hold the pen still at the end of a line and a shaky circle turns into a clean one. Scribble over something to delete it. Draw a line through words to cross them out. Lasso your handwriting and press Ctrl+Shift+T to turn it into typed text.
 
-## Things I'm stubborn about
+Drop a PDF in and you can write on its pages. This is mostly how I read lecture slides now.
 
-- **Fast is a feature.** 0.1 s to start, about 90 MB of memory, typing never waits for the disk. When a number gets worse, it's a bug.
-- **Your notes are files.** Every note is a folder with a JSON file and its pictures, in `~/Documents/Notes`. No database, no sync service, no account. If lekha vanished tomorrow you could still read everything with `cat`.
-- **Nothing leaves your machine.** Not your notes, not your handwriting, not your "analytics".
-- **Undo means undo.** Ink, text, diagrams, deleted notes (they go to `.trash`).
+Charts and diagrams are written as plain text, the same way Mermaid works, and drawn as you type. Bar charts, flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards, and export any of them as PNG or SVG.
 
-## Building
+Notes link to each other with `[[double brackets]]` and #tags. There's a graph view, and Ctrl+click on a link opens that note beside the one you're reading. lekha also keeps a record of how each note was written, so you can replay it and pull back a paragraph you deleted last week.
+
+You don't need to read anything first. F1 lists every feature with its key, and Ctrl+P finds any command by name.
+
+## How fast
+
+Measured on my laptop, an Intel Core i5-13420H with its built-in graphics, using the release build:
+
+| | |
+|---|---|
+| Start, until the first frame is drawn | 30 ms |
+| Memory with a note open | about 93 MB |
+| Typing, from key press to pixels, in a 2,000-paragraph note | 2.9 ms |
+| Scrolling the same note, one frame | 0.7 ms |
+| Turning one line of handwriting into text | 3 to 7 ms |
+| Drawing one PDF page | 8 to 30 ms |
+
+About 44 MB of that memory is a library the Intel graphics driver loads, and lekha can't avoid it. The graph view is the slow part: it's smooth up to about 500 notes, but with 2,000 notes each frame takes around 20 ms, because every link is a line the GPU has to draw.
+
+## Installing
 
 You need Zig 0.17.1 and the usual Linux desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix ~/.local
-tools/get-pdfium.sh   # once: PDF support (Google's PDFium, checked against a fixed hash)
-tools/get-htr.sh      # once: the handwriting model (also hash-checked)
+tools/get-pdfium.sh   # for PDFs
+tools/get-htr.sh      # for handwriting recognition
 ```
 
-Both extras are only loaded the moment you use them, so they cost nothing until then. `LEKHA_DIR` moves your notes somewhere else. Settings live in the app (Ctrl+,) and in `~/.config/lekha/settings.conf`.
+The two scripts download PDFium and the handwriting model and check them against fixed hashes. lekha only loads them when you open a PDF or convert handwriting, so you can skip both if you don't need them.
+
+Notes are saved in `~/Documents/Notes`, one folder per note, with the text in a JSON file and pictures next to it. There's no database and nothing goes to the internet. Set `LEKHA_DIR` if you want them somewhere else.
 
 ## Tests
 
 ```sh
-tests/run.sh               # debug build
+tests/run.sh
 tests/run.sh ReleaseFast
 ```
 
-Every test is a small script in `tests/*.lks` that types, clicks, draws and writes by hand in an invisible window, then checks what happened. Nothing pops up on your screen, so run them whenever you like.
+Each test is a short script in `tests/` that types, clicks and draws in an invisible window and checks the result, so you can run them while you work.
 
-## Fine print
+## Limits
 
-- This is a personal project I use every day, not a product. The file format can still change.
-- The handwriting model is [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, an implementation of Google's paper "Fast multi-language LSTM-based online handwriting recognition" (Carbune et al., 2020). It reads English only. It was trained on IAM-OnDB, which is licensed for non-commercial research, so the same goes for the model. `get-htr.sh` downloads it from the author; it isn't stored in this repo.
-- PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), using [bblanchon's builds](https://github.com/bblanchon/pdfium-binaries).
+This is my personal project, and I use it every day. It isn't a finished product, and the note format may still change.
+
+Handwriting recognition reads English only. On the test samples it gets about 1 character in 16 wrong, and it works line by line. The model is [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, based on Google's paper on fast LSTM handwriting recognition (Carbune et al., 2020). It was trained on the IAM-OnDB dataset, which only allows non-commercial use, so the same applies to the model. The download script fetches it from the author's page; it isn't stored in this repository.
+
+PDFs are drawn by Google's [PDFium](https://pdfium.googlesource.com/pdfium/), using [these builds](https://github.com/bblanchon/pdfium-binaries).
