@@ -12,7 +12,8 @@ Press F1 in the app for every feature and its key.
 
 ## Build
 
-Needs Zig 0.17.1, wayland, libxkbcommon, EGL and GLES2, fontconfig and freetype headers.
+Needs Zig 0.17.1 and the development files of wayland-client, wayland-egl, EGL, GLESv2,
+freetype, harfbuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
 
     zig build -Doptimize=ReleaseFast --prefix ~/.local
 
