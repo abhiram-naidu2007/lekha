@@ -16,6 +16,7 @@
 const std = @import("std");
 const sys = @import("sys.zig");
 const theme = @import("theme.zig");
+const tape_mod = @import("tape.zig");
 const font = @import("font.zig");
 const gl = @import("gl.zig");
 
@@ -189,6 +190,8 @@ pub const Doc = struct {
     saved_version: u64 = 0,
     /// bumped when strokes change (layout of the page height)
     ink_version: u64 = 0,
+    /// where changes are recorded for replay (the open note's tape)
+    tape: ?*tape_mod.Writer = null,
 
     pub fn init(gpa: std.mem.Allocator) Doc {
         return .{ .gpa = gpa };
@@ -316,6 +319,7 @@ pub const Doc = struct {
 
     /// Applies an operation without recording it (undo/redo and apply()).
     fn applyRaw(d: *Doc, op: Op) void {
+        if (d.tape) |w| w.note(op, d);
         d.version += 1;
         switch (op) {
             .text => |t| {
@@ -363,6 +367,36 @@ pub const Doc = struct {
                 d.ink_version += 1;
             },
         }
+    }
+
+    /// Applies an operation read from a tape: not recorded, not taped.
+    pub fn replayOp(d: *Doc, op: Op) void {
+        const w = d.tape;
+        d.tape = null;
+        defer d.tape = w;
+        d.applyRaw(op);
+    }
+
+    /// Makes this document look like `src`, as one recorded change (restoring a moment of
+    /// the tape): new blocks go in, old ones out, ink likewise.
+    pub fn replaceAll(d: *Doc, src: *const Doc) !void {
+        const old_n: u32 = @intCast(d.blocks.items.len);
+        for (src.blocks.items, 0..) |*b, i| {
+            const saved: Saved = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) };
+            d.apply(.{ .insert = .{ .index = old_n + @as(u32, @intCast(i)), .block = saved } });
+        }
+        var k = old_n;
+        while (k > 0) {
+            k -= 1;
+            const b = &d.blocks.items[k];
+            d.apply(.{ .remove = .{ .index = k, .block = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) } } });
+        }
+        var i = d.strokes.items.len;
+        while (i > 0) {
+            i -= 1;
+            try d.deleteStroke(i);
+        }
+        for (src.strokes.items, 0..) |_, si| try d.addStroke(src.savedOf(si));
     }
 
     fn apply(d: *Doc, op: Op) void {

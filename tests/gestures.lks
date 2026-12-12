@@ -1,0 +1,25 @@
+# Pen gestures on typed text: a line through words strikes them; a scribble deletes them
+type Gestures\nalpha beta gamma delta\nsecond line here
+# a straight line through "beta" (x 405-436, line 1 middle at y 109)
+pen 407 109 422 109 434 109
+expectstrokes 0
+expectstyle 1 6 8
+expectstyle 1 9 8
+expectstyle 1 0 0
+expectstyle 1 11 0
+expect 1 alpha beta gamma delta
+# again: the strike comes off
+pen 407 109 422 109 434 109
+expectstyle 1 6 0
+# a line under the words (below the baseline) stays ink
+pen 365 119 430 119
+expectstrokes 1
+# a scribble over "gamma" deletes the word
+pen 444 101 488 104 444 108 488 116 444 112 488 102 444 106 488 115 444 110
+expectstrokes 1
+expect 1 alpha beta  delta
+key ctrl+z
+expect 1 alpha beta gamma delta
+# a scribble over nothing stays a drawing
+pen 600 400 650 402 600 404 650 406 600 404 650 402 600 406 650 408 600 404
+expectstrokes 2

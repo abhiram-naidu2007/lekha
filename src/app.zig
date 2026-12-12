@@ -20,6 +20,7 @@ const chart_mod = @import("chart.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
 const table = @import("table.zig");
+const tape = @import("tape.zig");
 
 const Color = theme.Color;
 const Rect = gl.Rect;
@@ -127,6 +128,7 @@ pub const Cmd = enum {
     brush_brush,
     brush_pencil,
     brush_nib,
+    replay,
 };
 
 const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
@@ -175,6 +177,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .daily_next, .name = "Next daily note", .keys = "Alt ]" },
     .{ .cmd = .from_template, .name = "New note from template", .keys = "Ctrl Shift N" },
     .{ .cmd = .insert_time, .name = "Insert the time", .keys = "" },
+    .{ .cmd = .replay, .name = "Replay this note (its tape)", .keys = "Ctrl Shift R" },
     .{ .cmd = .brush_pen, .name = "Pen: fountain pen", .keys = "" },
     .{ .cmd = .brush_ball, .name = "Pen: ballpoint", .keys = "" },
     .{ .cmd = .brush_brush, .name = "Pen: brush pen", .keys = "" },
@@ -315,6 +318,12 @@ pub const App = struct {
     pen_pan: ?struct { last_y: f32, travel: f32 } = null,
     /// the radial tool ring, centred here (screen pixels)
     ring: ?[2]f32 = null,
+    /// records the open note's changes; written to its tape with each save
+    tw: tape.Writer,
+    /// replaying the note's tape (the page shows a past moment)
+    rewind: ?*Rewind = null,
+    /// when the stroke being drawn began (its drawing time goes on the tape)
+    ink_started: i64 = 0,
     builder: ink.Builder,
     drag: Drag = .none,
     erased: bool = false,
@@ -404,6 +413,7 @@ pub const App = struct {
             .builder = .{ .gpa = gpa },
             .painter = .{ .gpa = gpa },
             .imgs = .{ .gpa = gpa },
+            .tw = .{ .gpa = gpa },
         };
         a.refilter();
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
@@ -411,7 +421,9 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        a.exitReplay(false);
         a.saveNow();
+        a.tw.deinit();
         a.d.deinit();
         a.page.deinit();
         a.eng.deinit();
@@ -706,6 +718,8 @@ pub const App = struct {
 
     pub fn saveNow(a: *App) void {
         const i = a.note orelse return;
+        // the page shows a moment of the tape, not the note
+        if (a.rewind != null) return;
         if (!a.d.dirty()) return;
         a.d.breakTyping();
         const old_dir = a.gpa.dupe(u8, a.st.notes.items[i].dir) catch return;
@@ -723,12 +737,14 @@ pub const App = struct {
                 h.* = nd;
             };
         }
+        a.tw.flush(new_dir, a.st.saved_hash);
         a.save_at = null;
         a.refreshLinks();
         a.refreshTags();
     }
 
     fn open(a: *App, index: usize) void {
+        a.exitReplay(false);
         a.saveNow();
         const m = &a.st.notes.items[index];
         const d = a.st.load(m.dir) catch |e| {
@@ -737,6 +753,8 @@ pub const App = struct {
         };
         a.d.deinit();
         a.d = d;
+        a.tw.attach(m.dir, a.st.loaded_hash);
+        a.d.tape = &a.tw;
         a.note = index;
         a.sweepPictures();
         a.page.reset();
@@ -767,6 +785,7 @@ pub const App = struct {
 
     /// Makes `d` a new note in `folder` and opens it (the document is taken either way).
     fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
+        a.exitReplay(false);
         var d = d_in;
         const idx = a.st.create(folder, &d) catch |e| {
             std.log.err("cannot create a note: {s}", .{@errorName(e)});
@@ -775,6 +794,8 @@ pub const App = struct {
         };
         a.d.deinit();
         a.d = d;
+        a.tw.attach(a.st.notes.items[idx].dir, null);
+        a.d.tape = &a.tw;
         a.note = idx;
         a.page.reset();
         a.imgs.clear();
@@ -977,6 +998,10 @@ pub const App = struct {
     pub fn tick(a: *App, now: i64) ?i64 {
         if (a.save_at) |t| if (now >= t) a.saveNow();
         var next: ?i64 = a.save_at;
+        if (a.rewind) |rw| if (rw.speed != 0) {
+            a.rewindPlay();
+            next = if (next) |n| @min(n, now + 16) else now + 16;
+        };
         // dwell-to-snap: 450 ms of rest at the end of a pen stroke
         if (a.drag == .ink and a.builder.active and a.ink_shape == null and !a.builder.tool.under()) {
             const due = a.ink_moved_at + 450;
@@ -1044,7 +1069,9 @@ pub const App = struct {
 
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
         if (a.sidebar) a.drawSidebar();
-        if (!a.graph_on) {
+        if (a.rewind != null and !a.graph_on) {
+            a.drawRewindBar();
+        } else if (!a.graph_on) {
             a.drawNibPreview();
             a.drawPalette();
             if (a.brush_card) a.drawBrushCard();
@@ -1072,7 +1099,8 @@ pub const App = struct {
             .mouse = .{ a.mx, a.my },
         };
         a.drawFindHits(view);
-        a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn());
+        a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
+        if (a.rewind != null) a.drawRewindStroke(view);
         a.drawLasso(o);
         if (a.tool == .text and a.d.blocks.items[a.sel.head.block].attrs.kind == .image) {
             const rc = a.pg().imageRect(&a.d, a.sel.head.block);
@@ -2042,6 +2070,7 @@ pub const App = struct {
             .graph => if (a.graph_on and !a.gv.?.local) a.closeGraph() else a.openGraph(false),
             .local_graph => if (a.graph_on and a.gv.?.local) a.closeGraph() else a.openGraph(true),
             .tidy_ink => a.tidyLastStroke(),
+            .replay => a.enterReplay(),
             .brush_pen => a.chooseBrush(.pen),
             .brush_ball => a.chooseBrush(.ball),
             .brush_brush => a.chooseBrush(.brush),
@@ -2422,6 +2451,302 @@ pub const App = struct {
         };
     }
 
+    // ------------------------------------------------------------ replay (the note's tape)
+
+    pub const Rewind = struct {
+        rp: tape.Replay,
+        /// the note itself, put aside while the page shows the past
+        real: doc.Doc,
+        /// position on the tape, in active ms (long pauses squeezed)
+        pos: i64 = 0,
+        /// tape ms per wall ms; 0 is paused, negative plays backwards
+        speed: f32 = 0,
+        last_ns: i64 = 0,
+        drag: bool = false,
+        /// the stroke drawn partly during playback (event index), decoded once
+        live: ?usize = null,
+        live_pts: std.ArrayList(doc.Point) = .empty,
+        live_s: doc.SavedStroke = undefined,
+        live_ms: u32 = 0,
+    };
+
+    /// Reads the open note again from disk (tests: a new editing session).
+    pub fn reopenPub(a: *App) void {
+        const i = a.note orelse return;
+        a.open(i);
+    }
+
+    pub fn enterReplay(a: *App) void {
+        if (a.rewind != null) return;
+        const i = a.note orelse return;
+        a.saveNow();
+        const rw = a.gpa.create(Rewind) catch return;
+        rw.* = .{ .rp = undefined, .real = a.d };
+        a.d = doc.Doc.init(a.gpa);
+        rw.rp = tape.Replay.load(a.gpa, a.st.notes.items[i].dir, &a.d) catch {
+            // no tape yet (the note has not changed since tapes began)
+            a.d.deinit();
+            a.d = rw.real;
+            a.gpa.destroy(rw);
+            return;
+        };
+        rw.pos = rw.rp.length();
+        a.rewind = rw;
+        a.ring = null;
+        a.brush_card = false;
+        a.ink_sel.clearRetainingCapacity();
+        a.page.reset();
+        a.sel = .{};
+        a.needs_frame = true;
+    }
+
+    /// Leaves replay; with `restore`, the note becomes the moment shown (one undoable change).
+    pub fn exitReplay(a: *App, restore: bool) void {
+        const rw = a.rewind orelse return;
+        a.rewind = null;
+        var moment = a.d;
+        a.d = rw.real;
+        rw.rp.deinit();
+        rw.live_pts.deinit(a.gpa);
+        a.gpa.destroy(rw);
+        a.page.reset();
+        if (restore and moment.blocks.items.len > 0) {
+            a.d.begin(a.sel, .other);
+            a.d.replaceAll(&moment) catch {};
+            a.d.commit(doc.Sel.caret(.{ .block = 0, .off = 0 }));
+            a.changed();
+        }
+        moment.deinit();
+        a.sel = a.clampSel(a.sel);
+        a.needs_frame = true;
+    }
+
+    pub fn rewindSeekPub(a: *App, pos: i64) void {
+        a.rewindSeek(pos);
+    }
+
+    fn rewindSeek(a: *App, pos: i64) void {
+        const rw = a.rewind orelse return;
+        rw.pos = std.math.clamp(pos, 0, rw.rp.length());
+        rw.rp.seek(rw.rp.countAt(rw.pos)) catch {};
+        a.sel = a.clampSel(.{});
+        a.needs_frame = true;
+    }
+
+    /// Steps playback by the wall time since the last frame.
+    fn rewindPlay(a: *App) void {
+        const rw = a.rewind orelse return;
+        const now = sys.nowNs();
+        const dt: f32 = if (rw.last_ns == 0) 16 else @as(f32, @floatFromInt(@min(now - rw.last_ns, 100 * std.time.ns_per_ms))) / std.time.ns_per_ms;
+        rw.last_ns = now;
+        const next = rw.pos + @as(i64, @intFromFloat(dt * rw.speed));
+        a.rewindSeek(next);
+        if (rw.pos >= rw.rp.length() and rw.speed > 0) rw.speed = 0;
+        if (rw.pos <= 0 and rw.speed < 0) rw.speed = 0;
+    }
+
+    fn rewindKey(a: *App, sym: u32, m: Mods) void {
+        const rw = a.rewind.?;
+        rw.last_ns = 0;
+        switch (sym) {
+            c.XKB_KEY_Escape => a.exitReplay(false),
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => a.exitReplay(true),
+            c.XKB_KEY_space => {
+                if (rw.speed != 0) rw.speed = 0 else {
+                    if (rw.pos >= rw.rp.length()) a.rewindSeek(0);
+                    rw.speed = 1;
+                }
+            },
+            c.XKB_KEY_k, c.XKB_KEY_K => rw.speed = 0,
+            c.XKB_KEY_l, c.XKB_KEY_L => rw.speed = if (rw.speed <= 0) 1 else @min(rw.speed * 4, 256),
+            c.XKB_KEY_j, c.XKB_KEY_J => rw.speed = if (rw.speed >= 0) -1 else @max(rw.speed * 4, -256),
+            c.XKB_KEY_Left, c.XKB_KEY_Right => {
+                // one change at a time (with Ctrl, ten seconds)
+                rw.speed = 0;
+                const k = rw.rp.countAt(rw.pos);
+                const ev = rw.rp.events.items;
+                if (m.ctrl) {
+                    a.rewindSeek(rw.pos + @as(i64, if (sym == c.XKB_KEY_Left) -10_000 else 10_000));
+                } else if (sym == c.XKB_KEY_Left) {
+                    a.rewindSeek(if (k >= 2) ev[k - 2].act else 0);
+                } else if (k < ev.len) a.rewindSeek(ev[k].act);
+            },
+            c.XKB_KEY_Home => a.rewindSeek(0),
+            c.XKB_KEY_End => a.rewindSeek(rw.rp.length()),
+            else => {},
+        }
+        a.needs_frame = true;
+    }
+
+    fn rewindBarRect(a: *const App) Rect {
+        const cv = a.canvasRect();
+        const w = @min(cv.w - a.u(40), a.u(720));
+        const h = a.u(44);
+        return .{ .x = @round(cv.x + (cv.w - w) / 2), .y = @round(cv.y + cv.h - h - a.u(16)), .w = @round(w), .h = h };
+    }
+
+    const RewindParts = struct { play: Rect, track: Rect, restore: Rect, close: Rect };
+
+    fn rewindParts(a: *const App) RewindParts {
+        const br = a.rewindBarRect();
+        const bs = a.u(30);
+        const cy = br.y + (br.h - bs) / 2;
+        const restore_w = a.u(68);
+        return .{
+            .play = .{ .x = br.x + a.u(8), .y = cy, .w = bs, .h = bs },
+            .track = .{ .x = br.x + a.u(150), .y = br.y + a.u(10), .w = br.w - a.u(150) - restore_w - a.u(60), .h = br.h - a.u(20) },
+            .restore = .{ .x = br.x + br.w - restore_w - a.u(44), .y = cy, .w = restore_w, .h = bs },
+            .close = .{ .x = br.x + br.w - a.u(38), .y = cy, .w = bs, .h = bs },
+        };
+    }
+
+    fn rewindPress(a: *App, x: f32, y: f32) void {
+        const rw = a.rewind.?;
+        const parts = a.rewindParts();
+        rw.last_ns = 0;
+        if (parts.play.contains(x, y)) return a.rewindKey(c.XKB_KEY_space, .{});
+        if (parts.restore.contains(x, y)) return a.exitReplay(true);
+        if (parts.close.contains(x, y)) return a.exitReplay(false);
+        if (parts.track.inset(-a.u(6)).contains(x, y)) {
+            rw.drag = true;
+            rw.speed = 0;
+            a.rewindTrackTo(x);
+        }
+    }
+
+    fn rewindTrackTo(a: *App, x: f32) void {
+        const rw = a.rewind orelse return;
+        const t = a.rewindParts().track;
+        const f = std.math.clamp((x - t.x) / t.w, 0, 1);
+        a.rewindSeek(@intFromFloat(f * @as(f32, @floatFromInt(rw.rp.length()))));
+    }
+
+    fn drawRewindBar(a: *App) void {
+        const rw = a.rewind.?;
+        const r = a.r;
+        const th = &a.th;
+        const br = a.rewindBarRect();
+        const parts = a.rewindParts();
+        r.shadow(.{ .x = br.x, .y = br.y + a.u(3), .w = br.w, .h = br.h }, th.crust.alpha(if (th.paper) 0.18 else 0.55), br.h / 2, a.u(10));
+        r.border(br, th.surface.alpha(0.97), th.surface1.alpha(0.9), 1, br.h / 2);
+        // play / pause
+        const pl = parts.play;
+        if (a.hover(pl)) r.rectR(pl, th.surface1, pl.w / 2);
+        if (rw.speed != 0) {
+            const bw = a.u(3.5);
+            r.rect(pl.x + pl.w * 0.36 - bw / 2, pl.y + pl.h * 0.3, bw, pl.h * 0.4, th.fg, 1);
+            r.rect(pl.x + pl.w * 0.64 - bw / 2, pl.y + pl.h * 0.3, bw, pl.h * 0.4, th.fg, 1);
+        } else {
+            const cx = pl.x + pl.w * 0.54;
+            const cy = pl.y + pl.h / 2;
+            const k = pl.h * 0.22;
+            const tri = [_][2]f32{ .{ cx - k * 0.8, cy - k }, .{ cx - k * 0.8, cy + k }, .{ cx + k, cy } };
+            r.streamMesh(&tri, 0, 0, 1, th.fg, .solid);
+        }
+        // when: the wall time of the moment shown
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(11);
+        const k = rw.rp.countAt(rw.pos);
+        var tb: [64]u8 = undefined;
+        const when = if (k == 0) "start" else blk: {
+            const ms = rw.rp.events.items[k - 1].t;
+            break :blk timeLabel(&tb, ms);
+        };
+        _ = a.text(when, pl.x + pl.w + a.u(8), br.y + br.h / 2 + sz * 0.36, f_med, sz, th.subtext, a.u(100));
+        // track: activity as faint bars, the part played filled, a knob at the position
+        const tr = parts.track;
+        const len = @max(rw.rp.length(), 1);
+        const bins: usize = @intFromFloat(@max(8, @min(400, tr.w / a.u(3))));
+        var counts: [400]u16 = @splat(0);
+        var peak: u16 = 1;
+        for (rw.rp.events.items) |e| {
+            const bi: usize = @intCast(@min(bins - 1, @divTrunc(e.act * @as(i64, @intCast(bins)), len + 1)));
+            counts[bi] +|= 1;
+            peak = @max(peak, counts[bi]);
+        }
+        const bw = tr.w / @as(f32, @floatFromInt(bins));
+        const played = tr.w * @as(f32, @floatFromInt(rw.pos)) / @as(f32, @floatFromInt(len));
+        for (0..bins) |i| {
+            if (counts[i] == 0) continue;
+            const hgt = @max(a.u(2), tr.h * @sqrt(@as(f32, @floatFromInt(counts[i])) / @as(f32, @floatFromInt(peak))));
+            const x = tr.x + @as(f32, @floatFromInt(i)) * bw;
+            const on = x < tr.x + played;
+            r.rect(x, tr.y + (tr.h - hgt) / 2, @max(1, bw - 1), hgt, if (on) th.ink(.accent).alpha(0.85) else th.subtext.alpha(0.35), 1);
+        }
+        const kx = tr.x + played;
+        r.rect(kx - a.u(1), tr.y - a.u(3), a.u(2), tr.h + a.u(6), th.fg, 1);
+        // speed, restore, close
+        if (rw.speed != 0 and rw.speed != 1) {
+            var sb: [16]u8 = undefined;
+            const st = std.fmt.bufPrint(&sb, "{d}×", .{rw.speed}) catch "";
+            _ = a.text(st, tr.x + tr.w + a.u(6), br.y + br.h / 2 + sz * 0.36, f_med, sz, th.subtext, null);
+        }
+        const rs = parts.restore;
+        r.rectR(rs, if (a.hover(rs)) th.surface2 else th.surface1, rs.h / 2);
+        const tw = a.textW("Restore", f_med, sz);
+        _ = a.text("Restore", rs.x + (rs.w - tw) / 2, rs.y + rs.h / 2 + sz * 0.36, f_med, sz, th.fg, null);
+        const cl = parts.close;
+        if (a.hover(cl)) r.rectR(cl, th.surface1, cl.w / 2);
+        const m = cl.w * 0.33;
+        const xs = [_][2]f32{ .{ cl.x + m, cl.y + m }, .{ cl.x + cl.w - m, cl.y + cl.h - m } };
+        const ys = [_][2]f32{ .{ cl.x + cl.w - m, cl.y + m }, .{ cl.x + m, cl.y + cl.h - m } };
+        a.thinLine(xs, th.subtext);
+        a.thinLine(ys, th.subtext);
+    }
+
+    fn thinLine(a: *App, ends: [2][2]f32, col: Color) void {
+        const dx = ends[1][0] - ends[0][0];
+        const dy = ends[1][1] - ends[0][1];
+        const l = @max(@sqrt(dx * dx + dy * dy), 0.001);
+        const w = a.u(0.8);
+        const nx = -dy / l * w;
+        const ny = dx / l * w;
+        const q = [_][2]f32{
+            .{ ends[0][0] + nx, ends[0][1] + ny }, .{ ends[0][0] - nx, ends[0][1] - ny }, .{ ends[1][0] + nx, ends[1][1] + ny },
+            .{ ends[0][0] - nx, ends[0][1] - ny }, .{ ends[1][0] - nx, ends[1][1] - ny }, .{ ends[1][0] + nx, ends[1][1] + ny },
+        };
+        a.r.streamMesh(&q, 0, 0, 1, col, .solid);
+    }
+
+    /// "12 Dec 14:55:03" for a wall time in ms (local time).
+    fn timeLabel(buf: []u8, ms: i64) []const u8 {
+        var t: c.time_t = @intCast(@divTrunc(ms, 1000));
+        var tm: c.struct_tm = undefined;
+        if (c.localtime_r(&t, &tm) == null) return "";
+        const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        return std.fmt.bufPrint(buf, "{d} {s} {d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(tm.tm_mday)), months[@intCast(@mod(tm.tm_mon, 12))], @as(u32, @intCast(tm.tm_hour)), @as(u32, @intCast(tm.tm_min)), @as(u32, @intCast(tm.tm_sec)) }) catch "";
+    }
+
+    /// During playback, the next stroke grows along its points as it was drawn.
+    fn drawRewindStroke(a: *App, view: page_mod.Page.View) void {
+        const rw = a.rewind.?;
+        if (rw.speed <= 0) return;
+        const k = rw.rp.countAt(rw.pos);
+        const ev = rw.rp.events.items;
+        if (k >= ev.len or ev[k].kind != .add_stroke) return;
+        if (rw.live != k) {
+            const got = rw.rp.strokeOf(ev[k]) catch return;
+            rw.live_pts.clearRetainingCapacity();
+            rw.live_pts.appendSlice(a.gpa, got.s.points) catch return;
+            rw.live_s = got.s;
+            rw.live_s.points = rw.live_pts.items;
+            rw.live_ms = got.ms;
+            rw.live = k;
+        }
+        const prev = if (k > 0) ev[k - 1].act else 0;
+        const span: f32 = @floatFromInt(@max(1, @min(@as(i64, rw.live_ms), ev[k].act - prev)));
+        const left: f32 = @floatFromInt(ev[k].act - rw.pos);
+        if (left >= span) return;
+        const frac = std.math.clamp(1 - left / span, 0, 1);
+        const n: usize = @max(1, @as(usize, @intFromFloat(frac * @as(f32, @floatFromInt(rw.live_pts.items.len)))));
+        const s = rw.live_s;
+        ink.mesh(a.gpa, rw.live_pts.items[0..@min(n, rw.live_pts.items.len)], s.width, s.tool, &a.page.verts) catch return;
+        const top = a.pg().blockTop(&a.d, s.block);
+        a.r.clip(view.clip);
+        a.r.streamMesh(a.page.verts.items, view.ox + s.x, view.oy + top + s.y, 1, page_mod.inkColor(&a.th, s.color, s.tool), page_mod.inkFill(s.tool));
+        a.r.clip(null);
+    }
+
     // ------------------------------------------------------------ pen hover and ring
 
     /// Where a hovering pen would touch down: a ring the size and colour of its mark (or of
@@ -2581,6 +2906,10 @@ pub const App = struct {
         a.mx = x;
         a.my = y;
         a.needs_frame = true;
+        if (a.rewind) |rw| {
+            if (rw.drag) a.rewindTrackTo(x);
+            return;
+        }
         if (a.quick) |*q| {
             if (a.quickRowAt(x, y)) |row| q.sel = row;
             return;
@@ -2613,6 +2942,10 @@ pub const App = struct {
 
     pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.needs_frame = true;
+        if (!down) if (a.rewind) |rw| {
+            rw.drag = false;
+            return;
+        };
         if (!down) {
             if (a.drag == .graph_node or a.drag == .graph_pan) return a.graphRelease(mods);
             a.endDrag();
@@ -2622,6 +2955,7 @@ pub const App = struct {
         const x = a.mx;
         const y = a.my;
         if (a.ring != null) return a.ringPress(x, y);
+        if (a.rewind != null) return a.rewindPress(x, y);
         if (a.quick != null) {
             if (a.quickRowAt(x, y)) |row| {
                 a.quick.?.sel = row;
@@ -2841,6 +3175,7 @@ pub const App = struct {
     }
 
     fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
+        a.ink_started = sys.nowMs();
         a.builder.start(px, py, pressure, a.widths[@backingInt(t)], t);
         a.drag = .ink;
         a.ink_moved_at = sys.nowMs();
@@ -2902,9 +3237,96 @@ pub const App = struct {
     }
 
     /// Scratching back and forth over ink erases it (no tool switch). True when it did.
+    const TextSpan = struct { block: u32, from: u32, to: u32 };
+
+    /// Whole words of typed text under a page rectangle: on each text line whose band the
+    /// rectangle covers by at least `cover`, from the word at its left edge to the word at
+    /// its right edge. In document order.
+    fn textUnder(a: *App, x0: f32, y0: f32, x1: f32, y1: f32, cover: f32, out: *std.ArrayList(TextSpan)) void {
+        const pv = a.pg();
+        if (y0 > pv.text_h) return;
+        var bi = pv.blockAt(y0);
+        while (bi < a.d.blocks.items.len and pv.tops.items[bi] <= y1) : (bi += 1) {
+            const b = &a.d.blocks.items[bi];
+            switch (b.attrs.kind) {
+                .image, .table, .chart, .code => continue,
+                else => {},
+            }
+            if (b.len() == 0) continue;
+            const l = pv.lay(b);
+            const sz = l.typo.size;
+            for (l.lines.items) |ln| {
+                const top = pv.tops.items[bi] + ln.baseline - sz * 0.95;
+                const bot = top + sz * 1.2;
+                const ov = @min(bot, y1) - @max(top, y0);
+                if (ov < (bot - top) * cover) continue;
+                const mid = (top + bot) / 2 - pv.tops.items[bi];
+                var from = l.hit(x0 - l.text_x, mid);
+                var to = l.hit(x1 - l.text_x, mid);
+                if (to <= from) continue;
+                from = layout.wordAt(a.gpa, b.text.items, from)[0];
+                to = layout.wordAt(a.gpa, b.text.items, to - 1)[1];
+                // a word only grazed at an edge stays
+                if (to <= from) continue;
+                out.append(a.gpa, .{ .block = @intCast(bi), .from = from, .to = to }) catch return;
+            }
+        }
+    }
+
+    /// A straight stroke through the middle of typed words strikes them through (again: un-
+    /// strikes). Underlines and lines elsewhere stay ink.
+    fn strikeText(a: *App) bool {
+        const pts = a.builder.points.items;
+        if (pts.len < 4 or a.builder.tool.under()) return false;
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        var x1: f32 = -std.math.inf(f32);
+        var y1: f32 = -std.math.inf(f32);
+        for (pts) |p| {
+            x0 = @min(x0, p.x);
+            y0 = @min(y0, p.y);
+            x1 = @max(x1, p.x);
+            y1 = @max(y1, p.y);
+        }
+        const w = x1 - x0;
+        if (w < 24 or y1 - y0 > @max(a.u(5), w * 0.08)) return false;
+        const o = a.builder.origin;
+        const ym = o[1] + (y0 + y1) / 2;
+        // only through the middle of a line: the band's central half
+        const pv = a.pg();
+        if (ym > pv.text_h) return false;
+        const bi = pv.blockAt(ym);
+        const b = &a.d.blocks.items[bi];
+        const l = pv.lay(b);
+        const sz = l.typo.size;
+        var spans: std.ArrayList(TextSpan) = .empty;
+        defer spans.deinit(a.gpa);
+        for (l.lines.items) |ln| {
+            const top = pv.tops.items[bi] + ln.baseline - sz * 0.95;
+            const h = sz * 1.2;
+            if (ym < top + h * 0.3 or ym > top + h * 0.72) continue;
+            a.textUnder(o[0] + x0, top + h * 0.25, o[0] + x1, top + h * 0.75, 0.4, &spans);
+            break;
+        }
+        if (spans.items.len == 0) return false;
+        const mask = font.Style.bits(.{ .strike = true });
+        a.d.begin(a.sel, .other);
+        for (spans.items) |sp| {
+            const bb = a.blk(sp.block);
+            var all = true;
+            for (bb.styles.items[sp.from..sp.to]) |st| if (st & mask == 0) {
+                all = false;
+            };
+            a.d.restyle(sp.block, sp.from, sp.to, mask, !all) catch {};
+        }
+        a.d.commit(a.sel);
+        a.changed();
+        return true;
+    }
+
     fn scribbleErase(a: *App) bool {
         const pts = a.builder.points.items;
-        if (pts.len < 16 or a.builder.tool != .pen) return false;
+        if (pts.len < 16 or a.builder.tool.under()) return false;
         var x0: f32 = std.math.inf(f32);
         var y0: f32 = std.math.inf(f32);
         var x1: f32 = -std.math.inf(f32);
@@ -2937,6 +3359,18 @@ pub const App = struct {
         var hit = false;
         var i: usize = a.d.strokes.items.len;
         a.d.begin(a.sel, .other);
+        // typed words the scribble covers go too
+        var spans: std.ArrayList(TextSpan) = .empty;
+        defer spans.deinit(a.gpa);
+        a.textUnder(o[0] + x0, o[1] + y0, o[0] + x1, o[1] + y1, 0.45, &spans);
+        var k = spans.items.len;
+        while (k > 0) {
+            k -= 1;
+            const sp = spans.items[k];
+            a.d.replace(sp.block, sp.from, sp.to - sp.from, "", 0) catch continue;
+            hit = true;
+        }
+        if (spans.items.len > 0) a.sel = a.clampSel(doc.Sel.caret(.{ .block = spans.items[0].block, .off = spans.items[0].from }));
         while (i > 0) {
             i -= 1;
             const s = &a.d.strokes.items[i];
@@ -2978,6 +3412,7 @@ pub const App = struct {
 
     fn finishInk(a: *App) void {
         a.builder.finish();
+        a.tw.stroke_ms = @intCast(std.math.clamp(sys.nowMs() - a.ink_started, 0, 600_000));
         if (a.ink_shape) |*sh| {
             // a snapped connector meets the shapes it touches
             if (sh.kind == .line or sh.kind == .arrow) {
@@ -2987,7 +3422,7 @@ pub const App = struct {
                 a.builder.points.appendSlice(a.gpa, a.shape_pts.items) catch {};
             }
             a.ink_shape = null;
-        } else if (a.scribbleErase()) {
+        } else if (a.scribbleErase() or a.strikeText()) {
             a.builder.points.clearRetainingCapacity();
             return;
         }
@@ -3101,6 +3536,7 @@ pub const App = struct {
     pub fn penDown(a: *App, kind: PenKind, x: f32, y: f32, pressure: f32) void {
         a.mx = x;
         a.my = y;
+        if (a.rewind != null) return a.button(.left, true, .{});
         if (x < a.sidebarW() or a.paletteRect().contains(x, y) or y < a.headerH()) {
             a.button(.left, true, .{});
             return;
@@ -3119,6 +3555,7 @@ pub const App = struct {
     }
 
     pub fn penMove(a: *App, x: f32, y: f32, pressure: f32) void {
+        if (a.rewind != null) return a.pointerMove(x, y);
         a.mx = x;
         a.my = y;
         a.needs_frame = true;
@@ -3134,6 +3571,7 @@ pub const App = struct {
     }
 
     pub fn penUp(a: *App) void {
+        if (a.rewind != null) return a.button(.left, false, .{});
         a.endDrag();
         a.needs_frame = true;
     }
@@ -3188,6 +3626,7 @@ pub const App = struct {
     pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
+        if (a.rewind != null) return a.rewindKey(sym, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
         if (m.ctrl and !m.alt and !m.shift) {
             switch (sym) {
@@ -3200,6 +3639,7 @@ pub const App = struct {
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_G or sym == c.XKB_KEY_g)) return a.run(.local_graph);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_F or sym == c.XKB_KEY_f)) return a.run(.find);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.run(.daily);
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_R or sym == c.XKB_KEY_r)) return a.run(.replay);
         if (m.ctrl and m.alt and !m.shift and a.find == null) switch (sym) {
             c.XKB_KEY_t => return a.run(.table),
             c.XKB_KEY_Down => return a.run(.table_row),
@@ -3561,6 +4001,7 @@ pub const App = struct {
     /// Pastes copied ink (each paste a little further down and right); the copy becomes the
     /// chosen ink. False when there is no ink to paste or the lasso is not out.
     pub fn pasteInk(a: *App) bool {
+        if (a.rewind != null) return true;
         if (a.tool != .lasso or a.ink_clip.items.len == 0 or a.graph_on) return false;
         a.ink_pastes += 1;
         const off = a.u(18) * @as(f32, @floatFromInt(a.ink_pastes));
@@ -3684,6 +4125,7 @@ pub const App = struct {
 
     /// A PNG from the clipboard or a drop: saved next to the note, shown at the caret.
     pub fn pasteImage(a: *App, data: []const u8) void {
+        if (a.rewind != null) return;
         if (data.len < 8 or !std.mem.eql(u8, data[0..8], images_mod.png_magic)) return;
         if (a.graph_on) a.closeGraph();
         if (a.note == null) a.newNote();
@@ -3726,6 +4168,7 @@ pub const App = struct {
 
     /// Files dropped on the window (a text/uri-list): pictures go in, other files as their path.
     pub fn dropFiles(a: *App, uris: []const u8, x: f32, y: f32) void {
+        if (a.rewind != null) return;
         if (x > a.sidebarW() and y > a.headerH() and !a.graph_on) {
             const p = a.toPage(x, y);
             a.sel = doc.Sel.caret(a.pg().hit(&a.d, p[0], p[1]));
@@ -5040,6 +5483,7 @@ pub const App = struct {
     /// Pastes text. Text that lekha copied itself comes back with its block types and styles;
     /// anything else arrives as plain text, one block per line (no foreign fonts, ever).
     pub fn paste(a: *App, t: []const u8, plain: bool) void {
+        if (a.rewind != null) return;
         if (a.find) |*f| if (f.focus) {
             for (t) |ch| if (ch == '\n') return;
             (if (f.in_repl) &f.repl else &f.query).insert(a.gpa, t);

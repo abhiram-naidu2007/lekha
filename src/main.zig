@@ -199,6 +199,108 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
             } else if (std.mem.eql(u8, cmd, "expectring") and nn >= 1) {
                 // expectring 1|0: the tool ring is open or closed
                 if ((a.ring != null) != (nums[0] != 0)) fail(ln_no, "ring state", rest);
+            } else if (std.mem.eql(u8, cmd, "benchtape") and nn >= 2) {
+                // benchtape KEYS STROKES: record a long session, then time replay
+                const keys: u32 = @intFromFloat(nums[0]);
+                const strokes: u32 = @intFromFloat(nums[1]);
+                const letters = "abcdefghijklmnopqrstuvwxyz";
+                var k: u32 = 0;
+                var t0 = sys.nowNs();
+                while (k < keys) : (k += 1) {
+                    if (k % 70 == 69) a.key(c.XKB_KEY_Return, "", .{}) else {
+                        const ch = letters[k % 26 ..][0..1];
+                        a.key(c.xkb_utf32_to_keysym(ch[0]), ch, .{});
+                    }
+                }
+                k = 0;
+                while (k < strokes) : (k += 1) {
+                    const y = 200 + @as(f32, @floatFromInt(k % 30)) * 12;
+                    const x = 420 + @as(f32, @floatFromInt((k * 37) % 300));
+                    a.penDown(.pen, x, y, 0.5);
+                    var j: u32 = 0;
+                    while (j < 60) : (j += 1) a.penMove(x + @as(f32, @floatFromInt(j)) * 2, y + @sin(@as(f32, @floatFromInt(j)) * 0.3) * 6, 0.6);
+                    a.penUp();
+                }
+                const rec_ms = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6;
+                t0 = sys.nowNs();
+                a.saveNow();
+                const save_ms = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6;
+                t0 = sys.nowNs();
+                a.enterReplay();
+                const load_ms = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6;
+                const rw = a.rewind orelse fail(ln_no, "no tape", rest);
+                const len = rw.rp.length();
+                var times: std.ArrayList(f64) = .empty;
+                defer times.deinit(gpa);
+                var rng = std.Random.DefaultPrng.init(7);
+                var q: u32 = 0;
+                while (q < 200) : (q += 1) {
+                    const pos = rng.random().intRangeAtMost(i64, 0, len);
+                    const s0 = sys.nowNs();
+                    a.rewindSeekPub(pos);
+                    try times.append(gpa, @as(f64, @floatFromInt(sys.nowNs() - s0)) / 1e6);
+                }
+                std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
+                // playback: one frame's worth of tape at 4x
+                a.rewindSeekPub(0);
+                var pmax: f64 = 0;
+                var pos: i64 = 0;
+                while (pos < len) : (pos += 64) {
+                    const s0 = sys.nowNs();
+                    a.rewindSeekPub(pos);
+                    pmax = @max(pmax, @as(f64, @floatFromInt(sys.nowNs() - s0)) / 1e6);
+                }
+                std.debug.print("benchtape: {d} events, tape {d} KB ({d:.1} B/event), {d} checkpoints; record {d:.1} ms, save+flush {d:.2} ms, open replay {d:.1} ms; random seek median {d:.2} ms p95 {d:.2} ms max {d:.2} ms; play step max {d:.2} ms; replay memory {d} KB\n", .{
+                    rw.rp.events.items.len, rw.rp.data.len / 1024, @as(f64, @floatFromInt(rw.rp.data.len)) / @as(f64, @floatFromInt(rw.rp.events.items.len)), rw.rp.ckpts.items.len, rec_ms, save_ms, load_ms, times.items[100], times.items[190], times.items[199], pmax, rw.rp.memory() / 1024,
+                });
+                a.exitReplay(false);
+            } else if (std.mem.eql(u8, cmd, "reopen")) {
+                // reopen: read the note again from disk, as a new session would
+                a.reopenPub();
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "replay")) {
+                // replay: open the note's tape (the page shows its end)
+                a.enterReplay();
+                if (a.rewind == null) fail(ln_no, "no tape", rest);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "replayat") and nn >= 1) {
+                // replayat F: move to fraction F of the tape (0 start, 1 end)
+                const rw = a.rewind orelse fail(ln_no, "not replaying", rest);
+                const len: f32 = @floatFromInt(rw.rp.length());
+                a.rewindSeekPub(@intFromFloat(nums[0] * len));
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "replaystep") and nn >= 1) {
+                // replaystep N: show the note after N changes
+                const rw = a.rewind orelse fail(ln_no, "not replaying", rest);
+                const k: usize = @intFromFloat(nums[0]);
+                a.rewindSeekPub(if (k == 0) 0 else rw.rp.events.items[@min(k, rw.rp.events.items.len) - 1].act);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expectstyle") and nn >= 3) {
+                // expectstyle B OFF BITS: the style byte at OFF of block B (8 = strike)
+                const bi: usize = @intFromFloat(nums[0]);
+                const at_off: usize = @intFromFloat(nums[1]);
+                const b = if (bi < a.d.blocks.items.len) &a.d.blocks.items[bi] else fail(ln_no, "no block", rest);
+                const got: u8 = if (at_off < b.styles.items.len) b.styles.items[at_off] else 255;
+                if (got != @as(u8, @intFromFloat(nums[2]))) {
+                    std.log.err("script line {d}: style {d}", .{ ln_no, got });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectsnapshots") and nn >= 1) {
+                // expectsnapshots N: the tape restarted from a full copy N times
+                const rw = a.rewind orelse fail(ln_no, "not replaying", rest);
+                var n: usize = 0;
+                for (rw.rp.events.items) |e| n += @intFromBool(e.kind == .snapshot);
+                if (n != @as(usize, @intFromFloat(nums[0]))) {
+                    std.log.err("script line {d}: tape has {d} snapshots", .{ ln_no, n });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectevents") and nn >= 1) {
+                // expectevents N: the tape holds N changes
+                const rw = a.rewind orelse fail(ln_no, "not replaying", rest);
+                if (rw.rp.events.items.len != @as(usize, @intFromFloat(nums[0]))) {
+                    std.log.err("script line {d}: tape has {d} events", .{ ln_no, rw.rp.events.items.len });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "brush")) {
                 // brush NAME: the pen's brush (pen, ball, brush, pencil, nib)
                 a.chooseBrush(std.meta.stringToEnum(doc.Tool, rest) orelse fail(ln_no, "unknown brush", rest));

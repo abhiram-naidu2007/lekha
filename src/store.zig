@@ -10,6 +10,7 @@
 //! title, the first time it is saved with one; after that its directory name never changes.
 const std = @import("std");
 const sys = @import("sys.zig");
+const tape_mod = @import("tape.zig");
 const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
@@ -83,6 +84,9 @@ pub const Store = struct {
     cache_data: []u8 = &.{},
     /// notes read in full by the last scan (the rest came from the index)
     parsed: u32 = 0,
+    /// hashes of the note.json last loaded and last saved (the tape checks it follows on)
+    loaded_hash: u64 = 0,
+    saved_hash: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, root_override: ?[]const u8) !Store {
         const root = if (root_override) |r| try gpa.dupe(u8, r) else if (sys.getenv("LEKHA_DIR")) |r| try gpa.dupe(u8, r) else blk: {
@@ -424,6 +428,7 @@ pub const Store = struct {
         defer s.gpa.free(p);
         const data = try sys.readFile(s.gpa, p, 64 << 20);
         defer s.gpa.free(data);
+        s.loaded_hash = tape_mod.hash(data);
         return parse(s.gpa, data);
     }
 
@@ -611,10 +616,12 @@ pub const Store = struct {
         defer s.gpa.free(p);
         if (s.saver) |sv| {
             const data = try serialize(std.heap.c_allocator, d, if (m.created == 0) now else m.created, now, m.pinned);
+            s.saved_hash = tape_mod.hash(data);
             try sv.submit(p, data);
         } else {
             const data = try serialize(s.gpa, d, if (m.created == 0) now else m.created, now, m.pinned);
             defer s.gpa.free(data);
+            s.saved_hash = tape_mod.hash(data);
             try sys.writeAtomic(p, data);
         }
         d.saved_version = d.version;

@@ -1,0 +1,54 @@
+# The tape: every change is kept; replay any moment; restore it
+type Tape\nfirst
+save
+type  line\nsecond
+pen 400 300 500 320 600 300
+save
+key BackSpace
+key BackSpace
+key BackSpace
+save
+expect 2 sec
+expectstrokes 1
+replay
+# the page shows the note as it is
+expect 2 sec
+expectstrokes 1
+# the start of the tape: a snapshot of the empty note, then the first keys
+replaystep 1
+expectblocks 1
+replayat 0.5
+replayat 1
+expect 2 sec
+# step back to before the stroke and the deletions; then restore it
+replaystep 6
+expectstrokes 0
+key End
+expect 2 sec
+key Home
+expectblocks 1
+key Escape
+expect 2 sec
+expectstrokes 1
+# restore: the note becomes that moment, as one change that undo takes back
+key ctrl+shift+r
+replaystep 5
+expectblocks 1
+expect 0 Tape
+key Return
+expectblocks 1
+expect 0 Tape
+expectstrokes 0
+key ctrl+z
+expect 2 sec
+expectstrokes 1
+save
+# a new session follows on from the tape without a new snapshot
+reopen
+key ctrl+End
+type  more
+save
+replay
+expectsnapshots 1
+expect 2 sec more
+key Escape
