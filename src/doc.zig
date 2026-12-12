@@ -51,6 +51,8 @@ pub const Attrs = struct {
     checked: bool = false,
     /// image blocks: the picture's file id ("<id>.png" in the note's directory)
     media: u64 = 0,
+    page: u16 = 0,
+    aspect: u16 = 0,
 };
 
 pub const Block = struct {

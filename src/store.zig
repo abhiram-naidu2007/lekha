@@ -483,6 +483,12 @@ pub const Store = struct {
                 b.attrs.checked = k.bool;
             };
             if (b.attrs.kind == .image) b.attrs.media = hexId(bo.get("media")) orelse 0;
+            if (b.attrs.kind == .image) if (bo.get("page")) |pv| if (pv == .integer) {
+                b.attrs.page = @intCast(std.math.clamp(pv.integer, 0, 65535));
+            };
+            if (b.attrs.kind == .image) if (bo.get("aspect")) |av| if (av == .integer) {
+                b.attrs.aspect = @intCast(std.math.clamp(av.integer, 0, 65535));
+            };
             const text = if (bo.get("text")) |t| (if (t == .string) t.string else "") else "";
             // only valid UTF-8 enters the document
             if (std.unicode.utf8ValidateSlice(text)) try b.text.appendSlice(gpa, text);
@@ -558,6 +564,7 @@ pub const Store = struct {
             if (b.attrs.indent > 0) try w.fmt(", \"indent\": {d}", .{b.attrs.indent});
             if (b.attrs.kind == .check) try w.fmt(", \"checked\": {s}", .{if (b.attrs.checked) "true" else "false"});
             if (b.attrs.kind == .image) try w.fmt(", \"media\": \"{x:0>16}\"", .{b.attrs.media});
+            if (b.attrs.kind == .image and b.attrs.page > 0) try w.fmt(", \"page\": {d}, \"aspect\": {d}", .{ b.attrs.page, b.attrs.aspect });
             try w.raw(", \"text\": ");
             try w.string(b.text.items);
             // style runs [start, end, bits]

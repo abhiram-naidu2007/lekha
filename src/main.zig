@@ -61,6 +61,8 @@ pub fn main(init: std.process.Init) !void {
             app.capture_mode = true;
         } else if (std.mem.eql(u8, a, "--scale")) {
             scale = std.fmt.parseFloat(f32, nextArg(args, &i)) catch usage();
+        } else if (a.len > 0 and a[0] != '-') {
+            app.open_path = a;
         } else usage();
     }
 
@@ -661,6 +663,18 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 defer if (st_data.len > 0) gpa.free(st_data);
                 var it = std.mem.splitScalar(u8, st_data, '\n');
                 while (it.next()) |l| if (std.mem.startsWith(u8, l, "VmRSS") or std.mem.startsWith(u8, l, "RssAnon") or std.mem.startsWith(u8, l, "RssFile") or std.mem.startsWith(u8, l, "VmHWM")) std.debug.print("{s} {s}\n", .{ rest, l });
+            } else if (std.mem.eql(u8, cmd, "importpdf")) {
+                a.importPdf(rest);
+                var spins: u32 = 0;
+                while (spins < 400) : (spins += 1) {
+                    settle(a, w, h, scale);
+                    _ = a.tick(sys.nowMs());
+                    if (!a.imgs.busy()) break;
+                    _ = c.usleep(5000);
+                }
+                settle(a, w, h, scale);
+                _ = a.tick(sys.nowMs());
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "expectquit")) {
                 if (!a.quit) fail(ln_no, "still running", rest);
             } else if (std.mem.eql(u8, cmd, "expectnotes") and nn >= 1) {

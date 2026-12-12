@@ -23,6 +23,14 @@ pub fn inkColor(th: *const theme.Theme, i: theme.Ink, tool: doc.Tool) theme.Colo
     };
 }
 
+pub fn paperInk(th: *const theme.Theme, i: theme.Ink, tool: doc.Tool, paper: bool) theme.Color {
+    if (paper and i == .ink and tool != .marker) {
+        const dark: theme.Color = .{ .r = 0.11, .g = 0.105, .b = 0.12 };
+        return if (tool == .pencil) dark.alpha(0.9) else dark;
+    }
+    return inkColor(th, i, tool);
+}
+
 pub fn inkFill(tool: doc.Tool) gl.Fill {
     return switch (tool) {
         .marker => .once,
@@ -101,6 +109,7 @@ pub const Page = struct {
     /// How big a picture shows: its own pixels, never wider than the column.
     pub fn imageSize(p: *Page, b: *const doc.Block) [2]f32 {
         const s = p.scale * layout.pt_px;
+        if (b.attrs.page > 0) return .{ p.width, @round(p.width * @as(f32, @floatFromInt(@max(b.attrs.aspect, 1000))) / 10000) };
         const ims = p.images orelse return .{ p.width, 60 * s };
         const img = ims.get(p.dir, b.attrs.media);
         if (img.failed or img.w == 0) return .{ p.width, 60 * s };
@@ -247,6 +256,12 @@ pub const Page = struct {
         return p.tops.items[i];
     }
 
+    pub fn paperAt(p: *const Page, d: *const doc.Doc, y: f32) bool {
+        if (d.blocks.items.len == 0 or p.tops.items.len != d.blocks.items.len + 1) return false;
+        const bi = p.blockAt(y);
+        return bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0;
+    }
+
     pub fn strokeOrigin(p: *const Page, d: *const doc.Doc, s: *const doc.Stroke) [2]f32 {
         return .{ s.x, p.blockTop(d, s.block) + s.y };
     }
@@ -336,7 +351,8 @@ pub const Page = struct {
             s.mesh.upload(p.verts.items);
             s.mesh_dirty = false;
         }
-        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, inkColor(th, s.color, s.tool), inkFill(s.tool));
+        const paper = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
+        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, paperInk(th, s.color, s.tool, paper), inkFill(s.tool));
     }
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {
@@ -423,10 +439,17 @@ pub const Page = struct {
             .quote => r.rect(x + indent + 2 * s, y + first.y + 2, 3 * p.scale, l.height - t.before - t.after - 4, th.ink(.accent).alpha(0.7), 1.5 * p.scale),
             .code => r.rect(x + indent, y + t.before - 4 * s, p.width - indent, l.height - t.before - t.after + 8 * s, th.surface.alpha(0.85), 6 * s),
             .image => {
-                const ims = p.images orelse return;
-                const img = ims.get(p.dir, b.attrs.media);
                 const rc = p.imageRect(d, bi);
                 const sr: gl.Rect = .{ .x = x + rc.x, .y = v.oy + rc.y, .w = rc.w, .h = rc.h };
+                if (b.attrs.page > 0) {
+                    r.shadow(sr, th.crust.alpha(0.25), 3 * s, 8 * s);
+                    const pimg: ?*const images.Img = if (p.images) |ims| ims.getPage(p.dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(rc.w)), @intFromFloat(@ceil(rc.h))) else null;
+                    if (pimg != null and pimg.?.tex != 0) r.imageQuad(sr, pimg.?.tex, 2 * s, 1) else r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
+                    fg = th.subtext;
+                    return;
+                }
+                const ims = p.images orelse return;
+                const img = ims.get(p.dir, b.attrs.media);
                 if (img.failed or img.tex == 0) {
                     r.border(sr, th.surface.alpha(0.6), th.surface1, 1, 8 * s);
                     var line: font.Line = .{};

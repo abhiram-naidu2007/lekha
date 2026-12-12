@@ -4,12 +4,16 @@
 const std = @import("std");
 const c = @import("c");
 const sys = @import("sys.zig");
+const pdf = @import("pdf.zig");
 
 pub const Img = struct {
     tex: c.GLuint = 0,
     w: u32 = 0,
     h: u32 = 0,
     failed: bool = false,
+    pending: bool = false,
+    pdf: bool = false,
+    last: u32 = 0,
 };
 
 pub const png_magic = "\x89PNG\r\n\x1a\n";
@@ -18,15 +22,117 @@ pub fn fileName(buf: []u8, dir: []const u8, id: u64) ![]u8 {
     return std.fmt.bufPrint(buf, "{s}/{x:0>16}.png", .{ dir, id });
 }
 
+pub fn pdfName(buf: []u8, dir: []const u8, id: u64) ![]u8 {
+    return std.fmt.bufPrint(buf, "{s}/{x:0>16}.pdf", .{ dir, id });
+}
+
+pub const pdf_budget: usize = 192 << 20;
+
 pub const Images = struct {
     gpa: std.mem.Allocator,
     map: std.AutoHashMapUnmanaged(u64, Img) = .empty,
+    frame: u32 = 0,
+    pdf_bytes: usize = 0,
+    wanted: std.ArrayList(u64) = .empty,
+    done: std.ArrayList(pdf.Done) = .empty,
     /// set false in tests without a GL context
     gpu: bool = true,
 
     pub fn deinit(im: *Images) void {
         im.clear();
         im.map.deinit(im.gpa);
+        im.wanted.deinit(im.gpa);
+        im.done.deinit(std.heap.c_allocator);
+    }
+
+    fn pageKey(id: u64, page: u16, w: u32) u64 {
+        var h = std.hash.Wyhash.init(0x6c656b6861);
+        h.update(std.mem.asBytes(&id));
+        h.update(std.mem.asBytes(&page));
+        h.update(std.mem.asBytes(&w));
+        return h.final() | 1;
+    }
+
+    pub fn getPage(im: *Images, dir: []const u8, id: u64, page: u16, w: u32, h: u32) *const Img {
+        const key = pageKey(id, page, w);
+        im.wanted.append(im.gpa, key) catch {};
+        const gop = im.map.getOrPut(im.gpa, key) catch return &failed_img;
+        if (gop.found_existing) {
+            gop.value_ptr.last = im.frame;
+            return gop.value_ptr;
+        }
+        gop.value_ptr.* = .{ .w = w, .h = h, .pending = true, .pdf = true, .last = im.frame };
+        var pb: [4096]u8 = undefined;
+        const path = pdfName(&pb, dir, id) catch {
+            gop.value_ptr.failed = true;
+            return gop.value_ptr;
+        };
+        if (w == 0 or h == 0 or w > 8192 or h > 16384) {
+            gop.value_ptr.failed = true;
+            return gop.value_ptr;
+        }
+        pdf.worker.request(key, path, page - 1, w, h);
+        return gop.value_ptr;
+    }
+
+    pub fn poll(im: *Images) bool {
+        im.done.clearRetainingCapacity();
+        pdf.worker.take(&im.done);
+        var any = false;
+        for (im.done.items) |dn| {
+            defer if (dn.px) |p| std.heap.c_allocator.free(p);
+            const img = im.map.getPtr(dn.key) orelse continue;
+            any = true;
+            if (dn.w == 0) {
+                _ = im.map.remove(dn.key);
+                continue;
+            }
+            img.pending = false;
+            const px = dn.px orelse {
+                img.failed = true;
+                continue;
+            };
+            if (!im.gpu) continue;
+            c.glGenTextures(1, &img.tex);
+            c.glBindTexture(c.GL_TEXTURE_2D, img.tex);
+            c.glPixelStorei(c.GL_UNPACK_ALIGNMENT, 4);
+            c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_RGBA8, @intCast(dn.w), @intCast(dn.h), 0, c.GL_RGBA, c.GL_UNSIGNED_BYTE, px.ptr);
+            c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
+            c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
+            c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
+            c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
+            im.pdf_bytes += @as(usize, dn.w) * dn.h * 4;
+        }
+        return any;
+    }
+
+    pub fn busy(im: *const Images) bool {
+        _ = im;
+        return pdf.worker.busyNow();
+    }
+
+    pub fn endFrame(im: *Images) void {
+        pdf.worker.cancelExcept(im.wanted.items);
+        im.wanted.clearRetainingCapacity();
+        im.frame +%= 1;
+        while (im.pdf_bytes > pdf_budget) {
+            var victim: ?u64 = null;
+            var oldest: u32 = std.math.maxInt(u32);
+            var it = im.map.iterator();
+            while (it.next()) |e| {
+                const v = e.value_ptr;
+                if (!v.pdf or v.tex == 0 or v.last + 1 >= im.frame) continue;
+                if (v.last < oldest) {
+                    oldest = v.last;
+                    victim = e.key_ptr.*;
+                }
+            }
+            const k = victim orelse break;
+            const v = im.map.getPtr(k).?;
+            if (im.gpu) c.glDeleteTextures(1, &v.tex);
+            im.pdf_bytes -|= @as(usize, v.w) * v.h * 4;
+            _ = im.map.remove(k);
+        }
     }
 
     /// Frees every texture (on switching notes).
@@ -34,6 +140,8 @@ pub const Images = struct {
         var it = im.map.valueIterator();
         while (it.next()) |img| if (img.tex != 0 and im.gpu) c.glDeleteTextures(1, &img.tex);
         im.map.clearRetainingCapacity();
+        im.pdf_bytes = 0;
+        pdf.worker.cancelExcept(&.{});
     }
 
     /// The picture `id` of the note in `dir`, loading it on first use.

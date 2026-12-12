@@ -1,0 +1,11 @@
+# Import a PDF: one picture block per page (portrait and landscape keep their shape), ink stays on the page
+importpdf tests/two-pages.pdf
+expect 0 two-pages
+expectblocks 4
+expectkind 1 image
+expectkind 2 image
+key alt+p
+pen 500 300 600 320 700 300
+expectstrokes 1
+reopen
+expectblocks 4

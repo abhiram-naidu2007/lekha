@@ -18,6 +18,7 @@ const tags_mod = @import("tags.zig");
 const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
 const diagram = @import("diagram.zig");
+const pdf_mod = @import("pdf.zig");
 const calc = @import("calc.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
@@ -136,6 +137,7 @@ pub const Cmd = enum {
     diagram_class,
     export_chart,
     tablet,
+    import_pdf,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -229,6 +231,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
     .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
     .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
+    .{ .cmd = .import_pdf, .name = "Import a PDF to write on", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -328,6 +331,23 @@ const Side = struct {
 };
 
 pub var capture_mode: bool = false;
+pub var open_path: ?[]const u8 = null;
+
+var pick_buf: [4096]u8 = undefined;
+var pick_len: usize = 0;
+var pick_state = std.atomic.Value(u8).init(0);
+
+fn pickThread(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    var n: usize = 0;
+    if (c.popen("zenity --file-selection --title='Import a PDF' --file-filter='PDF files | *.pdf *.PDF' 2>/dev/null", "r")) |fp| {
+        n = c.fread(&pick_buf, 1, pick_buf.len, fp);
+        _ = c.pclose(fp);
+    }
+    while (n > 0 and (pick_buf[n - 1] == '\n' or pick_buf[n - 1] == '\r')) n -= 1;
+    pick_len = n;
+    pick_state.store(2, .release);
+    return null;
+}
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -520,6 +540,10 @@ pub const App = struct {
             return a;
         }
         a.importInbox();
+        if (open_path) |p| {
+            a.importPdf(p);
+            return a;
+        }
         // the very first start (a real notes folder, still empty): the Welcome note
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else if (sys.getenv("LEKHA_DIR") == null and a.st.notes.items.len == 0) a.openWelcome() else a.newNote();
         return a;
@@ -887,6 +911,70 @@ pub const App = struct {
         a.r.rect(cx - k, cy - k, lw, k * 0.9, col, 0);
         a.r.rect(cx + k * 0.1, cy + k - lw, k * 0.9, lw, col, 0);
         a.r.rect(cx + k - lw, cy + k * 0.1, lw, k * 0.9, col, 0);
+    }
+
+    fn pickPdf(a: *App) void {
+        if (pick_state.load(.acquire) != 0) return;
+        pick_state.store(1, .release);
+        var t: c.pthread_t = undefined;
+        if (c.pthread_create(&t, null, pickThread, null) != 0) {
+            pick_state.store(0, .release);
+            return a.say("Cannot open the file picker");
+        }
+        _ = c.pthread_detach(t);
+    }
+
+    fn prefetchPages(a: *App) void {
+        const i = a.note orelse return;
+        const vh = a.viewH();
+        const top = a.scroll - vh;
+        const bot = a.scroll + 2 * vh;
+        const p = &a.page;
+        if (p.tops.items.len != a.d.blocks.items.len + 1) return;
+        for (a.d.blocks.items, 0..) |*b, bi| {
+            if (b.attrs.kind != .image or b.attrs.page == 0) continue;
+            const y = p.tops.items[bi];
+            if (y > bot) break;
+            if (p.tops.items[bi + 1] < top) continue;
+            if (y + 0 >= a.scroll and y <= a.scroll + vh) continue;
+            const sz = p.imageSize(b);
+            _ = a.imgs.getPage(a.st.notes.items[i].dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(sz[0])), @intFromFloat(@ceil(sz[1])));
+        }
+    }
+
+    pub fn importPdf(a: *App, path: []const u8) void {
+        const inf = pdf_mod.info(path) catch |e| {
+            return a.say(if (e == error.NoPdfium) "PDF support needs PDFium: run tools/get-pdfium.sh in the lekha repo" else "Cannot open this PDF");
+        };
+        defer std.heap.c_allocator.free(inf.aspects);
+        const data = sys.readFile(a.gpa, path, 1 << 30) catch return a.say("Cannot read this PDF");
+        defer a.gpa.free(data);
+        if (a.graph_on) a.closeGraph();
+        a.exitReplay(false);
+        a.newNote();
+        const i = a.note orelse return;
+        const id = sys.newId();
+        var pb: [4096]u8 = undefined;
+        const dest = images_mod.pdfName(&pb, a.st.notes.items[i].dir, id) catch return;
+        sys.writeAtomic(dest, data) catch return a.say("Cannot copy the PDF into the note");
+        const base = std.fs.path.basename(path);
+        const stem = if (std.ascii.endsWithIgnoreCase(base, ".pdf")) base[0 .. base.len - 4] else base;
+        a.d.begin(a.sel, .other);
+        a.d.replace(0, 0, a.blk(0).len(), stem, 0) catch {};
+        var at: u32 = 1;
+        for (inf.aspects, 0..) |asp, k| {
+            _ = a.d.insertBlock(at, .{ .kind = .image, .media = id, .page = @intCast(k + 1), .aspect = asp }, "") catch break;
+            at += 1;
+        }
+        _ = a.d.insertBlock(at, .{}, "") catch {};
+        a.sel = doc.Sel.caret(.{ .block = 0, .off = a.blk(0).len() });
+        a.d.commit(a.sel);
+        a.changed();
+        a.saveNow();
+        a.scroll = 0;
+        a.scroll_target = 0;
+        var mb: [160]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "{d} pages. Pick the pen and write on them", .{inf.pages}) catch "PDF imported");
     }
 
     pub fn say(a: *App, msg: []const u8) void {
@@ -1709,6 +1797,16 @@ pub const App = struct {
             a.rewindPlay();
             next = if (next) |n| @min(n, now + 16) else now + 16;
         };
+        if (a.imgs.poll()) a.needs_frame = true;
+        if (a.imgs.busy()) next = if (next) |n| @min(n, now + 8) else now + 8;
+        switch (pick_state.load(.acquire)) {
+            1 => next = if (next) |n| @min(n, now + 100) else now + 100,
+            2 => {
+                pick_state.store(0, .release);
+                if (pick_len > 0) a.importPdf(pick_buf[0..pick_len]);
+            },
+            else => {},
+        }
         if (a.toast_until > 0) {
             if (now >= a.toast_until) {
                 a.toast_until = 0;
@@ -1789,6 +1887,7 @@ pub const App = struct {
             a.anim = true;
         } else a.scroll = a.scroll_target;
 
+        if (!a.graph_on) a.prefetchPages();
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
         a.drawSide();
         if (a.sidebar) a.drawSidebar();
@@ -1813,6 +1912,7 @@ pub const App = struct {
 
         a.fonts.upload(r);
         r.flush(a.th.bg);
+        a.imgs.endFrame();
     }
 
     /// Ruled lines, dots or squares under the writing (Settings: Paper). They scroll with the
@@ -1877,7 +1977,8 @@ pub const App = struct {
             ink.mesh(a.gpa, a.builder.points.items, a.builder.width, a.builder.tool, &a.page.verts) catch {};
             const p = a.builder.origin;
             const bt = a.builder.tool;
-            r.streamMesh(a.page.verts.items, o[0] + p[0], o[1] + p[1], 1, page_mod.inkColor(th, if (bt == .marker) a.marker_color else a.color, bt), page_mod.inkFill(bt));
+            const paper = a.page.paperAt(&a.d, p[1] + a.builder.points.items[0].y);
+            r.streamMesh(a.page.verts.items, o[0] + p[0], o[1] + p[1], 1, page_mod.paperInk(th, if (bt == .marker) a.marker_color else a.color, bt, paper), page_mod.inkFill(bt));
             r.clip(null);
         }
 
@@ -2926,6 +3027,7 @@ pub const App = struct {
             .diagram_class => a.makeChart(diagram_samples[7]),
             .export_chart => a.exportChart(),
             .tablet => a.toggleTablet(),
+            .import_pdf => a.pickPdf(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -5975,6 +6077,10 @@ pub const App = struct {
                 n += 1;
             }
             const path = path_buf[0..n];
+            if (std.ascii.endsWithIgnoreCase(path, ".pdf")) {
+                a.importPdf(path);
+                continue;
+            }
             const data = sys.readFile(a.gpa, path, 128 << 20) catch continue;
             defer a.gpa.free(data);
             if (data.len >= 8 and std.mem.eql(u8, data[0..8], images_mod.png_magic)) {
