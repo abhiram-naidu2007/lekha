@@ -6,7 +6,7 @@ const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 
-pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo };
+pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo, checkbox };
 
 const P = [2]f32;
 
@@ -81,6 +81,10 @@ fn shapes(i: Icon) []const Shape {
             .{ .circle = .{ .c = .{ 12, 12 }, .r = 8.5 } },
             .{ .line = &.{ .{ 9.5, 9.8 }, .{ 10.2, 8.3 }, .{ 12, 7.6 }, .{ 13.8, 8.2 }, .{ 14.5, 9.7 }, .{ 13.8, 11.2 }, .{ 12, 12.3 }, .{ 12, 13.6 } } },
             .{ .line = &.{ .{ 12, 16.3 }, .{ 12, 16.4 } } },
+        },
+        .checkbox => &.{
+            .{ .rrect = .{ .x = 4, .y = 4, .w = 16, .h = 16, .r = 4 } },
+            .{ .line = &.{ .{ 8, 12.5 }, .{ 11, 15.5 }, .{ 16.5, 9 } } },
         },
         .undo => &.{
             .{ .line = &.{ .{ 8.5, 5 }, .{ 4.5, 9 }, .{ 8.5, 13 } } },

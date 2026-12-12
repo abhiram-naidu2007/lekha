@@ -15,8 +15,10 @@ type /chec
 key Return
 expectkind 1 check
 expect 1 
-# the + button: a menu that filters as you type
-click 1006 19
+# the Insert menu from the command palette: it filters as you type
+key ctrl+p
+type insert: heading
+key Return
 expectmenu 29
 type quote
 expectmenu 1

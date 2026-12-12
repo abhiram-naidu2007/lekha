@@ -322,7 +322,7 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb };
 
 const DgDrag = struct { block: u32 = 0, node: u16 = 0, x0: f32 = 0, y0: f32 = 0, nx: f32 = 0, ny: f32 = 0, dx: f32 = 0, dy: f32 = 0, k: f32 = 1, moved: bool = false };
 
@@ -430,6 +430,8 @@ pub const App = struct {
     quit: bool = false,
     htr_model: ?*htr.Model = null,
     ctx: ?Ctx = null,
+    bar_until: i64 = 0,
+    thumb_grab: f32 = 0,
     paste_wanted: bool = false,
     label_cache: std.AutoHashMapUnmanaged(u64, font.Line) = .empty,
     builder: ink.Builder,
@@ -1582,6 +1584,57 @@ pub const App = struct {
         return .{ x - o[0], y - o[1] };
     }
 
+    fn thumbRect(a: *const App) ?Rect {
+        const mx = a.maxScroll();
+        if (mx < 1) return null;
+        const cv = a.canvasRect();
+        const top = cv.y + a.headerH() + a.u(4);
+        const track = cv.h - a.headerH() - a.u(8);
+        const vh = a.viewH();
+        const th = @max(a.u(36), track * vh / (vh + mx));
+        const y = top + (track - th) * std.math.clamp(a.scroll / mx, 0, 1);
+        return .{ .x = cv.x + cv.w - a.u(11), .y = y, .w = a.u(7), .h = th };
+    }
+
+    fn barVisible(a: *const App) bool {
+        if (a.drag == .thumb) return true;
+        if (sys.nowMs() < a.bar_until) return true;
+        const cv = a.canvasRect();
+        return a.mx > cv.x + cv.w - a.u(22) and a.mx < cv.x + cv.w and a.my > a.headerH();
+    }
+
+    fn drawScrollbar(a: *App) void {
+        if (a.graph_on or a.tablet) return;
+        const rc = a.thumbRect() orelse return;
+        if (!a.barVisible()) return;
+        const near = a.drag == .thumb or (a.mx > rc.x - a.u(8) and a.mx < rc.x + rc.w + a.u(4));
+        a.r.rect(rc.x, rc.y, rc.w, rc.h, a.th.fg.alpha(if (near) 0.38 else 0.2), rc.w / 2);
+    }
+
+    fn thumbPress(a: *App, x: f32, y: f32) bool {
+        if (a.graph_on or a.tablet or !a.barVisible()) return false;
+        const rc = a.thumbRect() orelse return false;
+        if (x < rc.x - a.u(8) or x > rc.x + rc.w + a.u(4)) return false;
+        const cv = a.canvasRect();
+        const track = cv.h - a.headerH() - a.u(8);
+        if (y >= rc.y and y <= rc.y + rc.h) {
+            a.thumb_grab = y - rc.y;
+        } else {
+            a.thumb_grab = rc.h / 2;
+            a.thumbMove(y, track, rc.h);
+        }
+        a.drag = .thumb;
+        return true;
+    }
+
+    fn thumbMove(a: *App, y: f32, track: f32, th: f32) void {
+        const top = a.canvasRect().y + a.headerH() + a.u(4);
+        const f = std.math.clamp((y - a.thumb_grab - top) / @max(track - th, 1), 0, 1);
+        a.scroll_target = f * a.maxScroll();
+        a.scroll = a.scroll_target;
+        a.needs_frame = true;
+    }
+
     fn viewH(a: *const App) f32 {
         return a.height - a.headerH() - a.u(18);
     }
@@ -1818,8 +1871,17 @@ pub const App = struct {
         a.refreshTags();
     }
 
-    fn open(a: *App, index: usize) void {
+    fn open(a: *App, index_in: usize) void {
         a.exitReplay(false);
+        var index = index_in;
+        if (a.note) |cur| if (cur != index and !a.capture and a.noteIsEmpty()) {
+            const want = a.gpa.dupe(u8, a.st.notes.items[index].dir) catch return;
+            defer a.gpa.free(want);
+            a.st.trash(cur) catch {};
+            a.note = null;
+            a.refilter();
+            index = a.noteByDir(want) orelse return;
+        };
         a.saveNow();
         const m = &a.st.notes.items[index];
         if (a.side) |s| if (std.mem.eql(u8, s.dir, m.dir)) a.closeSide();
@@ -1853,7 +1915,19 @@ pub const App = struct {
         };
     }
 
+    fn noteIsEmpty(a: *const App) bool {
+        if (a.note == null or a.d.strokes.items.len > 0 or a.d.blocks.items.len > 2) return false;
+        for (a.d.blocks.items) |b| if (b.text.items.len > 0 or b.attrs.kind == .image or b.attrs.kind == .chart or b.attrs.kind == .table) return false;
+        return true;
+    }
+
     pub fn newNote(a: *App) void {
+        if (a.noteIsEmpty() and a.rewind == null and !a.graph_on) {
+            a.sel = .{};
+            a.tool = .text;
+            a.needs_frame = true;
+            return;
+        }
         a.saveNow();
         const d = doc.Doc.initEmpty(a.gpa) catch return;
         _ = a.adoptNew(d, a.currentFolder());
@@ -2094,6 +2168,10 @@ pub const App = struct {
                 a.needs_frame = true;
             } else next = if (next) |n| @min(n, a.toast_until) else a.toast_until;
         }
+        if (a.bar_until > now) next = if (next) |n| @min(n, a.bar_until) else a.bar_until else if (a.bar_until != 0) {
+            a.bar_until = 0;
+            a.needs_frame = true;
+        }
         if (a.peek_wait) {
             const due = a.peek_since + tip_delay;
             if (now >= due) a.needs_frame = true else next = if (next) |n| @min(n, due) else due;
@@ -2286,6 +2364,7 @@ pub const App = struct {
 
         a.drawBacklinks(view);
         a.drawEmptyHint();
+        a.drawScrollbar();
 
         // header: the note's date, quiet
         const hh = a.headerH();
@@ -3503,7 +3582,7 @@ pub const App = struct {
         const qx = pr.x + a.u(42);
         const qb = pr.y + a.u(23) + qs * 0.36;
         a.icon(switch (q.mode) {
-            .commands => .compose,
+            .commands => .search,
             .notes => .search,
             .link, .template => .notes,
         }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
@@ -3578,6 +3657,12 @@ pub const App = struct {
     };
     const pal_block_w = 26;
 
+    fn colorsInset(a: *const App) f32 {
+        const blocks_w = @as(f32, pal_blocks.len) * a.u(pal_block_w);
+        const colors_w = @as(f32, pal_colors.len) * a.u(22);
+        return @max(0, (blocks_w - colors_w) / 2);
+    }
+
     fn paletteText(a: *const App) bool {
         return a.tool == .text;
     }
@@ -3586,7 +3671,7 @@ pub const App = struct {
         const cv = a.canvasRect();
         const n_tools: f32 = pal_tools.len;
         const n_cols: f32 = pal_colors.len;
-        const tail = if (a.paletteText()) @as(f32, pal_blocks.len) * a.u(pal_block_w) else n_cols * a.u(22);
+        const tail = @max(@as(f32, pal_blocks.len) * a.u(pal_block_w), n_cols * a.u(22));
         const w = a.u(8) + n_tools * a.u(30) + a.u(13) + tail + a.u(13) + 2 * a.u(30) + a.u(4);
         const h = a.u(38);
         return .{ .x = @round(cv.x + (cv.w - w) / 2), .y = @round(cv.y + cv.h - h - a.u(16)), .w = @round(w), .h = h };
@@ -3640,7 +3725,7 @@ pub const App = struct {
                 if (on) r.rectR(rc, th.surface2.alpha(0.9), a.u(8)) else if (a.hover(rc)) r.rectR(rc, th.surface1.alpha(0.9), a.u(8));
                 const col = if (on) th.fg else th.subtext;
                 if (pb.label.len == 0) {
-                    a.icon(.check, rc.x + (rc.w - a.u(20)) / 2, rc.y + (rc.h - a.u(20)) / 2, a.u(20), col, false);
+                    a.icon(.checkbox, rc.x + (rc.w - a.u(20)) / 2, rc.y + (rc.h - a.u(20)) / 2, a.u(20), col, false);
                 } else {
                     const tw = a.textW(pb.label, f, sz);
                     _ = a.text(pb.label, rc.x + (rc.w - tw) / 2, rc.y + rc.h / 2 + sz * 0.36, f, sz, col, null);
@@ -3649,6 +3734,7 @@ pub const App = struct {
             }
             return;
         }
+        x += a.colorsInset();
         const cur = if (a.tool == .marker) a.marker_color else a.color;
         for (pal_colors) |ic| {
             const d = a.u(14);
@@ -3768,7 +3854,6 @@ pub const App = struct {
 
     const HeadBtn = struct { cmd: Cmd, icon: icons.Icon, tip: []const u8 };
     const head_btns = [_]HeadBtn{
-        .{ .cmd = .insert_menu, .icon = .insert, .tip = "Insert a heading, list, table, chart…   or / on an empty line" },
         .{ .cmd = .replay, .icon = .clock, .tip = "Replay how this note was written   Ctrl Shift R" },
         .{ .cmd = .graph, .icon = .graph, .tip = "Graph of your notes   Ctrl G" },
         .{ .cmd = .help, .icon = .help, .tip = "Help: every feature and key   F1" },
@@ -4135,7 +4220,7 @@ pub const App = struct {
         if (empty_note) {
             const cb = a.pg().caretBox(&a.d, .{ .block = 0, .off = 0 });
             const sz = a.u(13);
-            _ = a.text("Type a title, then Enter.   / inserts · Alt P draws · F1 shows everything", o[0] + cb.x + a.u(6), o[1] + cb.y + cb.h * 0.72, f, sz, a.th.dim.alpha(0.75), a.columnW() - cb.x);
+            _ = a.text("Start with a title", o[0] + cb.x + a.u(6), o[1] + cb.y + cb.h * 0.72, f, sz, a.th.dim.alpha(0.75), a.columnW() - cb.x);
             return;
         }
         if (!a.sel.empty() or !a.focused) return;
@@ -4539,10 +4624,10 @@ pub const App = struct {
         rw.* = .{ .rp = undefined, .real = a.d };
         a.d = doc.Doc.init(a.gpa);
         rw.rp = tape.Replay.load(a.gpa, a.st.notes.items[i].dir, &a.d) catch {
-            // no tape yet (the note has not changed since tapes began)
             a.d.deinit();
             a.d = rw.real;
             a.gpa.destroy(rw);
+            a.say("Nothing to replay yet. lekha starts recording as soon as you write");
             return;
         };
         rw.pos = rw.rp.length();
@@ -4996,6 +5081,7 @@ pub const App = struct {
             .erase => a.eraseAt(x, y),
             .scrub => a.scrubMove(x),
             .dg_node => a.diagramMove(x, y),
+            .thumb => if (a.thumbRect()) |rc| a.thumbMove(y, a.canvasRect().h - a.headerH() - a.u(8), rc.h),
             .lasso, .move_ink => {
                 const p = a.toPage(x, y);
                 a.lassoMove(p[0], p[1]);
@@ -5089,6 +5175,7 @@ pub const App = struct {
             return;
         };
         if (y < a.headerH()) return;
+        if (a.thumbPress(x, y)) return;
         const p = a.toPage(x, y);
         if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
         if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
@@ -5142,6 +5229,7 @@ pub const App = struct {
             }
             return;
         }
+        bx += a.colorsInset();
         for (pal_colors) |ic| {
             if (x >= bx and x < bx + a.u(22)) {
                 if (a.tool == .lasso and a.ink_sel.items.len > 0) return a.recolorInk(ic);
@@ -5751,6 +5839,7 @@ pub const App = struct {
         };
         if (a.graph_on) return a.graphZoom(a.mx, a.my, @exp(-dy * 0.0025));
         a.scroll_target = std.math.clamp(a.scroll_target + dy, 0, a.maxScroll());
+        a.bar_until = sys.nowMs() + 900;
         if (!smooth) a.scroll = a.scroll_target;
     }
 

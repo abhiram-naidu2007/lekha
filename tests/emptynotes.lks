@@ -1,0 +1,15 @@
+# An empty note is not kept: leaving it removes it, and Ctrl N on an empty note stays on it
+type Kept\n
+save
+key ctrl+n
+key ctrl+n
+expectnotes 2
+key ctrl+n
+type Second
+save
+expectnotes 2
+key ctrl+n
+expectnotes 3
+key alt+Left
+expectnotes 2
+expect 0 Second
