@@ -27,3 +27,15 @@ key Return
 paste graph TD\n  a[Start] --> b{Ok?}\n  b -->|yes| c((Done))\n  b -->|no| a
 expectchart 7 flow
 expect 7 graph TD\n  a[Start] --> b{Ok?}\n  b -->|yes| c((Done))\n  b -->|no| a
+# a chart's data folds away while the caret is elsewhere; arrowing in brings it back
+key ctrl+End
+key Return
+key Return
+type after
+expectfold 1 1
+expectfold 7 1
+key ctrl+Home
+key Down
+expectfold 1 0
+key ctrl+End
+expectfold 1 1

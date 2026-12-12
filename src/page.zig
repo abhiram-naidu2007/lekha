@@ -50,6 +50,9 @@ pub const Page = struct {
     index: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     // what the current layout was made for
     doc_version: u64 = std.math.maxInt(u64),
+    /// the chart block holding the caret shows its data; every other chart folds it away
+    open_chart: u64 = 0,
+    laid_open: u64 = 0,
     key_gen: u32 = std.math.maxInt(u32),
     /// chart blocks: parsed data by block id
     charts: std.AutoHashMapUnmanaged(u64, chart.Chart) = .empty,
@@ -87,7 +90,7 @@ pub const Page = struct {
     /// geometry query after an edit must come after this.
     pub fn sync(p: *Page, eng: *layout.Engine, d: *doc.Doc, width: f32, scale: f32) void {
         const vg = if (p.vault) |v| v.gen else 0;
-        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1) return;
+        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1 and p.laid_open == p.open_chart) return;
         p.update(eng, d, width, scale);
     }
 
@@ -158,6 +161,7 @@ pub const Page = struct {
         p.width = width;
         p.scale = scale;
         p.doc_version = d.version;
+        p.laid_open = p.open_chart;
         p.key_gen = eng.fonts.generation;
         p.vault_gen = if (p.vault) |v| v.gen else 0;
         p.tops.clearRetainingCapacity();
@@ -185,7 +189,8 @@ pub const Page = struct {
                 lead = ch.height(p.chartW(b), scale * layout.pt_px) + 14 * scale * layout.pt_px;
             }
             if (b.attrs.kind == .image) lead = p.imageSize(b)[1] + 6 * scale * layout.pt_px;
-            eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead) catch {};
+            const fold = b.attrs.kind == .chart and b.id != p.open_chart and b.len() > 0;
+            eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead, fold) catch {};
             p.tops.append(p.gpa, y) catch {};
             p.index.putAssumeCapacity(b.id, @intCast(bi));
             y += gop.value_ptr.height;
@@ -255,6 +260,7 @@ pub const Page = struct {
     pub fn rangeRects(p: *Page, d: *const doc.Doc, bi: u32, from: u32, to: u32, out: *std.ArrayList(gl.Rect), extend_end: bool) void {
         const b = &d.blocks.items[bi];
         const l = p.lay(b);
+        if (l.fold) return;
         const top = p.tops.items[bi];
         for (l.lines.items, 0..) |ln, li| {
             const last_line = li + 1 == l.lines.items.len;
@@ -406,6 +412,8 @@ pub const Page = struct {
                 // a card: the chart on top, its data below on a tinted band
                 const card: gl.Rect = .{ .x = x + indent, .y = y + t.before - 2 * s, .w = p.width - indent, .h = l.height - t.before - t.after + 6 * s };
                 r.border(card, th.bg, th.surface1.alpha(0.9), 1, 8 * s);
+                // folded: the chart alone; a click on it brings the data back
+                if (l.fold) return;
                 const band_y = y + t.before + l.lead - 4 * s;
                 r.rect(card.x + 1, band_y, card.w - 2, card.y + card.h - band_y - 1, th.surface.alpha(0.55), 0);
                 fg = th.subtext;

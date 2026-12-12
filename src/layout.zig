@@ -70,6 +70,9 @@ pub const Layout = struct {
     title: bool = false,
     /// room above the text (a chart block's chart)
     lead: f32 = 0,
+    /// only the chart shows: its data is folded away (the caret is in another block). The
+    /// lines are still laid out, below the block's height, so caret moves into it work.
+    fold: bool = false,
     glyphs: std.ArrayList(font.Shaped) = .empty,
     lines: std.ArrayList(Line) = .empty,
     carets: std.ArrayList(Caret) = .empty,
@@ -253,8 +256,13 @@ pub const Engine = struct {
     scratch: std.ArrayList(u32) = .empty,
 
     /// Lays out `b` for a content width; reuses the cache when nothing changed.
-    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32) !void {
-        if (l.block_version == b.version and l.width == width and l.gen == e.fonts.generation and l.title == title and l.lead == lead) return;
+    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32, fold: bool) !void {
+        if (l.block_version == b.version and l.width == width and l.gen == e.fonts.generation and l.title == title and l.lead == lead and l.fold == fold) return;
+        defer if (fold) {
+            // room under the chart for its type chip
+            l.height = l.typo.before + lead + 18 * pt_px * scale + l.typo.after;
+        };
+        l.fold = fold;
         l.title = title;
         l.lead = lead;
         const gpa = e.gpa;

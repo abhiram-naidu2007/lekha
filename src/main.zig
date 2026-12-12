@@ -596,6 +596,17 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: block {d} is \"{s}\", expected \"{s}\"", .{ ln_no, bi, got, want });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "expectfold")) {
+                // expectfold <block> <0|1>: whether the chart's data is folded away
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = std.mem.eql(u8, it.rest(), "1");
+                settle(a, w, h, scale);
+                const got = bi < a.d.blocks.items.len and a.page.lay(&a.d.blocks.items[bi]).fold;
+                if (got != want) {
+                    std.log.err("script line {d}: block {d} folded {}, expected {}", .{ ln_no, bi, got, want });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "expectchart")) {
                 // expectchart <block> <type>: the chart type the block draws as
                 var it = std.mem.splitScalar(u8, rest, ' ');

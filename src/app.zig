@@ -548,7 +548,16 @@ pub const App = struct {
     }
 
     /// The page, laid out for the current document.
+    /// The chart block the caret is in (0: none): only that chart shows its data.
+    fn openChart(a: *const App) u64 {
+        const bi = a.sel.head.block;
+        if (bi >= a.d.blocks.items.len) return 0;
+        const b = &a.d.blocks.items[bi];
+        return if (b.attrs.kind == .chart) b.id else 0;
+    }
+
     fn pg(a: *App) *page_mod.Page {
+        a.page.open_chart = a.openChart();
         a.page.sync(&a.eng, &a.d, a.columnW(), a.scale);
         return &a.page;
     }
@@ -1113,6 +1122,7 @@ pub const App = struct {
         r.begin(@intFromFloat(w), @intFromFloat(h));
 
         a.page.vault = &a.vault;
+        a.page.open_chart = a.openChart();
         a.page.sync(&a.eng, &a.d, a.columnW(), scale);
         a.page.extra_h = a.backHeight();
         // smooth scrolling toward the target
