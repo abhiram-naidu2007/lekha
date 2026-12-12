@@ -8,6 +8,7 @@
 //! Notes live in $LEKHA_DIR, or ~/Documents/Notes.
 const std = @import("std");
 const c = @import("c");
+const htr = @import("htr.zig");
 pub const sys = @import("sys.zig");
 pub const theme = @import("theme.zig");
 pub const gl = @import("gl.zig");
@@ -675,6 +676,61 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 settle(a, w, h, scale);
                 _ = a.tick(sys.nowMs());
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "htrcheck")) {
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                const mp = it.next() orelse "";
+                const rawp = it.next() orelse "";
+                const outp = it.next() orelse "";
+                const m = try htr.Model.load(gpa, mp);
+                defer m.deinit();
+                const txt = try sys.readFile(gpa, rawp, 1 << 24);
+                defer gpa.free(txt);
+                var pts: std.ArrayList(htr.Pt) = .empty;
+                defer pts.deinit(gpa);
+                var tbase: ?f64 = null;
+                var rl = std.mem.tokenizeScalar(u8, txt, '\n');
+                while (rl.next()) |ln| {
+                    var f = std.mem.tokenizeScalar(u8, ln, ' ');
+                    const px = try std.fmt.parseFloat(f64, f.next().?);
+                    const py = try std.fmt.parseFloat(f64, f.next().?);
+                    const pt = try std.fmt.parseFloat(f64, f.next().?);
+                    const ps = try std.fmt.parseFloat(f64, f.next().?);
+                    try pts.append(gpa, .{ .x = @floatCast(px), .y = @floatCast(py), .t = @floatCast(pt - (tbase orelse blk: {
+                        tbase = pt;
+                        break :blk pt;
+                    })), .s = @intFromFloat(ps) });
+                }
+                const feats = try htr.features(gpa, pts.items);
+                defer gpa.free(feats);
+                const t0 = sys.nowNs();
+                const lg = try m.logits(gpa, feats);
+                const ns = sys.nowNs() - t0;
+                defer gpa.free(lg);
+                const word = try m.decode(gpa, lg);
+                defer gpa.free(word);
+                var ob: std.ArrayList(u8) = .empty;
+                defer ob.deinit(gpa);
+                for (0..feats.len) |t| {
+                    const row = lg[t * m.out .. (t + 1) * m.out];
+                    var mx: f32 = row[0];
+                    for (row) |v| mx = @max(mx, v);
+                    var se: f32 = 0;
+                    for (row) |v| se += @exp(v - mx);
+                    for (row) |v| try ob.print(gpa, "{e} ", .{v - mx - @log(se)});
+                    try ob.append(gpa, '\n');
+                }
+                try sys.writeAtomic(outp, ob.items);
+                std.debug.print("{s} T={d} {d:.2} ms\n", .{ word, feats.len, @as(f64, @floatFromInt(ns)) / 1e6 });
+            } else if (std.mem.eql(u8, cmd, "rawink")) {
+                var vals: std.ArrayList(f32) = .empty;
+                defer vals.deinit(gpa);
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                while (it.next()) |tk| try vals.append(gpa, try std.fmt.parseFloat(f32, tk));
+                a.addRawStrokePub(vals.items);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "printblocks")) {
+                for (a.d.blocks.items, 0..) |b, bi| std.debug.print("{d}: {s}\n", .{ bi, b.text.items });
+                std.debug.print("toast: {s} strokes {d}\n", .{ a.toastText(), a.d.strokes.items.len });
             } else if (std.mem.eql(u8, cmd, "expectquit")) {
                 if (!a.quit) fail(ln_no, "still running", rest);
             } else if (std.mem.eql(u8, cmd, "expectnotes") and nn >= 1) {

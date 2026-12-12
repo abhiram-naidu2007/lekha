@@ -16,6 +16,7 @@ pub const sections = [_]Section{
         .{ .what = "Tablet mode: only the page, full screen", .how = "F11", .cmd = "tablet" },
         .{ .what = "Quick note from anywhere: a small window, filed into Notes", .how = "Super Alt N · lekha --capture" },
         .{ .what = "Write on a PDF: each page becomes part of a note", .how = "drop it in · lekha file.pdf", .cmd = "import_pdf" },
+        .{ .what = "Handwriting to text: lasso it, then", .how = "Ctrl Shift T", .cmd = "ink_to_text" },
         .{ .what = "Format selected text: bold, italic, mark, link", .how = "the bar above a selection" },
     } },
     .{ .title = "Writing", .items = &.{

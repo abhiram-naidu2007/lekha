@@ -5,7 +5,9 @@ cd "$(dirname "$0")/.."
 mode=${1:-Debug}
 nice zig build -Doptimize="$mode"
 fail=0
+htr=${LEKHA_HTR:-${XDG_DATA_HOME:-$HOME/.local/share}/lekha/htr.bin}
 for f in tests/*.lks; do
+    case $f in tests/htr*) [ -f "$htr" ] || { echo "$f: skipped, no model (tools/get-htr.sh)"; continue; } ;; esac
     t=$(mktemp -d)
     out=$(LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
     if [ -n "$out" ]; then echo "$f: $out"; fail=1; fi

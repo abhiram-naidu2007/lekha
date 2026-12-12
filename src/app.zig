@@ -19,6 +19,7 @@ const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
 const diagram = @import("diagram.zig");
 const pdf_mod = @import("pdf.zig");
+const htr = @import("htr.zig");
 const calc = @import("calc.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
@@ -138,6 +139,7 @@ pub const Cmd = enum {
     export_chart,
     tablet,
     import_pdf,
+    ink_to_text,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -232,6 +234,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
     .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
     .{ .cmd = .import_pdf, .name = "Import a PDF to write on", .keys = "" },
+    .{ .cmd = .ink_to_text, .name = "Turn the lassoed handwriting into text", .keys = "Ctrl Shift T" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -423,6 +426,7 @@ pub const App = struct {
     tablet_sidebar: bool = false,
     capture: bool = false,
     quit: bool = false,
+    htr_model: ?*htr.Model = null,
     builder: ink.Builder,
     drag: Drag = .none,
     dgd: DgDrag = .{},
@@ -554,6 +558,7 @@ pub const App = struct {
         a.saveNow();
         a.closeSide();
         a.tw.deinit();
+        if (a.htr_model) |m| m.deinit();
         if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
@@ -911,6 +916,135 @@ pub const App = struct {
         a.r.rect(cx - k, cy - k, lw, k * 0.9, col, 0);
         a.r.rect(cx + k * 0.1, cy + k - lw, k * 0.9, lw, col, 0);
         a.r.rect(cx + k - lw, cy + k * 0.1, lw, k * 0.9, col, 0);
+    }
+
+    fn htrPath(buf: []u8) []const u8 {
+        if (sys.getenv("LEKHA_HTR")) |p| return std.fmt.bufPrint(buf, "{s}", .{p}) catch "";
+        if (sys.getenv("XDG_DATA_HOME")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/lekha/htr.bin", .{d}) catch "";
+        const home = sys.getenv("HOME") orelse "/tmp";
+        return std.fmt.bufPrint(buf, "{s}/.local/share/lekha/htr.bin", .{home}) catch "";
+    }
+
+    pub fn inkToText(a: *App) void {
+        if (a.ink_sel.items.len == 0) return a.say("Circle the handwriting with the lasso first (Alt L)");
+        if (a.htr_model == null) {
+            var pb: [1024]u8 = undefined;
+            a.htr_model = htr.Model.load(a.gpa, htrPath(&pb)) catch return a.say("Handwriting needs its model: run tools/get-htr.sh in the lekha repo");
+        }
+        const model = a.htr_model.?;
+        const Item = struct { idx: usize, top: f32, bot: f32 };
+        var items: std.ArrayList(Item) = .empty;
+        defer items.deinit(a.gpa);
+        var max_y: f32 = -std.math.inf(f32);
+        for (a.d.strokes.items, 0..) |*s, si| {
+            if (s.tool == .marker or s.points.len == 0) continue;
+            if (std.mem.indexOfScalar(u64, a.ink_sel.items, s.id) == null) continue;
+            const o = a.pg().strokeOrigin(&a.d, s);
+            var top: f32 = std.math.inf(f32);
+            var bot: f32 = -std.math.inf(f32);
+            for (s.points) |p| {
+                top = @min(top, o[1] + p.y);
+                bot = @max(bot, o[1] + p.y);
+            }
+            max_y = @max(max_y, bot);
+            items.append(a.gpa, .{ .idx = si, .top = top, .bot = bot }) catch return;
+        }
+        if (items.items.len == 0) return a.say("There is no handwriting in the selection");
+        const t0 = sys.nowNs();
+        var lines: std.ArrayList(std.ArrayList(usize)) = .empty;
+        defer {
+            for (lines.items) |*l| l.deinit(a.gpa);
+            lines.deinit(a.gpa);
+        }
+        var spans: std.ArrayList([2]f32) = .empty;
+        defer spans.deinit(a.gpa);
+        const sorted = a.gpa.dupe(Item, items.items) catch return;
+        defer a.gpa.free(sorted);
+        std.mem.sort(Item, sorted, {}, struct {
+            fn lt(_: void, x: Item, y: Item) bool {
+                return x.top + x.bot < y.top + y.bot;
+            }
+        }.lt);
+        const hs = a.gpa.alloc(f32, sorted.len) catch return;
+        defer a.gpa.free(hs);
+        for (sorted, 0..) |it, k| hs[k] = it.bot - it.top;
+        std.mem.sort(f32, hs, {}, std.sort.asc(f32));
+        const hm = @max(hs[hs.len / 2], 1);
+        for (0..2) |pass| {
+            for (sorted) |it| {
+                const big = it.bot - it.top >= 0.5 * hm;
+                if ((pass == 0) != big) continue;
+                const mid = (it.top + it.bot) / 2;
+                var best: ?usize = null;
+                var best_d: f32 = std.math.inf(f32);
+                for (spans.items, 0..) |sp, li| {
+                    const dist = if (mid < sp[0]) sp[0] - mid else if (mid > sp[1]) mid - sp[1] else 0;
+                    if (dist < best_d) {
+                        best_d = dist;
+                        best = li;
+                    }
+                }
+                const join = if (best) |_| (if (big) best_d <= 0.5 * hm else true) else false;
+                if (join) {
+                    const li = best.?;
+                    if (big) {
+                        spans.items[li][0] = @min(spans.items[li][0], it.top);
+                        spans.items[li][1] = @max(spans.items[li][1], it.bot);
+                    }
+                    lines.items[li].append(a.gpa, it.idx) catch return;
+                } else {
+                    spans.append(a.gpa, .{ it.top, it.bot }) catch return;
+                    var l: std.ArrayList(usize) = .empty;
+                    l.append(a.gpa, it.idx) catch return;
+                    lines.append(a.gpa, l) catch return;
+                }
+            }
+        }
+        var texts: std.ArrayList([]u8) = .empty;
+        defer {
+            for (texts.items) |t| a.gpa.free(t);
+            texts.deinit(a.gpa);
+        }
+        for (lines.items) |*l| {
+            std.mem.sort(usize, l.items, {}, std.sort.asc(usize));
+            var strokes: std.ArrayList([]const [2]f32) = .empty;
+            defer {
+                for (strokes.items) |s| a.gpa.free(s);
+                strokes.deinit(a.gpa);
+            }
+            for (l.items) |si| {
+                const s = &a.d.strokes.items[si];
+                const o = a.pg().strokeOrigin(&a.d, s);
+                const pts = a.gpa.alloc([2]f32, s.points.len) catch return;
+                for (s.points, 0..) |p, k| pts[k] = .{ o[0] + p.x, o[1] + p.y };
+                strokes.append(a.gpa, pts) catch {
+                    a.gpa.free(pts);
+                    return;
+                };
+            }
+            const pts = htr.fromInk(a.gpa, strokes.items) catch continue;
+            defer a.gpa.free(pts);
+            const txt = htr.recognize(model, a.gpa, pts) catch continue;
+            if (txt.len == 0) {
+                a.gpa.free(txt);
+                continue;
+            }
+            texts.append(a.gpa, txt) catch a.gpa.free(txt);
+        }
+        const ms = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e6;
+        if (texts.items.len == 0) return a.say("Could not read that. Try writing a little bigger and on one line");
+        const below = @min(a.pg().blockAt(max_y), @as(u32, @intCast(a.d.blocks.items.len - 1)));
+        a.d.begin(a.sel, .other);
+        var at = below + 1;
+        for (texts.items) |t| {
+            _ = a.d.insertBlock(at, .{}, t) catch break;
+            at += 1;
+        }
+        a.sel = doc.Sel.caret(.{ .block = at - 1, .off = a.blk(at - 1).len() });
+        a.d.commit(a.sel);
+        a.changed();
+        var mb: [200]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Read {d} line{s} in {d:.1} ms. The ink is still selected: Delete removes it", .{ texts.items.len, if (texts.items.len == 1) "" else "s", ms }) catch "Done");
     }
 
     fn pickPdf(a: *App) void {
@@ -3028,6 +3162,7 @@ pub const App = struct {
             .export_chart => a.exportChart(),
             .tablet => a.toggleTablet(),
             .import_pdf => a.pickPdf(),
+            .ink_to_text => a.inkToText(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -5242,6 +5377,26 @@ pub const App = struct {
         a.changed();
     }
 
+    pub fn addRawStrokePub(a: *App, screen: []const f32) void {
+        if (screen.len < 2) return;
+        const o = a.toPage(screen[0], screen[1]);
+        const n = screen.len / 2;
+        const pts = a.gpa.alloc(doc.Point, n) catch return;
+        defer a.gpa.free(pts);
+        var miny: f32 = std.math.inf(f32);
+        for (0..n) |k| {
+            const p = a.toPage(screen[2 * k], screen[2 * k + 1]);
+            pts[k] = .{ .x = p[0] - o[0], .y = p[1] - o[1], .p = 0.6 };
+            miny = @min(miny, pts[k].y);
+        }
+        const bi = a.pg().blockAt(o[1] + miny);
+        const top = a.pg().tops.items[bi];
+        a.d.begin(a.sel, .other);
+        a.d.addStroke(.{ .id = sys.newId(), .block = a.d.blocks.items[bi].id, .x = o[0], .y = o[1] - top, .tool = .pen, .color = .ink, .width = 2.2, .points = pts }) catch {};
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
     /// Benchmarks: the eraser's search at a page point, erasing nothing.
     pub fn benchErase(a: *App, px: f32, py: f32) void {
         std.mem.doNotOptimizeAway(a.strokeAtPage(px, py));
@@ -5487,6 +5642,7 @@ pub const App = struct {
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
         if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
         if (sym == c.XKB_KEY_F11) return a.toggleTablet();
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_T or sym == c.XKB_KEY_t)) return a.inkToText();
         if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
         if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);
         if (a.menu != null and a.menuKey(sym, utf8)) return;
