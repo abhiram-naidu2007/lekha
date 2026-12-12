@@ -508,10 +508,10 @@ pub const Page = struct {
             }
         }
         const Key = struct {
-            fn of(bb: *const doc.Block, cl: u32, tr: []const [2]u32) u16 {
-                var key: u16 = if (cl < bb.len()) bb.styles.items[cl] else 0;
+            fn of(bb: *const doc.Block, cl: u32, tr: []const [2]u32) u32 {
+                var key: u32 = if (cl < bb.len()) bb.styles.items[cl] else 0;
                 for (tr) |t2| if (cl >= t2[0] and cl < t2[1]) {
-                    key |= 0x100;
+                    key |= 0x10000;
                 };
                 return key;
             }
@@ -531,12 +531,12 @@ pub const Page = struct {
                 const cl = l.glyphs.items[g].cluster;
                 const key = Key.of(b, cl, tag_r[0..tag_n]);
                 const st = font.Style.from(@truncate(key));
-                const in_tag = key & 0x100 != 0;
+                const in_tag = key & 0x10000 != 0;
                 var e = g + 1;
                 while (e < run_end) : (e += 1) {
                     if (Key.of(b, l.glyphs.items[e].cluster, tag_r[0..tag_n]) != key) break;
                 }
-                const col = if (st.link) th.ink(.blue) else if (in_tag) th.ink(.accent) else if (st.code) th.ink(.accent).mix(fg, 0.35) else fg;
+                const col = if (st.link) th.ink(.blue) else if (in_tag) th.ink(.accent) else if (st.color != 0) textColor(th, st.color, fg) else if (st.code) th.ink(.accent).mix(fg, 0.35) else fg;
                 const gx = x + l.text_x - ln.x0;
                 fonts.draw(r, l.glyphs.items[g..e], gx, y + ln.baseline, col);
                 // underline and strikethrough
@@ -662,3 +662,13 @@ pub const Page = struct {
         r.streamMesh(p.verts.items, x, y, 1, col, .solid);
     }
 };
+
+pub const text_colors = [_]theme.Ink{ .red, .orange, .yellow, .green, .blue, .purple };
+
+pub fn textColor(th: *const theme.Theme, idx: u3, fg: theme.Color) theme.Color {
+    if (idx == 7) return th.subtext;
+    if (idx == 0 or idx > text_colors.len) return fg;
+    const ic = text_colors[idx - 1];
+    const col = th.ink(ic);
+    return if (th.paper and ic == .yellow) col.mix(fg, 0.35) else col;
+}

@@ -338,8 +338,8 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const bi: usize = @intFromFloat(nums[0]);
                 const at_off: usize = @intFromFloat(nums[1]);
                 const b = if (bi < a.d.blocks.items.len) &a.d.blocks.items[bi] else fail(ln_no, "no block", rest);
-                const got: u8 = if (at_off < b.styles.items.len) b.styles.items[at_off] else 255;
-                if (got != @as(u8, @intFromFloat(nums[2]))) {
+                const got: u16 = if (at_off < b.styles.items.len) b.styles.items[at_off] else 255;
+                if (got != @as(u16, @intFromFloat(nums[2]))) {
                     std.log.err("script line {d}: style {d}", .{ ln_no, got });
                     std.process.exit(1);
                 }

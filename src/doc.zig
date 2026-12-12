@@ -59,7 +59,7 @@ pub const Block = struct {
     id: u64,
     attrs: Attrs = .{},
     text: std.ArrayList(u8) = .empty,
-    styles: std.ArrayList(u8) = .empty,
+    styles: std.ArrayList(St) = .empty,
     /// bumped on every change; layout caches compare it
     version: u32 = 0,
 
@@ -138,7 +138,7 @@ pub const Pos = struct {
 /// One invertible change. Text is copied into the op, so undo needs nothing else.
 pub const Op = union(enum) {
     /// replace bytes [at, at+old.len) of block `id` with `new`; styles travel with the bytes
-    text: struct { id: u64, at: u32, old: []u8, old_st: []u8, new: []u8, new_st: []u8 },
+    text: struct { id: u64, at: u32, old: []u8, old_st: []St, new: []u8, new_st: []St },
     /// insert a whole block at index
     insert: struct { index: u32, block: Saved },
     /// remove the block at index (saved for undo)
@@ -150,7 +150,9 @@ pub const Op = union(enum) {
     pin: struct { id: u64, old_block: u64, old_x: f32, old_y: f32, new_block: u64, new_x: f32, new_y: f32 },
 };
 
-pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []u8 };
+pub const St = u16;
+
+pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []St };
 pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point };
 
 pub const TxnKind = enum { typing, other };
@@ -385,14 +387,14 @@ pub const Doc = struct {
     pub fn replaceAll(d: *Doc, src: *const Doc) !void {
         const old_n: u32 = @intCast(d.blocks.items.len);
         for (src.blocks.items, 0..) |*b, i| {
-            const saved: Saved = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) };
+            const saved: Saved = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(St, b.styles.items) };
             d.apply(.{ .insert = .{ .index = old_n + @as(u32, @intCast(i)), .block = saved } });
         }
         var k = old_n;
         while (k > 0) {
             k -= 1;
             const b = &d.blocks.items[k];
-            d.apply(.{ .remove = .{ .index = k, .block = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) } } });
+            d.apply(.{ .remove = .{ .index = k, .block = .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(St, b.styles.items) } } });
         }
         var i = d.strokes.items.len;
         while (i > 0) {
@@ -410,32 +412,32 @@ pub const Doc = struct {
     // ------------------------------------------------------------ edits (recorded)
 
     /// Replaces [at, at+del) of block `bi` with `text`, every new byte styled `style`.
-    pub fn replace(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, style: u8) !void {
+    pub fn replace(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, style: St) !void {
         const b = &d.blocks.items[bi];
         const old = try d.gpa.dupe(u8, b.text.items[at .. at + del]);
         errdefer d.gpa.free(old);
-        const old_st = try d.gpa.dupe(u8, b.styles.items[at .. at + del]);
+        const old_st = try d.gpa.dupe(St, b.styles.items[at .. at + del]);
         errdefer d.gpa.free(old_st);
         const new = try d.gpa.dupe(u8, text);
         errdefer d.gpa.free(new);
-        const new_st = try d.gpa.alloc(u8, text.len);
+        const new_st = try d.gpa.alloc(St, text.len);
         @memset(new_st, style);
         d.apply(.{ .text = .{ .id = b.id, .at = at, .old = old, .old_st = old_st, .new = new, .new_st = new_st } });
     }
 
     /// Like replace, with explicit per-byte styles (paste, merge).
-    pub fn replaceStyled(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, styles: []const u8) !void {
+    pub fn replaceStyled(d: *Doc, bi: u32, at: u32, del: u32, text: []const u8, styles: []const St) !void {
         const b = &d.blocks.items[bi];
         const old = try d.gpa.dupe(u8, b.text.items[at .. at + del]);
-        const old_st = try d.gpa.dupe(u8, b.styles.items[at .. at + del]);
-        d.apply(.{ .text = .{ .id = b.id, .at = at, .old = old, .old_st = old_st, .new = try d.gpa.dupe(u8, text), .new_st = try d.gpa.dupe(u8, styles) } });
+        const old_st = try d.gpa.dupe(St, b.styles.items[at .. at + del]);
+        d.apply(.{ .text = .{ .id = b.id, .at = at, .old = old, .old_st = old_st, .new = try d.gpa.dupe(u8, text), .new_st = try d.gpa.dupe(St, styles) } });
     }
 
     /// Restyles [from, to) of a block: set (on=true) or clear a style bit.
-    pub fn restyle(d: *Doc, bi: u32, from: u32, to: u32, mask: u8, on: bool) !void {
+    pub fn restyle(d: *Doc, bi: u32, from: u32, to: u32, mask: St, on: bool) !void {
         if (to <= from) return;
         const b = &d.blocks.items[bi];
-        const st = try d.gpa.dupe(u8, b.styles.items[from..to]);
+        const st = try d.gpa.dupe(St, b.styles.items[from..to]);
         defer d.gpa.free(st);
         for (st) |*s| s.* = if (on) s.* | mask else s.* & ~mask;
         const text = try d.gpa.dupe(u8, b.text.items[from..to]);
@@ -450,7 +452,7 @@ pub const Doc = struct {
     }
 
     fn save(d: *Doc, b: *const Block) !Saved {
-        return .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(u8, b.styles.items) };
+        return .{ .id = b.id, .attrs = b.attrs, .text = try d.gpa.dupe(u8, b.text.items), .styles = try d.gpa.dupe(St, b.styles.items) };
     }
 
     /// Splits block `bi` at `off`: the tail becomes a new block after it with `attrs`.
@@ -460,7 +462,7 @@ pub const Doc = struct {
             .id = sys.newId(),
             .attrs = attrs,
             .text = try d.gpa.dupe(u8, b.text.items[off..]),
-            .styles = try d.gpa.dupe(u8, b.styles.items[off..]),
+            .styles = try d.gpa.dupe(St, b.styles.items[off..]),
         };
         if (off < b.len()) try d.replace(bi, off, b.len() - off, "", 0);
         d.apply(.{ .insert = .{ .index = bi + 1, .block = tail } });
@@ -473,7 +475,7 @@ pub const Doc = struct {
         const next = &d.blocks.items[bi + 1];
         const text = try d.gpa.dupe(u8, next.text.items);
         defer d.gpa.free(text);
-        const st = try d.gpa.dupe(u8, next.styles.items);
+        const st = try d.gpa.dupe(St, next.styles.items);
         defer d.gpa.free(st);
         const next_id = next.id;
         try d.removeBlock(bi + 1, d.blocks.items[bi].id, dy_of_next);
@@ -507,7 +509,7 @@ pub const Doc = struct {
 
     pub fn insertBlock(d: *Doc, index: u32, attrs: Attrs, text: []const u8) !u64 {
         const id = sys.newId();
-        const st = try d.gpa.alloc(u8, text.len);
+        const st = try d.gpa.alloc(St, text.len);
         @memset(st, 0);
         d.apply(.{ .insert = .{ .index = index, .block = .{ .id = id, .attrs = attrs, .text = try d.gpa.dupe(u8, text), .styles = st } } });
         return id;

@@ -157,24 +157,46 @@ pub fn decodePoints(gpa: std.mem.Allocator, r: *Reader, out: *std.ArrayList(doc.
 // ---------------------------------------------------------------- styles and attrs
 
 /// Styles per byte: 0 = all zero, 1 = all one value, 2 = raw.
-fn putStyles(gpa: std.mem.Allocator, out: *std.ArrayList(u8), st: []const u8) !void {
-    if (st.len == 0 or std.mem.allEqual(u8, st, 0)) return out.append(gpa, 0);
-    if (std.mem.allEqual(u8, st, st[0])) return out.appendSlice(gpa, &.{ 1, st[0] });
-    try out.append(gpa, 2);
-    try out.appendSlice(gpa, st);
+fn putStyles(gpa: std.mem.Allocator, out: *std.ArrayList(u8), st: []const doc.St) !void {
+    if (st.len == 0 or std.mem.allEqual(doc.St, st, 0)) return out.append(gpa, 0);
+    const wide = for (st) |s| {
+        if (s > 0xff) break true;
+    } else false;
+    if (std.mem.allEqual(doc.St, st, st[0])) {
+        if (!wide) return out.appendSlice(gpa, &.{ 1, @intCast(st[0]) });
+        return out.appendSlice(gpa, &.{ 4, @truncate(st[0]), @intCast(st[0] >> 8) });
+    }
+    try out.append(gpa, if (wide) 3 else 2);
+    for (st) |s| {
+        try out.append(gpa, @truncate(s));
+        if (wide) try out.append(gpa, @intCast(s >> 8));
+    }
 }
 
-fn getStyles(r: *Reader, n: usize, scratch: *std.ArrayList(u8), gpa: std.mem.Allocator) ![]const u8 {
+fn getStyles(r: *Reader, n: usize, scratch: *std.ArrayList(doc.St), gpa: std.mem.Allocator) ![]doc.St {
+    scratch.clearRetainingCapacity();
     switch (try r.byte()) {
-        0, 1 => |k| {
-            const v: u8 = if (k == 1) try r.byte() else 0;
-            scratch.clearRetainingCapacity();
+        0, 1, 4 => |k| {
+            const v: doc.St = switch (k) {
+                1 => try r.byte(),
+                4 => blk: {
+                    const lo = try r.byte();
+                    const hi = try r.byte();
+                    break :blk @as(doc.St, lo) | @as(doc.St, hi) << 8;
+                },
+                else => 0,
+            };
             try scratch.appendNTimes(gpa, v, n);
-            return scratch.items;
         },
-        2 => return r.bytes(n),
+        2 => for (try r.bytes(n)) |x| try scratch.append(gpa, x),
+        3 => {
+            const raw = try r.bytes(n * 2);
+            var i: usize = 0;
+            while (i < n) : (i += 1) try scratch.append(gpa, @as(doc.St, raw[2 * i]) | @as(doc.St, raw[2 * i + 1]) << 8);
+        },
         else => return error.Bad,
     }
+    return scratch.items;
 }
 
 fn putAttrs(gpa: std.mem.Allocator, out: *std.ArrayList(u8), a: doc.Attrs) !void {
@@ -282,7 +304,7 @@ pub const Writer = struct {
         const b = &w.buf;
         switch (op) {
             .text => |t| {
-                const typing = t.old.len == 0 and t.new.len > 0 and t.new.len <= 8 and std.mem.allEqual(u8, t.new_st, 0);
+                const typing = t.old.len == 0 and t.new.len > 0 and t.new.len <= 8 and std.mem.allEqual(doc.St, t.new_st, 0);
                 if (typing) {
                     if (w.run_at) |ra| if (w.run_block == t.id and w.run_next == t.at and w.buf.items[ra] < 64) {
                         // one more key in the run: 3 bytes for a plain letter
@@ -458,7 +480,7 @@ pub const Replay = struct {
     ckpts: std.ArrayList(struct { at: usize, json_len: usize, z: []u8 }) = .empty,
     every: usize = 512,
     pts: std.ArrayList(doc.Point) = .empty,
-    scratch: std.ArrayList(u8) = .empty,
+    scratch: std.ArrayList(doc.St) = .empty,
     ink: f32 = 1,
 
     /// Loads the tape of the note in `dir`; `target` (an empty document) becomes the note as

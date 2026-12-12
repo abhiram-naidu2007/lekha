@@ -145,6 +145,14 @@ pub const Cmd = enum {
     zoom_in,
     zoom_out,
     zoom_reset,
+    color_red,
+    color_orange,
+    color_yellow,
+    color_green,
+    color_blue,
+    color_purple,
+    color_grey,
+    color_none,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -244,6 +252,14 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .zoom_in, .name = "Zoom in", .keys = "Ctrl +" },
     .{ .cmd = .zoom_out, .name = "Zoom out", .keys = "Ctrl -" },
     .{ .cmd = .zoom_reset, .name = "Actual size", .keys = "Ctrl 0" },
+    .{ .cmd = .color_red, .name = "Text colour: red", .keys = "" },
+    .{ .cmd = .color_orange, .name = "Text colour: orange", .keys = "" },
+    .{ .cmd = .color_yellow, .name = "Text colour: yellow", .keys = "" },
+    .{ .cmd = .color_green, .name = "Text colour: green", .keys = "" },
+    .{ .cmd = .color_blue, .name = "Text colour: blue", .keys = "" },
+    .{ .cmd = .color_purple, .name = "Text colour: purple", .keys = "" },
+    .{ .cmd = .color_grey, .name = "Text colour: grey", .keys = "" },
+    .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -382,7 +398,7 @@ pub const App = struct {
     note: ?usize = null,
     sel: doc.Sel = .{},
     goal_x: ?f32 = null,
-    pending_style: ?u8 = null,
+    pending_style: ?doc.St = null,
 
     scroll: f32 = 0,
     scroll_target: f32 = 0,
@@ -443,6 +459,7 @@ pub const App = struct {
     ink_dirty: bool = false,
     ctx: ?Ctx = null,
     zoom: f32 = 1,
+    fmt_pal: bool = false,
     pinch_base: f32 = 1,
     pinch_last: f32 = 1,
     binds: std.ArrayList(Bind) = .empty,
@@ -1171,7 +1188,7 @@ pub const App = struct {
         a.say(std.fmt.bufPrint(&mb, "Read {d} line{s} in {d:.1} ms. The ink is still selected: Delete removes it", .{ texts.items.len, if (texts.items.len == 1) "" else "s", ms }) catch "Done");
     }
 
-    const CtxAct = union(enum) { cmd: Cmd, style: u8, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside, fix: u8, learn, none };
+    const CtxAct = union(enum) { cmd: Cmd, style: doc.St, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside, fix: u8, learn, none };
     const CtxItem = struct { label: []const u8, keys: []const u8 = "", act: CtxAct, gap: bool = false };
     pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0, sugg: [5][48]u8 = undefined, sugg_n: [5]u8 = .{ 0, 0, 0, 0, 0 }, word_block: u32 = 0, word: [2]u32 = .{ 0, 0 } };
 
@@ -1569,7 +1586,7 @@ pub const App = struct {
         _ = a.text(msg, rc.x + a.u(14), rc.y + h / 2 + sz * 0.36, f, sz, a.th.fg, w - a.u(28));
     }
 
-    const fmt_items = [_]struct { label: []const u8, mask: u8 }{
+    const fmt_items = [_]struct { label: []const u8, mask: doc.St }{
         .{ .label = "B", .mask = font.Style.bits(.{ .bold = true }) },
         .{ .label = "I", .mask = font.Style.bits(.{ .italic = true }) },
         .{ .label = "U", .mask = font.Style.bits(.{ .underline = true }) },
@@ -1577,7 +1594,13 @@ pub const App = struct {
         .{ .label = "</>", .mask = font.Style.bits(.{ .code = true }) },
         .{ .label = "Mark", .mask = font.Style.bits(.{ .highlight = true }) },
         .{ .label = "[[ ]]", .mask = font.Style.bits(.{ .link = true }) },
+        .{ .label = "A", .mask = 0 },
     };
+    const swatch_n = page_mod.text_colors.len + 2;
+
+    fn fmtCount(a: *App) usize {
+        return if (a.fmt_pal) swatch_n else fmt_items.len;
+    }
 
     fn fmtShown(a: *App) bool {
         if (a.tool != .text or a.sel.empty() or a.drag != .none or a.graph_on or a.ctx != null) return false;
@@ -1590,6 +1613,7 @@ pub const App = struct {
     }
 
     fn fmtItemW(a: *App, i: usize) f32 {
+        if (a.fmt_pal) return a.u(30);
         const f = a.fonts.fileForWeight(.sans, .semibold);
         return @max(a.u(28), a.textW(fmt_items[i].label, f, a.u(11)) + a.u(16));
     }
@@ -1597,7 +1621,7 @@ pub const App = struct {
     fn fmtBarRect(a: *App) ?Rect {
         if (!a.fmtShown()) return null;
         var w: f32 = a.u(8);
-        for (0..fmt_items.len) |i| w += a.fmtItemW(i);
+        for (0..a.fmtCount()) |i| w += a.fmtItemW(i);
         const h = a.u(34);
         const o = a.pageOrigin();
         const cb = a.pg().caretBox(&a.d, a.sel.start());
@@ -1610,7 +1634,7 @@ pub const App = struct {
         return .{ .x = @round(x), .y = @round(y), .w = @round(w), .h = h };
     }
 
-    fn selHas(a: *App, mask: u8) bool {
+    fn selHas(a: *App, mask: doc.St) bool {
         const s0 = a.sel.start();
         const s1 = a.sel.end();
         var bi = s0.block;
@@ -1632,7 +1656,38 @@ pub const App = struct {
         const f = a.fonts.fileForWeight(.sans, .semibold);
         const sz = a.u(11);
         var x = rc.x + a.u(4);
+        if (a.fmt_pal) {
+            const cur = a.selColor();
+            for (0..swatch_n) |i| {
+                const w = a.fmtItemW(i);
+                const br: Rect = .{ .x = x, .y = rc.y + a.u(4), .w = w, .h = rc.h - a.u(8) };
+                if (a.hover(br)) r.rectR(br, th.surface1.alpha(0.9), a.u(7));
+                const d = a.u(14);
+                const cx = br.x + w / 2;
+                const cy = br.y + br.h / 2;
+                const idx: u3 = if (i == swatch_n - 1) 7 else @intCast(i);
+                if (cur != null and cur.? == idx) r.border(.{ .x = cx - d / 2 - a.u(3), .y = cy - d / 2 - a.u(3), .w = d + a.u(6), .h = d + a.u(6) }, th.bg.alpha(0), th.fg.alpha(0.7), 1.5, (d + a.u(6)) / 2);
+                if (idx == 0) {
+                    r.border(.{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }, th.bg.alpha(0), th.subtext, 1.5, d / 2);
+                    _ = a.text("A", cx - a.textW("A", f, a.u(9)) / 2, cy + a.u(9) * 0.36, f, a.u(9), th.fg, null);
+                } else r.rectR(.{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }, page_mod.textColor(th, idx, th.fg), d / 2);
+                x += w;
+            }
+            return;
+        }
         for (fmt_items, 0..) |it, i| {
+            if (it.mask == 0) {
+                const w = a.fmtItemW(i);
+                const br: Rect = .{ .x = x, .y = rc.y + a.u(4), .w = w, .h = rc.h - a.u(8) };
+                if (a.hover(br)) r.rectR(br, th.surface1.alpha(0.9), a.u(7));
+                const tw = a.textW(it.label, f, sz);
+                const cur = a.selColor() orelse 0;
+                const col = if (cur != 0) page_mod.textColor(th, cur, th.fg) else th.subtext;
+                _ = a.text(it.label, br.x + (w - tw) / 2, br.y + br.h / 2 + sz * 0.36, f, sz, col, null);
+                r.rect(br.x + (w - tw) / 2 - a.u(2), br.y + br.h / 2 + sz * 0.55, tw + a.u(4), a.u(2), if (cur != 0) col else th.subtext.alpha(0.6), a.u(1));
+                x += w;
+                continue;
+            }
             const w = a.fmtItemW(i);
             const br: Rect = .{ .x = x, .y = rc.y + a.u(4), .w = w, .h = rc.h - a.u(8) };
             const on = a.selHas(it.mask);
@@ -1650,7 +1705,7 @@ pub const App = struct {
     pub fn fmtItemPub(a: *App, i: usize) ?[2]f32 {
         const rc = a.fmtBarRect() orelse return null;
         var bx = rc.x + a.u(4);
-        for (0..fmt_items.len) |k| {
+        for (0..a.fmtCount()) |k| {
             const w = a.fmtItemW(k);
             if (k == i) return .{ bx + w / 2, rc.y + rc.h / 2 };
             bx += w;
@@ -1662,9 +1717,27 @@ pub const App = struct {
         const rc = a.fmtBarRect() orelse return false;
         if (!rc.contains(x, y)) return false;
         var bx = rc.x + a.u(4);
+        if (a.fmt_pal) {
+            for (0..swatch_n) |i| {
+                const w = a.fmtItemW(i);
+                if (x >= bx and x < bx + w) {
+                    a.setTextColor(if (i == swatch_n - 1) 7 else @intCast(i));
+                    a.fmt_pal = false;
+                    a.needs_frame = true;
+                    return true;
+                }
+                bx += w;
+            }
+            return true;
+        }
         for (fmt_items, 0..) |it, i| {
             const w = a.fmtItemW(i);
             if (x >= bx and x < bx + w) {
+                if (it.mask == 0) {
+                    a.fmt_pal = true;
+                    a.needs_frame = true;
+                    return true;
+                }
                 a.toggleStyle(it.mask);
                 a.changed();
                 a.needs_frame = true;
@@ -3647,7 +3720,7 @@ pub const App = struct {
 
     /// Inserts `title` at the caret as a link; typing after it is plain again.
     fn insertLink(a: *App, title_t: []const u8) void {
-        const link: u8 = font.Style.bits(.{ .link = true });
+        const link: doc.St = font.Style.bits(.{ .link = true });
         a.setTool(.text);
         a.d.begin(a.sel, .other);
         defer a.d.commit(a.sel);
@@ -3669,7 +3742,7 @@ pub const App = struct {
 
     fn linkSpan(d: *const doc.Doc, pos: doc.Pos) ?[2]u32 {
         const b = &d.blocks.items[pos.block];
-        const link: u8 = font.Style.bits(.{ .link = true });
+        const link: doc.St = font.Style.bits(.{ .link = true });
         var k = pos.off;
         if (k < b.len() and b.styles.items[k] & link != 0) {} else if (k > 0 and b.styles.items[k - 1] & link != 0) k -= 1 else return null;
         var s0 = k;
@@ -3810,6 +3883,14 @@ pub const App = struct {
             .zoom_in => a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2),
             .zoom_out => a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2),
             .zoom_reset => a.setZoom(1, a.width / 2, a.height / 2),
+            .color_red => a.setTextColor(1),
+            .color_orange => a.setTextColor(2),
+            .color_yellow => a.setTextColor(3),
+            .color_green => a.setTextColor(4),
+            .color_blue => a.setTextColor(5),
+            .color_purple => a.setTextColor(6),
+            .color_grey => a.setTextColor(7),
+            .color_none => a.setTextColor(0),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -3919,7 +4000,7 @@ pub const App = struct {
                     .{ .bit = 1 << 5, .open = "==", .close = "==" },
                     .{ .bit = 1 << 2, .open = "<u>", .close = "</u>" },
                 };
-                var prev: u8 = 0;
+                var prev: doc.St = 0;
                 for (b.text.items, 0..) |ch, i| {
                     const st = b.styles.items[i];
                     if (st != prev) {
@@ -7257,14 +7338,14 @@ pub const App = struct {
 
     /// Style for a byte typed at `pos`: the character before, without the marks that do not
     /// grow at their end (code, link) unless the caret is inside them.
-    fn styleAt(a: *App, pos: doc.Pos) u8 {
+    fn styleAt(a: *App, pos: doc.Pos) doc.St {
         if (a.pending_style) |s| return s;
         const b = a.blk(pos.block);
         if (b.len() == 0) return 0;
-        if (pos.off == 0) return b.styles.items[0] & ~@as(u8, 0b0101_0000);
+        if (pos.off == 0) return b.styles.items[0] & ~@as(doc.St, 0b0101_0000);
         var s = b.styles.items[pos.off - 1];
-        const next: u8 = if (pos.off < b.len()) b.styles.items[pos.off] else 0;
-        const sticky_not: u8 = 0b0101_0000; // code | link
+        const next: doc.St = if (pos.off < b.len()) b.styles.items[pos.off] else 0;
+        const sticky_not: doc.St = 0b0101_0000;
         s = (s & ~sticky_not) | (s & next & sticky_not);
         return s;
     }
@@ -7392,7 +7473,7 @@ pub const App = struct {
         if (b.attrs.kind == .code or b.attrs.kind == .chart or b.attrs.kind == .table or b.attrs.kind == .image) return;
         const t = b.text.items[0..pos.off];
         const S = font.Style;
-        const Rule = struct { d: []const u8, mask: u8 };
+        const Rule = struct { d: []const u8, mask: doc.St };
         const rules = [_]Rule{
             .{ .d = "**", .mask = S.bits(.{ .bold = true }) },
             .{ .d = "__", .mask = S.bits(.{ .bold = true }) },
@@ -7900,7 +7981,47 @@ pub const App = struct {
         a.changed();
     }
 
-    fn toggleStyle(a: *App, mask: u8) void {
+    fn selColor(a: *App) ?u3 {
+        const s0 = a.sel.start();
+        const s1 = a.sel.end();
+        var seen: ?u3 = null;
+        var bi = s0.block;
+        while (bi <= s1.block) : (bi += 1) {
+            const b = a.blk(bi);
+            const from = if (bi == s0.block) s0.off else 0;
+            const to = if (bi == s1.block) s1.off else b.len();
+            for (b.styles.items[from..to]) |st| {
+                const cidx = font.Style.from(st).color;
+                if (seen) |sv| {
+                    if (sv != cidx) return null;
+                } else seen = cidx;
+            }
+        }
+        return seen;
+    }
+
+    pub fn setTextColor(a: *App, idx: u3) void {
+        const bits: doc.St = @as(doc.St, idx) << 8;
+        if (a.sel.empty()) {
+            a.pending_style = (a.styleAt(a.sel.head) & ~font.Style.color_mask) | bits;
+            return;
+        }
+        const s0 = a.sel.start();
+        const s1 = a.sel.end();
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        var bi = s0.block;
+        while (bi <= s1.block) : (bi += 1) {
+            const b = a.blk(bi);
+            const from = if (bi == s0.block) s0.off else 0;
+            const to = if (bi == s1.block) s1.off else b.len();
+            a.d.restyle(bi, from, to, font.Style.color_mask, false) catch {};
+            if (bits != 0) a.d.restyle(bi, from, to, bits, true) catch {};
+        }
+        a.changed();
+    }
+
+    fn toggleStyle(a: *App, mask: doc.St) void {
         if (a.sel.empty()) {
             const cur = a.styleAt(a.sel.head);
             a.pending_style = cur ^ mask;
@@ -7934,6 +8055,7 @@ pub const App = struct {
     fn moveTo(a: *App, p: doc.Pos, extend: bool) void {
         if (extend) a.sel.head = p else a.sel = doc.Sel.caret(p);
         a.pending_style = null;
+        a.fmt_pal = false;
         a.d.breakTyping();
         a.revealCaret();
     }
@@ -8362,7 +8484,7 @@ pub const App = struct {
                 const src = &a.clip_doc.?.blocks.items[i];
                 a.d.replaceStyled(pos.block, pos.off, 0, src.text.items, src.styles.items) catch return;
                 if (i == 0 and pos.off == 0 and a.blk(pos.block).len() == src.len()) a.d.setAttrs(pos.block, src.attrs);
-            } else a.d.replace(pos.block, pos.off, 0, ln, base_style & ~@as(u8, 0b0100_0000)) catch return;
+            } else a.d.replace(pos.block, pos.off, 0, ln, base_style & ~@as(doc.St, 0b0100_0000)) catch return;
             pos.off += @intCast(ln.len);
         }
         a.sel = doc.Sel.caret(pos);

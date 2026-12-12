@@ -517,7 +517,7 @@ pub const Store = struct {
                 if (a[0] != .integer or a[1] != .integer or a[2] != .integer) continue;
                 const lo: usize = @intCast(std.math.clamp(a[0].integer, 0, @as(i64, @intCast(b.text.items.len))));
                 const hi: usize = @intCast(std.math.clamp(a[1].integer, 0, @as(i64, @intCast(b.text.items.len))));
-                const bits: u8 = @intCast(std.math.clamp(a[2].integer, 0, 255));
+                const bits: doc.St = @intCast(std.math.clamp(a[2].integer, 0, 0x07ff));
                 if (lo < hi) @memset(b.styles.items[lo..hi], bits);
             };
             try d.blocks.append(gpa, b);

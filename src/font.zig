@@ -12,7 +12,7 @@ const theme = @import("theme.zig");
 pub const Family = enum(u2) { sans, mono, display };
 
 /// Inline text styles, one byte per character in a block (see doc.zig).
-pub const Style = packed struct(u8) {
+pub const Style = packed struct(u16) {
     bold: bool = false,
     italic: bool = false,
     underline: bool = false,
@@ -21,11 +21,15 @@ pub const Style = packed struct(u8) {
     highlight: bool = false,
     link: bool = false,
     _pad: bool = false,
+    color: u3 = 0,
+    _rest: u5 = 0,
 
-    pub fn bits(s: Style) u8 {
+    pub const color_mask: u16 = 0x0700;
+
+    pub fn bits(s: Style) u16 {
         return @bitCast(s);
     }
-    pub fn from(b: u8) Style {
+    pub fn from(b: u16) Style {
         return @bitCast(b);
     }
 };

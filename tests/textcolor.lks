@@ -1,0 +1,18 @@
+# Text colour: the selection bar's A opens swatches; colour survives save and reload
+type Colours\n
+type red words here
+key shift+Home
+clickfmt 7
+clickfmt 1
+expectstyle 1 0 256
+key End
+type  more
+expectstyle 1 15 256
+save
+reopen
+expectstyle 1 0 256
+key ctrl+a
+key ctrl+p
+type colour none
+key Return
+expectstyle 1 0 0
