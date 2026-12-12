@@ -17,6 +17,7 @@ const fuzzy = @import("fuzzy.zig");
 const tags_mod = @import("tags.zig");
 const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
+const calc = @import("calc.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
 const table = @import("table.zig");
@@ -304,7 +305,7 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub };
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -371,6 +372,14 @@ pub const App = struct {
     tip_wait: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
+    /// modifier keys held right now (Shift while drawing rules a straight line)
+    held: Mods = .{},
+    /// Alt+drag on a number: the number, its place in the text and where the drag began
+    scrub: struct { block: u32 = 0, start: u32 = 0, end: u32 = 0, decimals: u8 = 0, value: f64 = 0, x0: f32 = 0 } = .{},
+    /// the stroke being drawn is ruled straight (Shift): no gestures, no shape snap
+    ink_ruled: bool = false,
+    /// pen feel from the settings, before each brush's own adjustment
+    feel: [3]f32 = .{ 3.0, 0.03, 0.75 },
     erased: bool = false,
     /// lasso: the loop being drawn (page coordinates), the chosen strokes (ids), a move
     lasso_pts: std.ArrayList([2]f32) = .empty,
@@ -1154,6 +1163,35 @@ pub const App = struct {
         r.flush(a.th.bg);
     }
 
+    /// Ruled lines, dots or squares under the writing (Settings: Paper). They scroll with the
+    /// page and run a little past the text column, where the pen often goes.
+    fn drawPaper(a: *App, v: page_mod.Page.View) void {
+        if (a.cfg.paper == .plain or a.graph_on) return;
+        const r = a.r;
+        const gap = a.u(26);
+        const x0 = @max(v.clip.x, v.ox - a.u(40));
+        const x1 = @min(v.clip.x + v.clip.w, v.ox + a.page.width + a.u(40));
+        const col = a.th.surface1.alpha(if (a.th.paper) 0.9 else 0.55);
+        // first line below the title: the page's own y, so lines move with it
+        var py = @ceil(v.y0 / gap) * gap;
+        while (py < v.y1) : (py += gap) {
+            const y = @round(v.oy + py);
+            switch (a.cfg.paper) {
+                .lines => r.rect(x0, y, x1 - x0, 1, col, 0),
+                .grid => r.rect(x0, y, x1 - x0, 1, col.alpha(0.6), 0),
+                .dots => {
+                    var x = v.ox + @ceil((x0 - v.ox) / gap) * gap;
+                    while (x < x1) : (x += gap) r.rect(@round(x) - 1, y - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
+                },
+                .plain => {},
+            }
+        }
+        if (a.cfg.paper == .grid) {
+            var x = v.ox + @ceil((x0 - v.ox) / gap) * gap;
+            while (x < x1) : (x += gap) r.rect(@round(x), v.clip.y, 1, v.clip.h, col.alpha(0.6), 0);
+        }
+    }
+
     fn drawCanvas(a: *App) void {
         const r = a.r;
         const cv = a.canvasRect();
@@ -1168,6 +1206,7 @@ pub const App = struct {
             .clip = .{ .x = cv.x, .y = top, .w = cv.w, .h = cv.h - top },
             .mouse = .{ a.mx, a.my },
         };
+        a.drawPaper(view);
         a.drawFindHits(view);
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
         if (a.rewind != null) a.drawRewindStroke(view);
@@ -2469,6 +2508,12 @@ pub const App = struct {
     }
 
     pub fn chooseBrush(a: *App, t: doc.Tool) void {
+        // with strokes chosen by the lasso, the brush restyles them instead
+        if (a.tool == .lasso and a.ink_sel.items.len > 0) {
+            a.restyleInk(t, 1);
+            a.needs_frame = true;
+            return;
+        }
         a.brush = t;
         if (a.tool != .pen) a.setTool(.pen);
         a.needs_frame = true;
@@ -2930,6 +2975,7 @@ pub const App = struct {
     const set_rows = [_]SetRow{
         .{ .section = "Appearance", .name = "theme", .title = "Colours", .note = "Desktop follows your wallpaper palette" },
         .{ .name = "page", .title = "Page width", .note = "How wide the text column may grow" },
+        .{ .name = "paper", .title = "Paper", .note = "Ruled lines, dots or squares under the writing" },
         .{ .name = "sidebar", .title = "Notes list at start", .note = "Ctrl \\ shows or hides it any time" },
         .{ .section = "Pen and tablet", .name = "smoothing", .title = "Smoothing", .note = "Strong irons out a shaky hand; light keeps every detail" },
         .{ .name = "pressure", .title = "Pressure feel", .note = "Soft: thick lines come easily · firm: press hard for them" },
@@ -3045,9 +3091,10 @@ pub const App = struct {
         };
         a.erase_whole = a.cfg.erase_whole;
         const sp = a.cfg.smoothingParams();
+        a.feel = .{ sp[0], sp[1], a.cfg.pressureGamma() };
         a.builder.min_hz = sp[0];
         a.builder.beta = sp[1];
-        a.builder.gamma = a.cfg.pressureGamma();
+        a.builder.gamma = a.feel[2];
         if (a.rewind == null and !a.cfg.tape) a.d.tape = null;
         if (save) {
             a.sidebar = a.cfg.sidebar;
@@ -3761,6 +3808,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], null);
             },
             .erase => a.eraseAt(x, y),
+            .scrub => a.scrubMove(x),
             .lasso, .move_ink => {
                 const p = a.toPage(x, y);
                 a.lassoMove(p[0], p[1]);
@@ -3837,6 +3885,7 @@ pub const App = struct {
         };
         if (y < a.headerH()) return;
         const p = a.toPage(x, y);
+        if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
         if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
             if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
             // a click on the chart itself puts the caret at the end of its data
@@ -4008,6 +4057,19 @@ pub const App = struct {
 
     fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
         a.ink_started = sys.nowMs();
+        a.ink_ruled = false;
+        // each brush has its own feel: (smoothing cutoff, speed factor, pressure exponent)
+        const k: [3]f32 = switch (t) {
+            .pen => .{ 1, 1, 1 }, // fountain: full pressure, normal smoothing
+            .ball => .{ 1.3, 1, 1.9 }, // ballpoint: an even line, pressure barely matters
+            .brush => .{ 0.8, 1.2, 0.75 }, // brush: widens early, smooth sweeps
+            .pencil => .{ 1.8, 1.4, 1.2 }, // pencil: keeps the hand's texture
+            .nib => .{ 0.9, 1, 1 },
+            .marker => .{ 0.5, 0.8, 1.6 }, // highlighter: steady and flat
+        };
+        a.builder.min_hz = a.feel[0] * k[0];
+        a.builder.beta = a.feel[1] * k[1];
+        a.builder.gamma = a.feel[2] * k[2];
         a.builder.start(px, py, pressure, a.widths[@backingInt(t)], t);
         a.drag = .ink;
         a.ink_moved_at = sys.nowMs();
@@ -4023,11 +4085,40 @@ pub const App = struct {
             a.ink_moved_at = sys.nowMs();
         }
         a.builder.add(px, py, pressure);
+        if (a.held.shift or a.ink_ruled) a.ruleInk(px, py);
+    }
+
+    /// Shift while drawing: the stroke becomes a straight line from where it began to the
+    /// pen, held to 15 degree steps when close to one (a ruler you never have to place).
+    fn ruleInk(a: *App, px: f32, py: f32) void {
+        const b = &a.builder;
+        const pts = b.points.items;
+        if (pts.len == 0) return;
+        a.ink_ruled = true;
+        const pr = pts[pts.len - 1].p;
+        var dx = px - b.origin[0];
+        var dy = py - b.origin[1];
+        const len = @sqrt(dx * dx + dy * dy);
+        if (len > 0.5) {
+            const step = std.math.pi / 12.0;
+            const ang = std.math.atan2(dy, dx);
+            const snapped = @round(ang / step) * step;
+            if (@abs(ang - snapped) < 0.06) {
+                dx = @cos(snapped) * len;
+                dy = @sin(snapped) * len;
+            }
+        }
+        const n: usize = @max(2, @as(usize, @intFromFloat(len / 3)) + 1);
+        b.points.clearRetainingCapacity();
+        for (0..n) |i| {
+            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n - 1));
+            b.points.append(a.gpa, .{ .x = dx * t, .y = dy * t, .p = pr }) catch return;
+        }
     }
 
     /// The pen has rested at the end of a stroke: snap it to the shape it looks like.
     fn dwellSnap(a: *App) void {
-        if (a.drag != .ink or !a.builder.active or a.ink_shape != null or a.builder.tool != .pen) return;
+        if (a.drag != .ink or !a.builder.active or a.ink_shape != null or a.ink_ruled or a.builder.tool != .pen) return;
         const sh = shapes.recognize(a.gpa, a.builder.points.items) orelse return;
         var pr: f32 = 0;
         for (a.builder.points.items) |p| pr += p.p;
@@ -4243,7 +4334,10 @@ pub const App = struct {
     }
 
     fn finishInk(a: *App) void {
+        const n_before = a.builder.points.items.len;
         a.builder.finish();
+        // a ruled line ends where the ruler put it, not at the raw last point
+        if (a.ink_ruled and a.builder.points.items.len > n_before) a.builder.points.items.len = n_before;
         a.tw.stroke_ms = @intCast(std.math.clamp(sys.nowMs() - a.ink_started, 0, 600_000));
         if (a.ink_shape) |*sh| {
             // a snapped connector meets the shapes it touches
@@ -4254,7 +4348,7 @@ pub const App = struct {
                 a.builder.points.appendSlice(a.gpa, a.shape_pts.items) catch {};
             }
             a.ink_shape = null;
-        } else if (a.cfg.gestures and (a.scribbleErase() or a.strikeText())) {
+        } else if (a.cfg.gestures and !a.ink_ruled and (a.scribbleErase() or a.strikeText())) {
             a.builder.points.clearRetainingCapacity();
             return;
         }
@@ -4336,8 +4430,56 @@ pub const App = struct {
         a.needs_frame = true;
     }
 
+    /// Alt+press on a number in the text starts scrubbing it (one undo step for the drag).
+    fn startScrub(a: *App, px: f32, py: f32) bool {
+        const pos = a.pg().hit(&a.d, px, py);
+        const b = a.blk(pos.block);
+        if (b.attrs.kind == .image or b.attrs.kind == .table) return false;
+        const n = calc.numberAt(b.text.items, pos.off) orelse return false;
+        a.scrub = .{ .block = pos.block, .start = @intCast(n.start), .end = @intCast(n.end), .decimals = n.decimals, .value = n.value, .x0 = a.mx };
+        a.d.begin(a.sel, .other);
+        a.drag = .scrub;
+        a.sel = doc.Sel.caret(.{ .block = pos.block, .off = @intCast(n.end) });
+        return true;
+    }
+
+    /// Sideways: one step per 6 points (the number's last decimal; whole numbers by 1),
+    /// a tenth of that with Shift held.
+    fn scrubMove(a: *App, x: f32) void {
+        const sc = &a.scrub;
+        if (sc.block >= a.d.blocks.items.len) return;
+        var step = std.math.pow(f64, 10, -@as(f64, @floatFromInt(sc.decimals)));
+        var dec = sc.decimals;
+        if (a.held.shift and dec < 6) {
+            step /= 10;
+            dec += 1;
+        }
+        const steps = @round((x - sc.x0) / a.u(6));
+        const v = sc.value + steps * step;
+        var buf: [48]u8 = undefined;
+        const txt = switch (dec) {
+            0 => std.fmt.bufPrint(&buf, "{d:.0}", .{v}),
+            1 => std.fmt.bufPrint(&buf, "{d:.1}", .{v}),
+            2 => std.fmt.bufPrint(&buf, "{d:.2}", .{v}),
+            3 => std.fmt.bufPrint(&buf, "{d:.3}", .{v}),
+            4 => std.fmt.bufPrint(&buf, "{d:.4}", .{v}),
+            5 => std.fmt.bufPrint(&buf, "{d:.5}", .{v}),
+            else => std.fmt.bufPrint(&buf, "{d:.6}", .{v}),
+        } catch return;
+        const old = a.blk(sc.block).text.items[sc.start..sc.end];
+        if (std.mem.eql(u8, old, txt)) return;
+        a.d.replace(sc.block, sc.start, sc.end - sc.start, txt, 0) catch return;
+        sc.end = sc.start + @as(u32, @intCast(txt.len));
+        a.sel = doc.Sel.caret(.{ .block = sc.block, .off = sc.end });
+        a.needs_frame = true;
+    }
+
     fn endDrag(a: *App) void {
         switch (a.drag) {
+            .scrub => {
+                a.d.commit(a.sel);
+                a.changed();
+            },
             .ink => a.finishInk(),
             .erase => {
                 a.d.commit(a.sel);
@@ -4803,6 +4945,28 @@ pub const App = struct {
         a.changed();
     }
 
+    /// The lasso's strokes drawn again with another brush and/or a width factor; one undo step.
+    fn restyleInk(a: *App, tool: ?doc.Tool, width_k: f32) void {
+        if (a.ink_sel.items.len == 0) return;
+        a.d.begin(a.sel, .other);
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            var sv = a.d.savedOf(i);
+            if (tool) |t| {
+                // the highlighter stays a highlighter: it sits under the text
+                if (sv.tool.under() != t.under()) continue;
+                sv.tool = t;
+            }
+            sv.width = std.math.clamp(sv.width * width_k, 0.6, 16);
+            sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+            defer a.gpa.free(sv.points);
+            a.d.deleteStroke(i) catch continue;
+            a.d.addStroke(sv) catch {};
+        }
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
     fn recolorInk(a: *App, ic: theme.Ink) void {
         a.d.begin(a.sel, .other);
         for (a.ink_sel.items) |id| {
@@ -4883,6 +5047,9 @@ pub const App = struct {
         const big: f32 = if (m.shift) 10 else 1;
         switch (sym) {
             c.XKB_KEY_Escape => a.ink_sel.clearRetainingCapacity(),
+            // thinner, thicker: the chosen strokes
+            c.XKB_KEY_bracketleft => a.restyleInk(null, 0.8),
+            c.XKB_KEY_bracketright => a.restyleInk(null, 1.25),
             c.XKB_KEY_BackSpace, c.XKB_KEY_Delete => a.deleteInkSel(),
             c.XKB_KEY_Left, c.XKB_KEY_Right, c.XKB_KEY_Up, c.XKB_KEY_Down => {
                 if (m.ctrl or m.alt) return false;

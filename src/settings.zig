@@ -7,6 +7,7 @@ pub const Theme = enum { desktop, light, dark };
 pub const Level = enum { light, normal, strong };
 pub const Feel = enum { soft, normal, firm };
 pub const Width = enum { narrow, wide };
+pub const Paper = enum { plain, lines, dots, grid };
 
 pub const Settings = struct {
     /// colours: the desktop palette (follows the wallpaper), or a fixed light or dark one
@@ -15,6 +16,8 @@ pub const Settings = struct {
     page: Width = .narrow,
     /// show the notes list when lekha starts
     sidebar: bool = true,
+    /// the page under the writing: plain, ruled lines, a dot grid or squares
+    paper: Paper = .plain,
     /// how much the pen's line is smoothed (light keeps every wobble, strong irons them out)
     smoothing: Level = .normal,
     /// how hard you press for a thick line: soft gives width early, firm needs a hard press

@@ -1,0 +1,22 @@
+# Pen batch: Shift rules a straight line (no gestures), lasso restyles ink, undo brings it back
+type Ruler\n
+type A few words to cross\n
+hold shift
+pen 380 140 450 150 520 132 600 147 700 141
+hold none
+expectstrokes 1
+expectstraight 0 1
+expectstyle 1 0 0
+pen 380 300 450 320 520 290 600 330
+expectstrokes 2
+expectstraight 1 0
+key alt+l
+drag 340 260 760 260 760 360 340 360 340 262
+expectinksel 1
+brush ball
+expectbrush 1 ball
+key bracketright
+key ctrl+z
+expectbrush 1 ball
+key ctrl+z
+expectbrush 1 pen

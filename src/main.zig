@@ -17,6 +17,7 @@ pub const layout = @import("layout.zig");
 pub const ink = @import("ink.zig");
 pub const store = @import("store.zig");
 pub const diagram = @import("diagram.zig");
+pub const calc = @import("calc.zig");
 pub const page = @import("page.zig");
 pub const app = @import("app.zig");
 pub const wl = @import("wl.zig");
@@ -182,9 +183,9 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 // drag x0 y0 x1 y1 [...]: a mouse path with the button held
                 a.clicked.time = 0;
                 a.pointerMove(nums[0], nums[1]);
-                a.button(.left, true, .{});
+                a.button(.left, true, a.held);
                 walk(a, nums[0..nn], false);
-                a.button(.left, false, .{});
+                a.button(.left, false, a.held);
                 settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "hover") and nn >= 2) {
                 // hover X Y: a tablet pen above the page
@@ -596,6 +597,19 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: block {d} is \"{s}\", expected \"{s}\"", .{ ln_no, bi, got, want });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "hold")) {
+                // hold shift|ctrl|alt|none: modifier keys held from now on
+                a.held = .{ .shift = std.mem.indexOf(u8, rest, "shift") != null, .ctrl = std.mem.indexOf(u8, rest, "ctrl") != null, .alt = std.mem.indexOf(u8, rest, "alt") != null };
+            } else if (std.mem.eql(u8, cmd, "expectcalc") and nn >= 2) {
+                // expectcalc <block> <value>: the block's inline answer
+                settle(a, w, h, scale);
+                const bi: usize = @intFromFloat(nums[0]);
+                const res = if (bi < a.d.blocks.items.len) a.page.calcs.get(a.d.blocks.items[bi].id) else null;
+                const got = if (res) |rv| rv.value else std.math.nan(f64);
+                if (!(@abs(got - nums[1]) < 1e-3)) {
+                    std.log.err("script line {d}: block {d} calculates {d}, expected {d}", .{ ln_no, bi, got, nums[1] });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "expectfold")) {
                 // expectfold <block> <0|1>: whether the chart's data is folded away
                 var it = std.mem.splitScalar(u8, rest, ' ');
@@ -664,6 +678,20 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const want: usize = @intFromFloat(nums[0]);
                 if (a.ink_sel.items.len != want) {
                     std.log.err("script line {d}: {d} strokes chosen, expected {d}", .{ ln_no, a.ink_sel.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectstraight") and nn >= 2) {
+                // expectstraight I 0|1: stroke I is (1) or is not (0) a straight line
+                const i: usize = @intFromFloat(nums[0]);
+                if (i >= a.d.strokes.items.len) fail(ln_no, "no such stroke", rest);
+                const pts = a.d.strokes.items[i].points;
+                const p0 = pts[0];
+                const p1 = pts[pts.len - 1];
+                const len = @max(@sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y)), 0.001);
+                var dev: f32 = 0;
+                for (pts) |q| dev = @max(dev, @abs((q.x - p0.x) * (p1.y - p0.y) - (q.y - p0.y) * (p1.x - p0.x)) / len);
+                if ((dev < 0.5) != (nums[1] != 0)) {
+                    std.log.err("script line {d}: stroke {d} strays {d:.2} px from straight", .{ ln_no, i, dev });
                     std.process.exit(1);
                 }
             } else if (std.mem.eql(u8, cmd, "expectbrush") and nn >= 1) {

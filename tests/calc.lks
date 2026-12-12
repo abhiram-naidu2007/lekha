@@ -1,0 +1,20 @@
+# Inline calculation: answers after "=", names, percent words, sum; Alt+drag scrubs a number
+type Budget\n
+type rent = 1200\n
+type food = 15% of rent\n
+type Total: rent + food * 2 =\n
+type 200 + 10% =\n
+type sum =\n
+expectcalc 2 180
+expectcalc 3 1560
+expectcalc 4 220
+expectcalc 5 3160
+# Alt+drag on 1200 makes it bigger; every answer below follows; one undo puts it back
+hold alt
+drag 425 108 445 108 465 108 485 108
+hold none
+expect 1 rent = 1209
+expectcalc 3 1571.7
+key ctrl+z
+expect 1 rent = 1200
+expectcalc 3 1560

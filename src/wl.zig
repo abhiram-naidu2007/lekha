@@ -437,6 +437,7 @@ const Keyboard = struct {
             .alt = on(st, c.XKB_MOD_NAME_ALT),
             .super = on(st, c.XKB_MOD_NAME_LOGO),
         };
+        w.a.held = w.mods;
     }
     pub fn repeat_info(data: ?*anyopaque, _: ?*c.struct_wl_keyboard, rate: i32, delay: i32) callconv(.c) void {
         const w = win(data);

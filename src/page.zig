@@ -12,6 +12,7 @@ const tags = @import("tags.zig");
 const chart = @import("chart.zig");
 const images = @import("images.zig");
 const table = @import("table.zig");
+const calc = @import("calc.zig");
 
 /// The colour a stroke of `tool` is drawn in.
 pub fn inkColor(th: *const theme.Theme, i: theme.Ink, tool: doc.Tool) theme.Color {
@@ -54,6 +55,8 @@ pub const Page = struct {
     open_chart: u64 = 0,
     laid_open: u64 = 0,
     key_gen: u32 = std.math.maxInt(u32),
+    /// inline calculations: the answer of each line that has one, by block id
+    calcs: std.AutoHashMapUnmanaged(u64, calc.Result) = .empty,
     /// chart blocks: parsed data by block id
     charts: std.AutoHashMapUnmanaged(u64, chart.Chart) = .empty,
     /// notebook data for "calendar notes" and friends (owned by the app)
@@ -74,6 +77,7 @@ pub const Page = struct {
         var ci = p.charts.valueIterator();
         while (ci.next()) |ch| ch.deinit();
         p.charts.deinit(p.gpa);
+        p.calcs.deinit(p.gpa);
     }
 
     pub fn reset(p: *Page) void {
@@ -115,6 +119,30 @@ pub const Page = struct {
     pub fn chartW(p: *const Page, b: *const doc.Block) f32 {
         const s = p.scale * layout.pt_px;
         return p.width - @as(f32, @floatFromInt(b.attrs.indent)) * 22 * s - 24 * s;
+    }
+
+    /// Inline calculations, top to bottom: names defined above are known below.
+    fn calculate(p: *Page, d: *const doc.Doc) void {
+        p.calcs.clearRetainingCapacity();
+        var env: calc.Env = .{};
+        for (d.blocks.items) |*b| {
+            switch (b.attrs.kind) {
+                .h1, .h2, .h3 => {
+                    env.endGroup();
+                    continue;
+                },
+                .code, .chart, .table, .image => continue,
+                else => {},
+            }
+            if (b.len() == 0) {
+                env.endGroup();
+                continue;
+            }
+            // cheap test first: no "=" means no calculation
+            if (std.mem.indexOfScalar(u8, b.text.items, '=') == null) continue;
+            const res = calc.line(&env, b.text.items) orelse continue;
+            p.calcs.put(p.gpa, b.id, .{ .block = b.id, .value = res.value, .show = res.show, .pct = res.pct }) catch {};
+        }
     }
 
     /// The chart's box in page coordinates.
@@ -197,6 +225,7 @@ pub const Page = struct {
         }
         p.tops.append(p.gpa, y) catch {};
         p.text_h = y;
+        p.calculate(d);
         // drop layouts of blocks that are gone
         if (p.layouts.count() > d.blocks.items.len + 64) {
             var keep: std.AutoHashMapUnmanaged(u64, layout.Layout) = .empty;
@@ -499,6 +528,23 @@ pub const Page = struct {
                 g = e;
             }
         }
+        // an inline calculation's answer, after the line (see calc.zig)
+        if (p.calcs.get(b.id)) |res| if (res.show and l.lines.items.len > 0) {
+            var nb: [48]u8 = undefined;
+            const txt = calc.format(&nb, res.value, res.pct);
+            const ends_eq = std.mem.endsWith(u8, std.mem.trimEnd(u8, b.text.items, " "), "=");
+            var vb: [56]u8 = undefined;
+            const shown = if (ends_eq) txt else std.fmt.bufPrint(&vb, "= {s}", .{txt}) catch txt;
+            const last = l.lines.items[l.lines.items.len - 1];
+            const cx = l.caretAt(b.len()).x;
+            var line: font.Line = .{};
+            defer line.deinit(p.gpa);
+            line.set(fonts, shown, fonts.fileFor(.sans, .{ .bold = ends_eq }, false), t.size);
+            const ax = @round(x + l.text_x + cx + t.size * 0.45);
+            const col = th.ink(.accent);
+            if (ends_eq) r.rect(ax - t.size * 0.25, y + last.baseline - t.size * 0.95, line.width + t.size * 0.5, t.size * 1.3, col.alpha(0.12), t.size * 0.3);
+            fonts.draw(r, line.glyphs.items, ax, y + last.baseline, if (ends_eq) col else col.alpha(0.75));
+        };
     }
 
     /// A table's grid, the caret's cell, and its formulas' values (their text is hidden,
