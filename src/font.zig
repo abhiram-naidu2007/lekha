@@ -5,6 +5,7 @@
 //! mask for outline fonts and RGBA for colour emoji.
 const std = @import("std");
 const c = @import("c");
+const sys = @import("sys.zig");
 const gl = @import("gl.zig");
 const theme = @import("theme.zig");
 
@@ -112,6 +113,7 @@ pub const Fonts = struct {
     /// font file paths (index = file id), with their face index
     files: std.ArrayList(struct { path: [:0]u8, index: c_int, color: bool }) = .empty,
     file_for: std.AutoHashMapUnmanaged(FileKey, u32) = .empty,
+    fc_ready: bool = false,
     emoji_file: ?u32 = null,
     /// codepoint -> fallback file (or none)
     fallback: std.AutoHashMapUnmanaged(u32, ?u32) = .empty,
@@ -141,9 +143,86 @@ pub const Fonts = struct {
             .rgba = .{ .pixels = try std.heap.page_allocator.alloc(u8, n * 4), .bpp = 4 },
             .buf = c.hb_buffer_create() orelse return error.HarfBuzz,
         };
-        _ = c.FcInit();
-        try f.findFiles();
+        if (!f.loadCache()) {
+            f.fcReady();
+            try f.findFiles();
+            f.saveCache();
+        }
         return f;
+    }
+
+    fn fcReady(f: *Fonts) void {
+        if (f.fc_ready) return;
+        _ = c.FcInit();
+        f.fc_ready = true;
+    }
+
+    fn cachePath(buf: []u8) ?[]const u8 {
+        if (sys.getenv("XDG_CACHE_HOME")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/lekha/fonts-v1", .{d}) catch null;
+        const home = sys.getenv("HOME") orelse return null;
+        return std.fmt.bufPrint(buf, "{s}/.cache/lekha/fonts-v1", .{home}) catch null;
+    }
+
+    fn configStamp() i64 {
+        var newest: i64 = 0;
+        const home = sys.getenv("HOME") orelse "";
+        var pb: [4][512]u8 = undefined;
+        const dirs = [_][]const u8{
+            "/var/cache/fontconfig",
+            "/etc/fonts/conf.d",
+            std.fmt.bufPrint(&pb[0], "{s}/.cache/fontconfig", .{home}) catch "",
+            std.fmt.bufPrint(&pb[1], "{s}/.config/fontconfig", .{home}) catch "",
+            std.fmt.bufPrint(&pb[2], "{s}/.local/share/fonts", .{home}) catch "",
+            "/usr/share/fonts",
+        };
+        for (dirs) |d| if (d.len > 0) if (sys.stamp(d)) |s| {
+            newest = @max(newest, s.mtime_ns);
+        };
+        return newest;
+    }
+
+    fn loadCache(f: *Fonts) bool {
+        var pb: [1024]u8 = undefined;
+        const path = cachePath(&pb) orelse return false;
+        const st = sys.stamp(path) orelse return false;
+        if (st.mtime_ns <= configStamp()) return false;
+        const data = sys.readFile(f.gpa, path, 1 << 16) catch return false;
+        defer f.gpa.free(data);
+        var lines = std.mem.tokenizeScalar(u8, data, '\n');
+        while (lines.next()) |ln| {
+            var it = std.mem.splitScalar(u8, ln, '\t');
+            const fam = std.fmt.parseInt(u8, it.next() orelse return f.dropCache(), 10) catch return f.dropCache();
+            const wt = std.fmt.parseInt(u8, it.next() orelse return f.dropCache(), 10) catch return f.dropCache();
+            const ita = std.fmt.parseInt(u8, it.next() orelse return f.dropCache(), 10) catch return f.dropCache();
+            const index = std.fmt.parseInt(c_int, it.next() orelse return f.dropCache(), 10) catch return f.dropCache();
+            const color = std.fmt.parseInt(u8, it.next() orelse return f.dropCache(), 10) catch return f.dropCache();
+            const file = it.next() orelse return f.dropCache();
+            if (fam > 2 or wt > 3 or !sys.exists(file)) return f.dropCache();
+            const id = f.addFile(file, index, color != 0) catch return f.dropCache();
+            f.file_for.put(f.gpa, .{ .family = @enumFromInt(fam), .weight = @enumFromInt(wt), .italic = ita != 0 }, id) catch return f.dropCache();
+        }
+        return f.file_for.count() > 0 or f.dropCache();
+    }
+
+    fn dropCache(f: *Fonts) bool {
+        f.file_for.clearRetainingCapacity();
+        for (f.files.items) |file| f.gpa.free(file.path);
+        f.files.clearRetainingCapacity();
+        return false;
+    }
+
+    fn saveCache(f: *Fonts) void {
+        var pb: [1024]u8 = undefined;
+        const path = cachePath(&pb) orelse return;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(f.gpa);
+        var it = f.file_for.iterator();
+        while (it.next()) |e| {
+            const file = f.files.items[e.value_ptr.*];
+            out.print(f.gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{s}\n", .{ @intFromEnum(e.key_ptr.family), @intFromEnum(e.key_ptr.weight), @intFromBool(e.key_ptr.italic), file.index, @intFromBool(file.color), file.path }) catch return;
+        }
+        if (std.fs.path.dirname(path)) |d| sys.makePath(d) catch return;
+        sys.writeAtomic(path, out.items) catch {};
     }
 
     fn addFile(f: *Fonts, path: []const u8, index: c_int, color: bool) !u32 {
@@ -266,6 +345,7 @@ pub const Fonts = struct {
 
     fn fallbackFor(f: *Fonts, cp: u32) ?u32 {
         if (f.fallback.get(cp)) |v| return v;
+        f.fcReady();
         var found: ?u32 = null;
         const pat = c.FcPatternCreate();
         if (pat) |p| {

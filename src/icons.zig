@@ -6,7 +6,7 @@ const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 
-pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph };
+pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo };
 
 const P = [2]f32;
 
@@ -81,6 +81,14 @@ fn shapes(i: Icon) []const Shape {
             .{ .circle = .{ .c = .{ 12, 12 }, .r = 8.5 } },
             .{ .line = &.{ .{ 9.5, 9.8 }, .{ 10.2, 8.3 }, .{ 12, 7.6 }, .{ 13.8, 8.2 }, .{ 14.5, 9.7 }, .{ 13.8, 11.2 }, .{ 12, 12.3 }, .{ 12, 13.6 } } },
             .{ .line = &.{ .{ 12, 16.3 }, .{ 12, 16.4 } } },
+        },
+        .undo => &.{
+            .{ .line = &.{ .{ 8.5, 5 }, .{ 4.5, 9 }, .{ 8.5, 13 } } },
+            .{ .line = &.{ .{ 4.5, 9 }, .{ 14.5, 9 }, .{ 17.5, 10 }, .{ 19.5, 12.5 }, .{ 19.5, 15.5 }, .{ 17.5, 18 }, .{ 14.5, 19 }, .{ 10, 19 } } },
+        },
+        .redo => &.{
+            .{ .line = &.{ .{ 15.5, 5 }, .{ 19.5, 9 }, .{ 15.5, 13 } } },
+            .{ .line = &.{ .{ 19.5, 9 }, .{ 9.5, 9 }, .{ 6.5, 10 }, .{ 4.5, 12.5 }, .{ 4.5, 15.5 }, .{ 6.5, 18 }, .{ 9.5, 19 }, .{ 14, 19 } } },
         },
         .clock => &.{
             .{ .circle = .{ .c = .{ 12.5, 12.5 }, .r = 8 } },

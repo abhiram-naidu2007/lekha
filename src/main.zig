@@ -89,20 +89,30 @@ fn settle(a: *app.App, w: u32, h: u32, s: f32) void {
 }
 
 fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u32, h0: u32, scale: f32) !void {
+    const tr0 = sys.nowNs();
+    const trace = sys.getenv("LEKHA_TRACE") != null;
     var egl = try gl.Egl.init(null);
     defer egl.deinit();
+    if (trace) std.debug.print("egl {d:.1} ms\n", .{@as(f64, @floatFromInt(sys.nowNs() - tr0)) / 1e6});
     var w = w0;
     var h = h0;
     var r = try gl.Renderer.init(gpa);
     defer r.deinit();
+    if (trace) std.debug.print("renderer {d:.1} ms ({s})\n", .{ @as(f64, @floatFromInt(sys.nowNs() - tr0)) / 1e6, std.mem.span(@as([*:0]const u8, @ptrCast(c.glGetString(c.GL_RENDERER)))) });
     const fonts = try font.Fonts.init(gpa);
     defer fonts.deinit();
+    if (trace) std.debug.print("fonts {d:.1} ms\n", .{@as(f64, @floatFromInt(sys.nowNs() - tr0)) / 1e6});
     const a = try app.App.init(gpa, fonts, &r, null);
     defer a.deinit();
     a.focused = true;
+    if (trace) std.debug.print("app {d:.1} ms\n", .{@as(f64, @floatFromInt(sys.nowNs() - tr0)) / 1e6});
 
     var off = gl.Offscreen.init(@intCast(w), @intCast(h));
     settle(a, w, h, scale);
+    if (trace) {
+        c.glFinish();
+        std.debug.print("first frame {d:.1} ms\n", .{@as(f64, @floatFromInt(sys.nowNs() - tr0)) / 1e6});
+    }
 
     if (script) |path| {
         const data = try sys.readFile(gpa, path, 1 << 22);
@@ -529,7 +539,8 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const per = @as(f64, @floatFromInt(nowNs() - t0)) / 1e3 / probes;
                 std.debug.print("benchink: {d} strokes, eraser probe {d:.1} us\n", .{ a.d.strokes.items.len, per });
             } else if (std.mem.eql(u8, cmd, "benchgraph") and nn >= 1) {
-                // benchgraph N: N frames of the graph view (from a cold layout), hovering the middle
+                app.gtrace_step = 0;
+                app.gtrace_draw = 0;
                 a.run(.graph);
                 a.pointerMove(@as(f32, @floatFromInt(w)) * 0.6, @as(f32, @floatFromInt(h)) * 0.5);
                 const frames: u32 = @intFromFloat(nums[0]);
@@ -547,6 +558,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
                 const n = times.items.len;
                 std.debug.print("benchgraph: {d} nodes, {d} edges, {d} frames in {d:.0} ms: median {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms\n", .{ a.gv.?.nodes.items.len, a.gv.?.edges.items.len, n, total, times.items[n / 2], times.items[n * 95 / 100], times.items[n - 1] });
+                if (sys.getenv("LEKHA_TRACE") != null) std.debug.print("  of which simulation {d:.0} ms, graph CPU {d:.0} ms\n", .{ @as(f64, @floatFromInt(app.gtrace_step)) / 1e6, @as(f64, @floatFromInt(app.gtrace_draw)) / 1e6 });
             } else if (std.mem.eql(u8, cmd, "benchtype") and nn >= 1) {
                 // benchtype N: N keystrokes, each with its frame; prints keystroke-to-pixels times
                 const count: u32 = @intFromFloat(nums[0]);
@@ -728,6 +740,14 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 while (it.next()) |tk| try vals.append(gpa, try std.fmt.parseFloat(f32, tk));
                 a.addRawStrokePub(vals.items);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "rightclick") and nn >= 2) {
+                a.pointerMove(nums[0], nums[1]);
+                a.button(.right, true, a.held);
+                a.button(.right, false, a.held);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {
+                const got: usize = if (a.ctx) |m| m.n else 0;
+                if (got != @as(usize, @intFromFloat(nums[0]))) fail(ln_no, "context menu rows differ", rest);
             } else if (std.mem.eql(u8, cmd, "printblocks")) {
                 for (a.d.blocks.items, 0..) |b, bi| std.debug.print("{d}: {s}\n", .{ bi, b.text.items });
                 std.debug.print("toast: {s} strokes {d}\n", .{ a.toastText(), a.d.strokes.items.len });

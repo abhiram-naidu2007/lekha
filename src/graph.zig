@@ -356,47 +356,114 @@ pub const Graph = struct {
         return true;
     }
 
+    const Quad = struct { x0: f32, y0: f32, size: f32, mx: f32 = 0, my: f32 = 0, mass: f32 = 0, kids: [4]i32 = .{ -1, -1, -1, -1 }, point: i32 = -1 };
+
     fn repelGrid(g: *Graph, k: f32) void {
-        const cell: f32 = 120;
         const nodes = g.nodes.items;
-        var map: std.AutoHashMapUnmanaged(u64, std.ArrayList(u32)) = .empty;
-        defer {
-            var it = map.valueIterator();
-            while (it.next()) |v| v.deinit(g.gpa);
-            map.deinit(g.gpa);
-        }
-        const keyOfCell = struct {
-            fn f(cx: i32, cy: i32) u64 {
-                return (@as(u64, @as(u32, @bitCast(cx))) << 32) | @as(u32, @bitCast(cy));
-            }
-        }.f;
+        var minx: f32 = std.math.inf(f32);
+        var miny: f32 = std.math.inf(f32);
+        var maxx: f32 = -std.math.inf(f32);
+        var maxy: f32 = -std.math.inf(f32);
+        for (nodes) |nd| if (nd.near) {
+            minx = @min(minx, nd.x);
+            miny = @min(miny, nd.y);
+            maxx = @max(maxx, nd.x);
+            maxy = @max(maxy, nd.y);
+        };
+        if (minx > maxx) return;
+        var qs: std.ArrayList(Quad) = .empty;
+        defer qs.deinit(g.gpa);
+        const size0 = @max(maxx - minx, maxy - miny) + 1;
+        qs.append(g.gpa, .{ .x0 = minx, .y0 = miny, .size = size0 }) catch return;
         for (nodes, 0..) |nd, i| {
             if (!nd.near) continue;
-            const cx: i32 = @intFromFloat(@floor(nd.x / cell));
-            const cy: i32 = @intFromFloat(@floor(nd.y / cell));
-            const gop = map.getOrPut(g.gpa, keyOfCell(cx, cy)) catch return;
-            if (!gop.found_existing) gop.value_ptr.* = .empty;
-            gop.value_ptr.append(g.gpa, @intCast(i)) catch {};
-        }
-        for (nodes, 0..) |*nd, i| {
-            if (!nd.near) continue;
-            const cx: i32 = @intFromFloat(@floor(nd.x / cell));
-            const cy: i32 = @intFromFloat(@floor(nd.y / cell));
-            var ox: i32 = -1;
-            while (ox <= 1) : (ox += 1) {
-                var oy: i32 = -1;
-                while (oy <= 1) : (oy += 1) {
-                    const list = map.get(keyOfCell(cx + ox, cy + oy)) orelse continue;
-                    for (list.items) |j| {
-                        if (j == i) continue;
-                        const dx = nodes[j].x - nd.x;
-                        const dy = nodes[j].y - nd.y;
-                        const d2 = @max(dx * dx + dy * dy, 0.02);
-                        const f = k / d2;
-                        nd.vx -= dx * f;
-                        nd.vy -= dy * f;
+            var q: usize = 0;
+            var depth: u32 = 0;
+            while (true) : (depth += 1) {
+                const cur = qs.items[q];
+                if (cur.kids[0] == -1 and cur.point == -1 and cur.mass == 0) {
+                    qs.items[q].point = @intCast(i);
+                    qs.items[q].mass = 1;
+                    break;
+                }
+                if (depth > 24) {
+                    qs.items[q].mass += 1;
+                    break;
+                }
+                if (cur.kids[0] == -1) {
+                    const h = cur.size / 2;
+                    for (0..4) |c4| {
+                        qs.items[q].kids[c4] = @intCast(qs.items.len);
+                        qs.append(g.gpa, .{ .x0 = cur.x0 + if (c4 & 1 != 0) h else 0, .y0 = cur.y0 + if (c4 & 2 != 0) h else 0, .size = h }) catch return;
+                    }
+                    if (cur.point >= 0) {
+                        const p = nodes[@intCast(cur.point)];
+                        const h2 = qs.items[q].size / 2;
+                        const ci: usize = @as(usize, @intFromBool(p.x >= cur.x0 + h2)) | (@as(usize, @intFromBool(p.y >= cur.y0 + h2)) << 1);
+                        const kid: usize = @intCast(qs.items[q].kids[ci]);
+                        qs.items[kid].point = cur.point;
+                        qs.items[kid].mass = 1;
+                        qs.items[q].point = -1;
                     }
                 }
+                qs.items[q].mass += 1;
+                const h = qs.items[q].size / 2;
+                const ci: usize = @as(usize, @intFromBool(nd.x >= qs.items[q].x0 + h)) | (@as(usize, @intFromBool(nd.y >= qs.items[q].y0 + h)) << 1);
+                q = @intCast(qs.items[q].kids[ci]);
+            }
+        }
+        var qi = qs.items.len;
+        while (qi > 0) {
+            qi -= 1;
+            const cur = &qs.items[qi];
+            if (cur.kids[0] == -1) {
+                if (cur.point >= 0) {
+                    cur.mx = nodes[@intCast(cur.point)].x;
+                    cur.my = nodes[@intCast(cur.point)].y;
+                }
+                continue;
+            }
+            var sx: f32 = 0;
+            var sy: f32 = 0;
+            var m: f32 = 0;
+            for (cur.kids) |kd| {
+                const kq = qs.items[@intCast(kd)];
+                sx += kq.mx * kq.mass;
+                sy += kq.my * kq.mass;
+                m += kq.mass;
+            }
+            if (m > 0) {
+                cur.mx = sx / m;
+                cur.my = sy / m;
+            }
+            cur.mass = m;
+        }
+        const theta2: f32 = 0.81;
+        const reach2: f32 = 160_000;
+        var stack: std.ArrayList(u32) = .empty;
+        defer stack.deinit(g.gpa);
+        for (nodes, 0..) |*nd, i| {
+            if (!nd.near) continue;
+            stack.clearRetainingCapacity();
+            stack.append(g.gpa, 0) catch return;
+            while (stack.pop()) |si| {
+                const cur = qs.items[si];
+                if (cur.mass == 0) continue;
+                const dx = cur.mx - nd.x;
+                const dy = cur.my - nd.y;
+                const d2 = dx * dx + dy * dy;
+                const leaf = cur.kids[0] == -1;
+                if (leaf and cur.point == @as(i32, @intCast(i))) continue;
+                if (leaf or cur.size * cur.size < theta2 * d2) {
+                    if (d2 > reach2) continue;
+                    const f = k * cur.mass / @max(d2, 0.02);
+                    nd.vx -= dx * f;
+                    nd.vy -= dy * f;
+                    continue;
+                }
+                const far = @sqrt(d2) - cur.size * 0.7072;
+                if (far > 400) continue;
+                for (cur.kids) |kd| stack.append(g.gpa, @intCast(kd)) catch return;
             }
         }
     }

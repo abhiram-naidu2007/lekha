@@ -41,7 +41,7 @@ expectstrokes 3
 click 500 441
 expectinksel 1
 # a colour recolors the chosen ink
-click 869 740
+click 830 740
 expectinksel 1
 expectcolor 2 blue
 key Escape

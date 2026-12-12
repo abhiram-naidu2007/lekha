@@ -1,0 +1,27 @@
+# Right click: a menu for what is under the pointer (empty page, selected text, lassoed ink)
+type Context\n
+type Some words to work with
+rightclick 700 300
+expectctx 6
+key Escape
+expectctx 0
+key shift+Home
+rightclick 500 108
+expectctx 8
+key Down
+key Down
+key Down
+key Down
+key Return
+expectstyle 1 0 1
+key alt+p
+pen 450 250 500 280 550 250
+key alt+l
+drag 420 230 600 230 600 300 420 300 420 230
+rightclick 500 270
+expectctx 4
+key Down
+key Down
+key Down
+key Return
+expectstrokes 0

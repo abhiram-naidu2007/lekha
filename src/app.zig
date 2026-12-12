@@ -334,6 +334,8 @@ const Side = struct {
 };
 
 pub var capture_mode: bool = false;
+pub var gtrace_step: i64 = 0;
+pub var gtrace_draw: i64 = 0;
 pub var open_path: ?[]const u8 = null;
 
 var pick_buf: [4096]u8 = undefined;
@@ -427,6 +429,9 @@ pub const App = struct {
     capture: bool = false,
     quit: bool = false,
     htr_model: ?*htr.Model = null,
+    ctx: ?Ctx = null,
+    paste_wanted: bool = false,
+    label_cache: std.AutoHashMapUnmanaged(u64, font.Line) = .empty,
     builder: ink.Builder,
     drag: Drag = .none,
     dgd: DgDrag = .{},
@@ -559,6 +564,8 @@ pub const App = struct {
         a.closeSide();
         a.tw.deinit();
         if (a.htr_model) |m| m.deinit();
+        a.dropLabelCache();
+        a.label_cache.deinit(a.gpa);
         if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
@@ -758,7 +765,7 @@ pub const App = struct {
 
     fn drawLinkPeek(a: *App) void {
         a.peek_wait = false;
-        if (a.graph_on or a.tool != .text or a.panel != .none or a.menu != null or a.quick != null or a.drag != .none or a.pen_near or a.rewind != null) return;
+        if (a.graph_on or a.tool != .text or a.panel != .none or a.menu != null or a.quick != null or a.drag != .none or a.pen_near or a.rewind != null or a.ctx != null) return;
         const cv = a.canvasRect();
         if (!cv.contains(a.mx, a.my) or a.my < a.headerH()) return;
         const p = a.toPage(a.mx, a.my);
@@ -1047,6 +1054,146 @@ pub const App = struct {
         a.say(std.fmt.bufPrint(&mb, "Read {d} line{s} in {d:.1} ms. The ink is still selected: Delete removes it", .{ texts.items.len, if (texts.items.len == 1) "" else "s", ms }) catch "Done");
     }
 
+    const CtxAct = union(enum) { cmd: Cmd, style: u8, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside };
+    const CtxItem = struct { label: []const u8, keys: []const u8 = "", act: CtxAct, gap: bool = false };
+    pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0 };
+
+    fn ctxAdd(m: *Ctx, it: CtxItem) void {
+        if (m.n < m.items.len) {
+            m.items[m.n] = it;
+            m.n += 1;
+        }
+    }
+
+    pub fn openContext(a: *App, x: f32, y: f32) void {
+        if (a.graph_on or a.rewind != null or a.panel != .none) return;
+        a.menu = null;
+        a.closeQuick();
+        var m: Ctx = .{ .x = x, .y = y };
+        const S = font.Style;
+        const on_page = x > a.sidebarW() and y > a.headerH() and (a.side == null or x < a.sideRect().x);
+        if (a.tool == .lasso and a.ink_sel.items.len > 0) {
+            ctxAdd(&m, .{ .label = "Turn into text", .keys = "Ctrl Shift T", .act = .{ .cmd = .ink_to_text } });
+            ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy_ink });
+            ctxAdd(&m, .{ .label = "Delete", .keys = "Del", .act = .delete_ink });
+        } else if (on_page) {
+            const p = a.toPage(x, y);
+            const pos = a.pg().hit(&a.d, p[0], p[1]);
+            if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
+                a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
+                ctxAdd(&m, .{ .label = "Export as PNG and SVG", .act = .{ .cmd = .export_chart } });
+            } else if (a.sel.empty()) if (linkSpan(&a.d, pos)) |sp| {
+                const t = a.blk(pos.block).text.items[sp[0]..sp[1]];
+                const n = @min(t.len, m.link.len);
+                @memcpy(m.link[0..n], t[0..n]);
+                m.link_len = n;
+                ctxAdd(&m, .{ .label = "Open", .act = .open_link });
+                ctxAdd(&m, .{ .label = "Open beside", .keys = "Ctrl click", .act = .open_beside });
+            };
+            if (!a.sel.empty()) {
+                ctxAdd(&m, .{ .label = "Cut", .keys = "Ctrl X", .act = .cut, .gap = m.n > 0 });
+                ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy });
+                ctxAdd(&m, .{ .label = "Paste", .keys = "Ctrl V", .act = .paste });
+                ctxAdd(&m, .{ .label = "Bold", .keys = "Ctrl B", .act = .{ .style = S.bits(.{ .bold = true }) }, .gap = true });
+                ctxAdd(&m, .{ .label = "Italic", .keys = "Ctrl I", .act = .{ .style = S.bits(.{ .italic = true }) } });
+                ctxAdd(&m, .{ .label = "Mark", .keys = "Ctrl Shift H", .act = .{ .style = S.bits(.{ .highlight = true }) } });
+                ctxAdd(&m, .{ .label = "Make it a link", .act = .{ .style = S.bits(.{ .link = true }) } });
+            } else {
+                if (m.n == 0 and a.tool == .text) a.sel = doc.Sel.caret(pos);
+                ctxAdd(&m, .{ .label = "Paste", .keys = "Ctrl V", .act = .paste, .gap = m.n > 0 });
+                ctxAdd(&m, .{ .label = "Insert", .keys = "/", .act = .{ .cmd = .insert_menu } });
+                ctxAdd(&m, .{ .label = if (a.tool == .pen) "Type" else "Write with the pen", .keys = if (a.tool == .pen) "Alt T" else "Alt P", .act = .{ .cmd = if (a.tool == .pen) .tool_text else .tool_pen }, .gap = true });
+                ctxAdd(&m, .{ .label = "Select ink", .keys = "Alt L", .act = .{ .cmd = .tool_lasso } });
+                ctxAdd(&m, .{ .label = "Import a PDF", .act = .{ .cmd = .import_pdf }, .gap = true });
+            }
+        } else return;
+        ctxAdd(&m, .{ .label = "Undo", .keys = "Ctrl Z", .act = .{ .cmd = .undo }, .gap = true });
+        a.ctx = m;
+        a.needs_frame = true;
+    }
+
+    fn ctxRect(a: *const App) Rect {
+        const m = a.ctx.?;
+        var h: f32 = a.u(8);
+        for (m.items[0..m.n]) |it| h += a.u(28) + (if (it.gap) a.u(9) else 0);
+        const w = a.u(236);
+        const x = @min(m.x, a.width - w - a.u(6));
+        const y = if (m.y + h > a.height - a.u(6)) @max(a.u(6), m.y - h) else m.y;
+        return .{ .x = @round(x), .y = @round(y), .w = w, .h = h };
+    }
+
+    fn ctxRowAt(a: *const App, x: f32, y: f32) ?usize {
+        const rc = a.ctxRect();
+        if (!rc.contains(x, y)) return null;
+        var ry = rc.y + a.u(4);
+        for (a.ctx.?.items[0..a.ctx.?.n], 0..) |it, i| {
+            if (it.gap) ry += a.u(9);
+            if (y >= ry and y < ry + a.u(28)) return i;
+            ry += a.u(28);
+        }
+        return null;
+    }
+
+    fn drawContext(a: *App) void {
+        const m = a.ctx orelse return;
+        const rc = a.ctxRect();
+        const th = &a.th;
+        a.r.shadow(rc, th.crust.alpha(0.4), a.u(10), a.u(16));
+        a.r.border(rc, th.mantle, th.surface1.alpha(0.9), 1, a.u(10));
+        const f = a.fonts.fileForWeight(.sans, .regular);
+        const sz = a.u(11.5);
+        var ry = rc.y + a.u(4);
+        for (m.items[0..m.n], 0..) |it, i| {
+            if (it.gap) {
+                a.r.rect(rc.x + a.u(10), ry + a.u(4), rc.w - a.u(20), 1, th.surface1.alpha(0.8), 0);
+                ry += a.u(9);
+            }
+            const row: Rect = .{ .x = rc.x + a.u(4), .y = ry, .w = rc.w - a.u(8), .h = a.u(28) };
+            if (m.sel == i) a.r.rectR(row, th.ink(.accent).alpha(0.22), a.u(6));
+            _ = a.text(it.label, row.x + a.u(10), row.y + row.h / 2 + sz * 0.36, f, sz, th.fg, row.w - a.u(100));
+            if (it.keys.len > 0) {
+                const kw = a.textW(it.keys, f, a.u(10));
+                _ = a.text(it.keys, row.x + row.w - kw - a.u(10), row.y + row.h / 2 + a.u(10) * 0.36, f, a.u(10), th.dim, null);
+            }
+            ry += a.u(28);
+        }
+    }
+
+    fn ctxRun(a: *App, i: usize) void {
+        const m = a.ctx orelse return;
+        a.ctx = null;
+        a.needs_frame = true;
+        if (i >= m.n) return;
+        switch (m.items[i].act) {
+            .cmd => |cm| a.run(cm),
+            .style => |mask| {
+                a.toggleStyle(mask);
+                a.changed();
+            },
+            .cut => a.cut(),
+            .copy => a.copy(),
+            .paste => a.paste_wanted = true,
+            .copy_ink => a.copyInk(),
+            .delete_ink => a.deleteInkSel(),
+            .open_link => a.followLink(m.link[0..m.link_len]),
+            .open_beside => a.openSide(m.link[0..m.link_len]),
+        }
+    }
+
+    fn ctxKey(a: *App, sym: u32) bool {
+        if (a.ctx == null) return false;
+        const cm = &a.ctx.?;
+        switch (sym) {
+            c.XKB_KEY_Escape => a.ctx = null,
+            c.XKB_KEY_Down => cm.sel = if (cm.sel) |s| (s + 1) % cm.n else 0,
+            c.XKB_KEY_Up => cm.sel = if (cm.sel) |s| (s + cm.n - 1) % cm.n else cm.n - 1,
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => if (cm.sel) |s| a.ctxRun(s),
+            else => a.ctx = null,
+        }
+        a.needs_frame = true;
+        return true;
+    }
+
     fn pickPdf(a: *App) void {
         if (pick_state.load(.acquire) != 0) return;
         pick_state.store(1, .release);
@@ -1148,7 +1295,7 @@ pub const App = struct {
     };
 
     fn fmtShown(a: *App) bool {
-        if (a.tool != .text or a.sel.empty() or a.drag != .none or a.graph_on) return false;
+        if (a.tool != .text or a.sel.empty() or a.drag != .none or a.graph_on or a.ctx != null) return false;
         if (a.panel != .none or a.menu != null or a.quick != null or a.rewind != null or a.find != null) return false;
         const s0 = a.sel.start();
         const s1 = a.sel.end();
@@ -1995,6 +2142,26 @@ pub const App = struct {
         return a.line.width;
     }
 
+    fn dropLabelCache(a: *App) void {
+        var it = a.label_cache.valueIterator();
+        while (it.next()) |l| l.deinit(a.gpa);
+        a.label_cache.clearRetainingCapacity();
+    }
+
+    fn cachedLine(a: *App, s: []const u8, file: u32, size: f32) ?*const font.Line {
+        var h = std.hash.Wyhash.init(a.fonts.generation);
+        h.update(s);
+        h.update(std.mem.asBytes(&file));
+        h.update(std.mem.asBytes(&size));
+        const lk = h.final();
+        if (a.label_cache.getPtr(lk)) |l| return l;
+        if (a.label_cache.count() >= 8192) a.dropLabelCache();
+        const gop = a.label_cache.getOrPut(a.gpa, lk) catch return null;
+        gop.value_ptr.* = .{};
+        gop.value_ptr.set(a.fonts, s, file, size);
+        return gop.value_ptr;
+    }
+
     fn textW(a: *App, s: []const u8, file: u32, size: f32) f32 {
         a.line.set(a.fonts, s, file, size);
         return a.line.width;
@@ -2041,6 +2208,7 @@ pub const App = struct {
         if (a.panel != .none) a.drawPanel();
         a.drawFmtBar();
         a.drawLinkPeek();
+        a.drawContext();
         a.drawToast();
         a.drawTips();
 
@@ -2491,13 +2659,17 @@ pub const App = struct {
     }
 
     fn drawGraph(a: *App) void {
+        const tdraw0 = sys.nowNs();
+        defer gtrace_draw += sys.nowNs() - tdraw0;
         const r = a.r;
         const th = &a.th;
         const g = &a.gv.?;
         const cv = a.canvasRect();
         const ar = a.graphArea();
         const hh = a.headerH();
+        const tg0 = sys.nowNs();
         const moving = g.step();
+        gtrace_step += sys.nowNs() - tg0;
         if (moving) a.anim = true;
         if (!g.fitted) {
             g.fit(ar.w / a.u(1), ar.h / a.u(1));
@@ -2530,10 +2702,10 @@ pub const App = struct {
             const qs = a.toScreen(g, q.x, q.y);
             if (@max(ps[0], qs[0]) < ar.x or @min(ps[0], qs[0]) > ar.x + ar.w or @max(ps[1], qs[1]) < ar.y or @min(ps[1], qs[1]) > ar.y + ar.h) continue;
             const hi = focus != null and (e[0] == focus.? or e[1] == focus.?);
-            edgeQuad(if (hi) &a.gverts_hi else &a.gverts, a.gpa, ps, qs, if (hi) ew * 1.6 else ew);
+            if (hi) edgeQuad(&a.gverts_hi, a.gpa, ps, qs, ew * 1.6) else a.gverts.appendSlice(a.gpa, &.{ ps, qs }) catch {};
         }
         const dim_all = focus != null;
-        r.streamMesh(a.gverts.items, 0, 0, 1, th.subtext.alpha(if (dim_all) 0.12 else 0.3), .solid);
+        r.streamLines(a.gverts.items, th.subtext.alpha(if (dim_all) 0.12 else 0.3));
         r.streamMesh(a.gverts_hi.items, 0, 0, 1, th.ink(.accent).alpha(0.75), .solid);
         // nodes
         for (g.nodes.items, 0..) |*nd, i| {
@@ -2577,9 +2749,14 @@ pub const App = struct {
             const label = if (name.len == 0) "Untitled" else name;
             const f = if (focus != null and focus.? == i) f_med else f_reg;
             const max_w = a.u(150);
-            const w = @min(a.textW(label, f, sz), max_w);
             const rad = @max(nd.radius() * k, a.u(2.5));
-            _ = a.text(label, p[0] - w / 2, p[1] + rad + sz * 1.25, f, sz, (if (strong) th.fg else th.subtext).alpha(alpha), max_w);
+            const lcol = (if (strong) th.fg else th.subtext).alpha(alpha);
+            if (a.cachedLine(label, f, sz)) |ln| if (ln.width <= max_w) {
+                a.fonts.draw(a.r, ln.glyphs.items, p[0] - ln.width / 2, p[1] + rad + sz * 1.25, lcol);
+                continue;
+            };
+            const w = @min(a.textW(label, f, sz), max_w);
+            _ = a.text(label, p[0] - w / 2, p[1] + rad + sz * 1.25, f, sz, lcol, max_w);
         }
         r.clip(null);
 
@@ -3410,12 +3587,30 @@ pub const App = struct {
         const n_tools: f32 = pal_tools.len;
         const n_cols: f32 = pal_colors.len;
         const tail = if (a.paletteText()) @as(f32, pal_blocks.len) * a.u(pal_block_w) else n_cols * a.u(22);
-        const w = a.u(8) + n_tools * a.u(30) + a.u(13) + tail + a.u(6);
+        const w = a.u(8) + n_tools * a.u(30) + a.u(13) + tail + a.u(13) + 2 * a.u(30) + a.u(4);
         const h = a.u(38);
         return .{ .x = @round(cv.x + (cv.w - w) / 2), .y = @round(cv.y + cv.h - h - a.u(16)), .w = @round(w), .h = h };
     }
 
+    fn undoRect(a: *const App, which: usize) Rect {
+        const pr = a.paletteRect();
+        const bs = a.u(28);
+        return .{ .x = pr.x + pr.w - a.u(4) - @as(f32, @floatFromInt(2 - which)) * a.u(30), .y = pr.y + (pr.h - bs) / 2, .w = bs, .h = bs };
+    }
+
+    fn drawUndoButtons(a: *App) void {
+        const pr = a.paletteRect();
+        const ur = a.undoRect(0);
+        a.r.rect(ur.x - a.u(7), pr.y + a.u(9), 1, pr.h - a.u(18), a.th.surface2.alpha(0.8), 0);
+        for ([_]icons.Icon{ .undo, .redo }, 0..) |ic, i| {
+            const rc = a.undoRect(i);
+            if (a.hover(rc)) a.r.rectR(rc, a.th.surface1.alpha(0.9), rc.w / 2);
+            a.icon(ic, rc.x, rc.y, rc.w, a.th.subtext, false);
+        }
+    }
+
     fn drawPalette(a: *App) void {
+        defer a.drawUndoButtons();
         const r = a.r;
         const th = &a.th;
         const pr = a.paletteRect();
@@ -4766,6 +4961,10 @@ pub const App = struct {
         a.mx = x;
         a.my = y;
         a.needs_frame = true;
+        if (a.ctx != null) {
+            a.ctx.?.sel = a.ctxRowAt(x, y);
+            return;
+        }
         if (a.rewind) |rw| {
             if (rw.drag) a.rewindTrackTo(x);
             return;
@@ -4816,9 +5015,22 @@ pub const App = struct {
             a.endDrag();
             return;
         }
+        if (b == .right) {
+            if (a.ctx != null) {
+                a.ctx = null;
+                return;
+            }
+            return a.openContext(a.mx, a.my);
+        }
         if (b != .left) return;
         const x = a.mx;
         const y = a.my;
+        if (a.ctx != null) {
+            if (a.ctxRowAt(x, y)) |row| return a.ctxRun(row);
+            a.ctx = null;
+            if (!a.ctxRect().contains(x, y)) return;
+            return;
+        }
         if (a.panel != .none) return a.panelPress(x, y);
         if (a.ring != null) return a.ringPress(x, y);
         if (a.rewind != null) return a.rewindPress(x, y);
@@ -4902,6 +5114,10 @@ pub const App = struct {
     }
 
     fn paletteClick(a: *App, x: f32) void {
+        if (x >= a.undoRect(0).x - a.u(2)) {
+            if (x < a.undoRect(1).x - a.u(1)) return a.run(.undo);
+            return a.run(.redo);
+        }
         const pr = a.paletteRect();
         var bx = pr.x + a.u(8);
         for (pal_tools) |t| {
@@ -5637,6 +5853,7 @@ pub const App = struct {
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
         if (a.rewind != null) return a.rewindKey(sym, m);
+        if (a.ctx != null and a.ctxKey(sym)) return;
         if (a.panel != .none) return a.panelKey(sym, utf8, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();

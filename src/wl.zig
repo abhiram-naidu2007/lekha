@@ -353,6 +353,11 @@ const Pointer = struct {
             else => return,
         };
         w.a.button(which, state == c.WL_POINTER_BUTTON_STATE_PRESSED, w.mods);
+        if (w.a.paste_wanted) {
+            w.a.paste_wanted = false;
+            if (!w.a.pasteInk()) paste(w, false);
+        }
+        if (w.a.takeClipboard()) |t| offerText(w, t);
     }
     pub fn axis(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, ax: u32, value: c.wl_fixed_t) callconv(.c) void {
         const w = win(data);

@@ -344,7 +344,7 @@ pub const Mesh = struct {
 const Cmd = union(enum) {
     quads: struct { start: u32, count: u32, image: c.GLuint },
     mesh: struct { vbo: c.GLuint, count: i32, xform: [3]f32, color: [4]f32, fill: Fill },
-    stream: struct { start: u32, count: u32, xform: [3]f32, color: [4]f32, fill: Fill },
+    stream: struct { start: u32, count: u32, xform: [3]f32, color: [4]f32, fill: Fill, lines: bool = false },
     clip: ?[4]i32,
 };
 
@@ -515,6 +515,21 @@ pub const Renderer = struct {
     }
 
     /// Vertices uploaded this frame (the stroke being drawn right now).
+    pub fn streamLines(r: *Renderer, verts: []const [2]f32, col: Color) void {
+        if (verts.len < 2) return;
+        if (r.svg) |s| {
+            var k: usize = 0;
+            while (k + 1 < verts.len) : (k += 2) s.print("<line x1=\"{d:.2}\" y1=\"{d:.2}\" x2=\"{d:.2}\" y2=\"{d:.2}\" stroke-width=\"1\"", .{ verts[k][0], verts[k][1], verts[k + 1][0], verts[k + 1][1] });
+        }
+        const start: u32 = @intCast(r.stream.items.len);
+        r.stream.appendSlice(r.gpa, verts) catch return;
+        const p = col.pack();
+        r.cmds.append(r.gpa, .{ .stream = .{ .start = start, .count = @intCast(verts.len), .xform = .{ 0, 0, 1 }, .color = .{
+            @as(f32, @floatFromInt(p[0])) / 255, @as(f32, @floatFromInt(p[1])) / 255,
+            @as(f32, @floatFromInt(p[2])) / 255, @as(f32, @floatFromInt(p[3])) / 255,
+        }, .fill = .solid, .lines = true } }) catch {};
+    }
+
     pub fn streamMesh(r: *Renderer, verts: []const [2]f32, tx: f32, ty: f32, scale: f32, col: Color, fill: Fill) void {
         if (verts.len == 0) return;
         if (r.svg) |s| s.mesh(verts, tx, ty, scale, col);
@@ -620,7 +635,11 @@ pub const Renderer = struct {
                     c.glStencilFunc(c.GL_NOTEQUAL, r.marker_ref, 0xff);
                     c.glStencilOp(c.GL_KEEP, c.GL_KEEP, c.GL_REPLACE);
                 } else c.glDisable(c.GL_STENCIL_TEST);
-                c.glDrawArrays(c.GL_TRIANGLES, first, count);
+                const as_lines = switch (cmd) {
+                    .stream => |s| s.lines,
+                    else => false,
+                };
+                c.glDrawArrays(if (as_lines) c.GL_LINES else c.GL_TRIANGLES, first, count);
             },
         };
         c.glDisable(c.GL_STENCIL_TEST);
