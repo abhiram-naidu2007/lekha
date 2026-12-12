@@ -135,6 +135,7 @@ pub const Cmd = enum {
     diagram_sankey,
     diagram_class,
     export_chart,
+    tablet,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -227,6 +228,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey flows", .keys = "" },
     .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
     .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
+    .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -395,6 +397,8 @@ pub const App = struct {
     toast_buf: [240]u8 = undefined,
     toast_len: usize = 0,
     toast_until: i64 = 0,
+    tablet: bool = false,
+    tablet_sidebar: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
     dgd: DgDrag = .{},
@@ -783,6 +787,38 @@ pub const App = struct {
         return if (b.attrs.kind == .chart) b.id else 0;
     }
 
+    fn toggleTablet(a: *App) void {
+        a.tablet = !a.tablet;
+        if (a.tablet) {
+            a.tablet_sidebar = a.sidebar;
+            a.sidebar = false;
+            a.brush_card = false;
+            if (a.graph_on) a.closeGraph();
+            a.say("Tablet mode: F11 or the corner button brings everything back");
+        } else a.sidebar = a.tablet_sidebar;
+        a.needs_frame = true;
+    }
+
+    fn tabletExitRect(a: *const App) Rect {
+        const s = a.u(26);
+        return .{ .x = a.width - s - a.u(12), .y = a.u(10), .w = s, .h = s };
+    }
+
+    fn drawTabletExit(a: *App) void {
+        const rc = a.tabletExitRect();
+        const hot = a.hover(rc);
+        a.r.rect(rc.x, rc.y, rc.w, rc.h, a.th.surface1.alpha(if (hot) 0.95 else 0.45), rc.w / 2);
+        const k = a.u(4.5);
+        const cx = rc.x + rc.w / 2;
+        const cy = rc.y + rc.h / 2;
+        const lw = a.u(1.4);
+        const col = a.th.subtext.alpha(if (hot) 1 else 0.7);
+        a.r.rect(cx - k, cy - k, k * 0.9, lw, col, 0);
+        a.r.rect(cx - k, cy - k, lw, k * 0.9, col, 0);
+        a.r.rect(cx + k * 0.1, cy + k - lw, k * 0.9, lw, col, 0);
+        a.r.rect(cx + k - lw, cy + k * 0.1, lw, k * 0.9, col, 0);
+    }
+
     pub fn say(a: *App, msg: []const u8) void {
         const n = @min(msg.len, a.toast_buf.len);
         @memcpy(a.toast_buf[0..n], msg[0..n]);
@@ -807,6 +843,112 @@ pub const App = struct {
         a.r.shadow(rc, a.th.crust.alpha(0.35), a.u(10), a.u(14));
         a.r.border(rc, a.th.mantle, a.th.surface1.alpha(0.9), 1, a.u(10));
         _ = a.text(msg, rc.x + a.u(14), rc.y + h / 2 + sz * 0.36, f, sz, a.th.fg, w - a.u(28));
+    }
+
+    const fmt_items = [_]struct { label: []const u8, mask: u8 }{
+        .{ .label = "B", .mask = font.Style.bits(.{ .bold = true }) },
+        .{ .label = "I", .mask = font.Style.bits(.{ .italic = true }) },
+        .{ .label = "U", .mask = font.Style.bits(.{ .underline = true }) },
+        .{ .label = "S", .mask = font.Style.bits(.{ .strike = true }) },
+        .{ .label = "</>", .mask = font.Style.bits(.{ .code = true }) },
+        .{ .label = "Mark", .mask = font.Style.bits(.{ .highlight = true }) },
+        .{ .label = "[[ ]]", .mask = font.Style.bits(.{ .link = true }) },
+    };
+
+    fn fmtShown(a: *App) bool {
+        if (a.tool != .text or a.sel.empty() or a.drag != .none or a.graph_on) return false;
+        if (a.panel != .none or a.menu != null or a.quick != null or a.rewind != null or a.find != null) return false;
+        const s0 = a.sel.start();
+        const s1 = a.sel.end();
+        if (s0.block >= a.d.blocks.items.len or s1.block >= a.d.blocks.items.len) return false;
+        const k0 = a.blk(s0.block).attrs.kind;
+        return k0 != .chart and k0 != .image and k0 != .table;
+    }
+
+    fn fmtItemW(a: *App, i: usize) f32 {
+        const f = a.fonts.fileForWeight(.sans, .semibold);
+        return @max(a.u(28), a.textW(fmt_items[i].label, f, a.u(11)) + a.u(16));
+    }
+
+    fn fmtBarRect(a: *App) ?Rect {
+        if (!a.fmtShown()) return null;
+        var w: f32 = a.u(8);
+        for (0..fmt_items.len) |i| w += a.fmtItemW(i);
+        const h = a.u(34);
+        const o = a.pageOrigin();
+        const cb = a.pg().caretBox(&a.d, a.sel.start());
+        const ce = a.pg().caretBox(&a.d, a.sel.end());
+        const cv = a.canvasRect();
+        const cx = if (@abs(cb.y - ce.y) < 1) o[0] + (cb.x + ce.x) / 2 else o[0] + cb.x + a.u(60);
+        var y = o[1] + cb.y - h - a.u(8);
+        if (y < cv.y + a.headerH() + a.u(4)) y = o[1] + ce.y + ce.h + a.u(8);
+        const x = std.math.clamp(cx - w / 2, cv.x + a.u(8), cv.x + cv.w - w - a.u(8));
+        return .{ .x = @round(x), .y = @round(y), .w = @round(w), .h = h };
+    }
+
+    fn selHas(a: *App, mask: u8) bool {
+        const s0 = a.sel.start();
+        const s1 = a.sel.end();
+        var bi = s0.block;
+        while (bi <= s1.block) : (bi += 1) {
+            const b = a.blk(bi);
+            const from = if (bi == s0.block) s0.off else 0;
+            const to = if (bi == s1.block) s1.off else b.len();
+            for (b.styles.items[from..to]) |st| if (st & mask == 0) return false;
+        }
+        return true;
+    }
+
+    fn drawFmtBar(a: *App) void {
+        const rc = a.fmtBarRect() orelse return;
+        const r = a.r;
+        const th = &a.th;
+        r.shadow(.{ .x = rc.x, .y = rc.y + a.u(2), .w = rc.w, .h = rc.h }, th.crust.alpha(if (th.paper) 0.18 else 0.5), a.u(10), a.u(10));
+        r.border(rc, th.surface.alpha(0.98), th.surface1.alpha(0.9), 1, a.u(10));
+        const f = a.fonts.fileForWeight(.sans, .semibold);
+        const sz = a.u(11);
+        var x = rc.x + a.u(4);
+        for (fmt_items, 0..) |it, i| {
+            const w = a.fmtItemW(i);
+            const br: Rect = .{ .x = x, .y = rc.y + a.u(4), .w = w, .h = rc.h - a.u(8) };
+            const on = a.selHas(it.mask);
+            if (on) r.rectR(br, th.surface2.alpha(0.9), a.u(7)) else if (a.hover(br)) r.rectR(br, th.surface1.alpha(0.9), a.u(7));
+            const tw = a.textW(it.label, f, sz);
+            const col = if (on) th.fg else th.subtext;
+            _ = a.text(it.label, br.x + (w - tw) / 2, br.y + br.h / 2 + sz * 0.36, f, sz, col, null);
+            if (i == 2) r.rect(br.x + (w - tw) / 2, br.y + br.h / 2 + sz * 0.55, tw, @max(1, a.u(1)), col, 0);
+            if (i == 3) r.rect(br.x + (w - tw) / 2 - a.u(1), br.y + br.h / 2 - sz * 0.05, tw + a.u(2), @max(1, a.u(1)), col, 0);
+            if (i == 5) r.rect(br.x + (w - tw) / 2 - a.u(2), br.y + br.h / 2 + sz * 0.5, tw + a.u(4), a.u(3), th.marker(.yellow), a.u(1));
+            x += w;
+        }
+    }
+
+    pub fn fmtItemPub(a: *App, i: usize) ?[2]f32 {
+        const rc = a.fmtBarRect() orelse return null;
+        var bx = rc.x + a.u(4);
+        for (0..fmt_items.len) |k| {
+            const w = a.fmtItemW(k);
+            if (k == i) return .{ bx + w / 2, rc.y + rc.h / 2 };
+            bx += w;
+        }
+        return null;
+    }
+
+    fn fmtPress(a: *App, x: f32, y: f32) bool {
+        const rc = a.fmtBarRect() orelse return false;
+        if (!rc.contains(x, y)) return false;
+        var bx = rc.x + a.u(4);
+        for (fmt_items, 0..) |it, i| {
+            const w = a.fmtItemW(i);
+            if (x >= bx and x < bx + w) {
+                a.toggleStyle(it.mask);
+                a.changed();
+                a.needs_frame = true;
+                return true;
+            }
+            bx += w;
+        }
+        return true;
     }
 
     fn exportDir(buf: []u8) []const u8 {
@@ -1584,16 +1726,17 @@ pub const App = struct {
             a.drawRewindBar();
         } else if (!a.graph_on) {
             a.drawNibPreview();
-            a.drawPalette();
-            if (a.brush_card) a.drawBrushCard();
+            if (!a.tablet) a.drawPalette();
+            if (a.brush_card and !a.tablet) a.drawBrushCard();
             if (a.ring != null) a.drawRing();
         }
-        a.drawHeadButtons();
+        if (a.tablet) a.drawTabletExit() else a.drawHeadButtons();
         if (!a.graph_on and a.find != null) a.drawFindBar();
         a.slashSync();
         if (a.menu != null) a.drawMenu();
         if (a.quick != null) a.drawQuick();
         if (a.panel != .none) a.drawPanel();
+        a.drawFmtBar();
         a.drawLinkPeek();
         a.drawToast();
         a.drawTips();
@@ -1674,7 +1817,8 @@ pub const App = struct {
         // header: the note's date, quiet
         const hh = a.headerH();
         if (a.scroll > 1) r.rect(cv.x, top - 1, cv.w, 1, th.surface1.alpha(0.6), 0);
-        if (a.note) |i| {
+        if (a.note != null and !a.tablet) {
+            const i = a.note.?;
             var buf: [64]u8 = undefined;
             const date = formatDate(&buf, a.st.notes.items[i].modified, true);
             const f = a.fonts.fileForWeight(.sans, .regular);
@@ -1683,6 +1827,7 @@ pub const App = struct {
             const dx = cv.x + (cv.w - tw) / 2;
             if (dx + tw + a.u(10) < a.headBtnRect(0).x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
         }
+        if (a.tablet) return;
         // header buttons: sidebar toggle (left), new note (right)
         a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
         a.icon(.compose, cv.x + cv.w - a.u(32), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.newRect()));
@@ -2709,6 +2854,7 @@ pub const App = struct {
             .diagram_sankey => a.makeChart(diagram_samples[6]),
             .diagram_class => a.makeChart(diagram_samples[7]),
             .export_chart => a.exportChart(),
+            .tablet => a.toggleTablet(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -2936,11 +3082,27 @@ pub const App = struct {
     };
     const pal_colors = [_]theme.Ink{ .ink, .red, .orange, .yellow, .green, .blue, .purple };
 
+    const pal_blocks = [_]struct { cmd: Cmd, kind: doc.Kind, label: []const u8 }{
+        .{ .cmd = .h1, .kind = .h1, .label = "H1" },
+        .{ .cmd = .h2, .kind = .h2, .label = "H2" },
+        .{ .cmd = .bullet, .kind = .bullet, .label = "•" },
+        .{ .cmd = .number, .kind = .number, .label = "1." },
+        .{ .cmd = .check, .kind = .check, .label = "" },
+        .{ .cmd = .quote, .kind = .quote, .label = "“" },
+        .{ .cmd = .code_block, .kind = .code, .label = "{ }" },
+    };
+    const pal_block_w = 26;
+
+    fn paletteText(a: *const App) bool {
+        return a.tool == .text;
+    }
+
     fn paletteRect(a: *const App) Rect {
         const cv = a.canvasRect();
         const n_tools: f32 = pal_tools.len;
         const n_cols: f32 = pal_colors.len;
-        const w = a.u(8) + n_tools * a.u(30) + a.u(13) + n_cols * a.u(22) + a.u(6);
+        const tail = if (a.paletteText()) @as(f32, pal_blocks.len) * a.u(pal_block_w) else n_cols * a.u(22);
+        const w = a.u(8) + n_tools * a.u(30) + a.u(13) + tail + a.u(6);
         const h = a.u(38);
         return .{ .x = @round(cv.x + (cv.w - w) / 2), .y = @round(cv.y + cv.h - h - a.u(16)), .w = @round(w), .h = h };
     }
@@ -2965,6 +3127,25 @@ pub const App = struct {
         x += a.u(4);
         r.rect(x, pr.y + a.u(9), 1, pr.h - a.u(18), th.surface2.alpha(0.8), 0);
         x += a.u(9);
+        if (a.paletteText()) {
+            const kind = if (a.sel.head.block < a.d.blocks.items.len) a.blk(a.sel.head.block).attrs.kind else .p;
+            const f = a.fonts.fileForWeight(.sans, .semibold);
+            const sz = a.u(11);
+            for (pal_blocks) |pb| {
+                const rc: Rect = .{ .x = x, .y = pr.y + (pr.h - bs) / 2, .w = a.u(pal_block_w) - a.u(2), .h = bs };
+                const on = kind == pb.kind;
+                if (on) r.rectR(rc, th.surface2.alpha(0.9), a.u(8)) else if (a.hover(rc)) r.rectR(rc, th.surface1.alpha(0.9), a.u(8));
+                const col = if (on) th.fg else th.subtext;
+                if (pb.label.len == 0) {
+                    a.icon(.check, rc.x + (rc.w - a.u(20)) / 2, rc.y + (rc.h - a.u(20)) / 2, a.u(20), col, false);
+                } else {
+                    const tw = a.textW(pb.label, f, sz);
+                    _ = a.text(pb.label, rc.x + (rc.w - tw) / 2, rc.y + rc.h / 2 + sz * 0.36, f, sz, col, null);
+                }
+                x += a.u(pal_block_w);
+            }
+            return;
+        }
         const cur = if (a.tool == .marker) a.marker_color else a.color;
         for (pal_colors) |ic| {
             const d = a.u(14);
@@ -4347,6 +4528,7 @@ pub const App = struct {
         a.clicked.x = x;
         a.clicked.y = y;
 
+        if (a.fmtPress(x, y)) return;
         if (a.findClick(x, y)) return;
         if (a.find) |*f| f.focus = false;
         // the brush card, then the palette
@@ -4354,8 +4536,9 @@ pub const App = struct {
             if (a.brushCardRect().contains(x, y)) return a.brushCardClick(x, y);
             if (!a.paletteRect().contains(x, y)) a.brush_card = false;
         }
+        if (a.tablet and a.tabletExitRect().contains(x, y)) return a.toggleTablet();
         const pr = a.paletteRect();
-        if (pr.contains(x, y) and !a.graph_on) {
+        if (pr.contains(x, y) and !a.graph_on and !a.tablet) {
             a.paletteClick(x);
             return;
         }
@@ -4366,16 +4549,18 @@ pub const App = struct {
             return;
         }
         a.search_focus = false;
-        if (a.toggleRect().contains(x, y)) {
-            a.sidebar = !a.sidebar;
-            return;
+        if (!a.tablet) {
+            if (a.toggleRect().contains(x, y)) {
+                a.sidebar = !a.sidebar;
+                return;
+            }
+            if (a.newRect().contains(x, y)) {
+                if (a.graph_on) a.closeGraph();
+                a.newNote();
+                return;
+            }
+            for (head_btns, 0..) |hb, i| if (a.headBtnRect(i).contains(x, y)) return a.headPress(hb.cmd);
         }
-        if (a.newRect().contains(x, y)) {
-            if (a.graph_on) a.closeGraph();
-            a.newNote();
-            return;
-        }
-        for (head_btns, 0..) |hb, i| if (a.headBtnRect(i).contains(x, y)) return a.headPress(hb.cmd);
         if (a.graph_on) return a.graphPress(x, y);
         for (a.back_rows.items) |br| if (br.rc.contains(x, y) and y > a.headerH()) {
             const ni = br.note;
@@ -4426,6 +4611,13 @@ pub const App = struct {
             bx += a.u(30);
         }
         bx += a.u(13);
+        if (a.paletteText()) {
+            for (pal_blocks) |pb| {
+                if (x >= bx and x < bx + a.u(pal_block_w)) return a.run(pb.cmd);
+                bx += a.u(pal_block_w);
+            }
+            return;
+        }
         for (pal_colors) |ic| {
             if (x >= bx and x < bx + a.u(22)) {
                 if (a.tool == .lasso and a.ink_sel.items.len > 0) return a.recolorInk(ic);
@@ -5119,6 +5311,7 @@ pub const App = struct {
         if (a.rewind != null) return a.rewindKey(sym, m);
         if (a.panel != .none) return a.panelKey(sym, utf8, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
+        if (sym == c.XKB_KEY_F11) return a.toggleTablet();
         if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
         if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);
         if (a.menu != null and a.menuKey(sym, utf8)) return;

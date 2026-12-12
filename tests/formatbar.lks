@@ -1,0 +1,14 @@
+# Selected text gets a format bar above it; each button toggles its style
+type Format\n
+type Hello wide world
+key shift+Home
+clickfmt 0
+expectstyle 1 0 1
+clickfmt 0
+expectstyle 1 0 0
+clickfmt 5
+expectstyle 1 6 32
+clickfmt 1
+expectstyle 1 15 34
+key ctrl+z
+expectstyle 1 15 32

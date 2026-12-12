@@ -638,6 +638,16 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 }
                 a.button(.left, false, a.held);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "clickfmt") and nn >= 1) {
+                settle(a, w, h, scale);
+                const p = a.fmtItemPub(@intFromFloat(nums[0])) orelse fail(ln_no, "no format bar", rest);
+                a.clicked.time = 0;
+                a.pointerMove(p[0], p[1]);
+                a.button(.left, true, .{});
+                a.button(.left, false, .{});
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expecttablet") and nn >= 2) {
+                if (a.tablet != (nums[0] != 0) or a.sidebar != (nums[1] != 0)) fail(ln_no, "tablet / sidebar state", rest);
             } else if (std.mem.eql(u8, cmd, "expecttoast")) {
                 if (std.mem.indexOf(u8, a.toastText(), rest) == null) fail(ln_no, "toast says", a.toastText());
             } else if (std.mem.eql(u8, cmd, "expecthas")) {

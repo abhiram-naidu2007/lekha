@@ -13,6 +13,8 @@ pub const sections = [_]Section{
         .{ .what = "Today's note", .how = "Ctrl Shift D", .cmd = "daily" },
         .{ .what = "Settings", .how = "Ctrl ,", .cmd = "settings" },
         .{ .what = "This help", .how = "F1 · Ctrl /" },
+        .{ .what = "Tablet mode: only the page, full screen", .how = "F11", .cmd = "tablet" },
+        .{ .what = "Format selected text: bold, italic, mark, link", .how = "the bar above a selection" },
     } },
     .{ .title = "Writing", .items = &.{
         .{ .what = "Heading, subheading, small heading", .how = "# space · ## space · Ctrl 1 2 3", .cmd = "h1" },

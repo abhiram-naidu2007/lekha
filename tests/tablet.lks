@@ -1,0 +1,13 @@
+# Tablet mode: F11 hides the notes list, header and toolbar; the corner button or F11 brings them back
+type Sketch\n
+expecttablet 0 1
+key F11
+expecttablet 1 0
+expecttoast Tablet mode
+pen 400 300 500 320 600 300
+expectstrokes 1
+key F11
+expecttablet 0 1
+key F11
+click 1175 23
+expecttablet 0 1

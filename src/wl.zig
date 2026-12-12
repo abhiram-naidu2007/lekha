@@ -80,6 +80,7 @@ pub const Win = struct {
     surface: ?*c.struct_wl_surface = null,
     xdg_surface: ?*c.struct_xdg_surface = null,
     toplevel: ?*c.struct_xdg_toplevel = null,
+    fullscreen: bool = false,
     viewport: ?*c.struct_wp_viewport = null,
     frac: ?*c.struct_wp_fractional_scale_v1 = null,
 
@@ -266,6 +267,10 @@ fn draw(w: *Win) void {
         w.title[n] = 0;
         w.title_len = n;
         c.xdg_toplevel_set_title(w.toplevel, &w.title);
+    }
+    if (a.tablet != w.fullscreen) {
+        w.fullscreen = a.tablet;
+        if (a.tablet) c.xdg_toplevel_set_fullscreen(w.toplevel, null) else c.xdg_toplevel_unset_fullscreen(w.toplevel);
     }
     setCursor(w);
 }
