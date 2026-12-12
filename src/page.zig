@@ -162,7 +162,7 @@ pub const Page = struct {
         p.vault_gen = if (p.vault) |v| v.gen else 0;
         p.tops.clearRetainingCapacity();
         // checklist counts for "progress tasks"
-        var ctx: chart.Ctx = .{ .vault = p.vault };
+        var ctx: chart.Ctx = .{ .vault = p.vault, .fonts = eng.fonts };
         for (d.blocks.items) |*b| if (b.attrs.kind == .check) {
             if (b.attrs.checked) ctx.done_tasks += 1 else ctx.open_tasks += 1;
         };

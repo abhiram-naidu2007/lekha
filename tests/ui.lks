@@ -1,9 +1,9 @@
 # Finding features: the "/" Insert menu, the + button menu, Help (F1), Settings (Ctrl ,)
 type Menus\n
 type /
-expectmenu 19
+expectmenu 26
 type ta
-expectmenu 7
+expectmenu 8
 key Escape
 expectmenu 0
 expect 1 /ta
@@ -17,7 +17,7 @@ expectkind 1 check
 expect 1 
 # the + button: a menu that filters as you type
 click 1006 19
-expectmenu 19
+expectmenu 26
 type quote
 expectmenu 1
 key Return

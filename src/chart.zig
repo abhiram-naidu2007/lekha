@@ -16,6 +16,7 @@ const gl = @import("gl.zig");
 const font = @import("font.zig");
 const theme = @import("theme.zig");
 const sys = @import("sys.zig");
+const diagram = @import("diagram.zig");
 
 const Color = theme.Color;
 
@@ -34,6 +35,16 @@ pub const Type = enum {
     progress,
     calendar,
     spark,
+    radar,
+    funnel,
+    waterfall,
+    flow,
+    tree,
+    mind,
+    seq,
+    sankey,
+    timeline,
+    gantt,
 
     pub fn label(t: Type) []const u8 {
         return switch (t) {
@@ -51,21 +62,70 @@ pub const Type = enum {
             .progress => "Progress",
             .calendar => "Calendar",
             .spark => "Sparkline",
+            .radar => "Radar",
+            .funnel => "Funnel",
+            .waterfall => "Waterfall",
+            .flow => "Flowchart",
+            .tree => "Tree",
+            .mind => "Mind map",
+            .seq => "Sequence",
+            .sankey => "Sankey",
+            .timeline => "Timeline",
+            .gantt => "Gantt",
+        };
+    }
+
+    /// The diagram kind a type draws as (null: a data chart).
+    pub fn diagramKind(t: Type) ?diagram.Kind {
+        return switch (t) {
+            .flow => .flow,
+            .tree => .tree,
+            .mind => .mind,
+            .seq => .seq,
+            .sankey => .sankey,
+            .timeline => .timeline,
+            .gantt => .gantt,
+            else => null,
+        };
+    }
+
+    pub fn ofDiagram(k: diagram.Kind) Type {
+        return switch (k) {
+            .flow => .flow,
+            .tree => .tree,
+            .mind => .mind,
+            .seq => .seq,
+            .sankey => .sankey,
+            .timeline => .timeline,
+            .gantt => .gantt,
         };
     }
 };
 
 const aliases = [_]struct { word: []const u8, t: Type }{
-    .{ .word = "bar", .t = .bar },           .{ .word = "bars", .t = .bar },          .{ .word = "column", .t = .bar },
-    .{ .word = "hbar", .t = .hbar },         .{ .word = "rows", .t = .hbar },         .{ .word = "stack", .t = .stack },
-    .{ .word = "stacked", .t = .stack },     .{ .word = "line", .t = .line },         .{ .word = "area", .t = .area },
-    .{ .word = "scatter", .t = .scatter },   .{ .word = "xy", .t = .scatter },        .{ .word = "pie", .t = .pie },
-    .{ .word = "donut", .t = .donut },       .{ .word = "ring", .t = .donut },        .{ .word = "hist", .t = .hist },
-    .{ .word = "histogram", .t = .hist },    .{ .word = "heat", .t = .heat },         .{ .word = "heatmap", .t = .heat },
-    .{ .word = "matrix", .t = .heat },       .{ .word = "progress", .t = .progress }, .{ .word = "goals", .t = .progress },
-    .{ .word = "calendar", .t = .calendar }, .{ .word = "spark", .t = .spark },       .{ .word = "sparkline", .t = .spark },
-    .{ .word = "chart", .t = .auto },        .{ .word = "auto", .t = .auto },
+    .{ .word = "bar", .t = .bar },           .{ .word = "bars", .t = .bar },           .{ .word = "column", .t = .bar },
+    .{ .word = "hbar", .t = .hbar },         .{ .word = "rows", .t = .hbar },          .{ .word = "stack", .t = .stack },
+    .{ .word = "stacked", .t = .stack },     .{ .word = "line", .t = .line },          .{ .word = "area", .t = .area },
+    .{ .word = "scatter", .t = .scatter },   .{ .word = "xy", .t = .scatter },         .{ .word = "pie", .t = .pie },
+    .{ .word = "donut", .t = .donut },       .{ .word = "ring", .t = .donut },         .{ .word = "hist", .t = .hist },
+    .{ .word = "histogram", .t = .hist },    .{ .word = "heat", .t = .heat },          .{ .word = "heatmap", .t = .heat },
+    .{ .word = "matrix", .t = .heat },       .{ .word = "progress", .t = .progress },  .{ .word = "goals", .t = .progress },
+    .{ .word = "calendar", .t = .calendar }, .{ .word = "spark", .t = .spark },        .{ .word = "sparkline", .t = .spark },
+    .{ .word = "chart", .t = .auto },        .{ .word = "auto", .t = .auto },          .{ .word = "radar", .t = .radar },
+    .{ .word = "spider", .t = .radar },      .{ .word = "funnel", .t = .funnel },      .{ .word = "waterfall", .t = .waterfall },
+    .{ .word = "bridge", .t = .waterfall },  .{ .word = "flow", .t = .flow },          .{ .word = "flowchart", .t = .flow },
+    .{ .word = "graph", .t = .flow },        .{ .word = "diagram", .t = .flow },       .{ .word = "tree", .t = .tree },
+    .{ .word = "org", .t = .tree },          .{ .word = "mind", .t = .mind },          .{ .word = "mindmap", .t = .mind },
+    .{ .word = "seq", .t = .seq },           .{ .word = "sequence", .t = .seq },       .{ .word = "sequencediagram", .t = .seq },
+    .{ .word = "sankey", .t = .sankey },     .{ .word = "sankey-beta", .t = .sankey }, .{ .word = "timeline", .t = .timeline },
+    .{ .word = "gantt", .t = .gantt },
 };
+
+/// The type a first-line word names ("gantt", "mindmap", "graph"…), case ignored.
+pub fn typeOfWord(w: []const u8) ?Type {
+    for (aliases) |a| if (std.ascii.eqlIgnoreCase(a.word, w)) return a.t;
+    return null;
+}
 
 /// The word written for a type in the spec line.
 pub fn word(t: Type) []const u8 {
@@ -88,6 +148,8 @@ pub const Vault = struct {
 
 pub const Ctx = struct {
     vault: ?*const Vault = null,
+    /// for exact text widths when laying out diagrams
+    fonts: ?*font.Fonts = null,
     open_tasks: u32 = 0,
     done_tasks: u32 = 0,
 };
@@ -111,6 +173,8 @@ pub const Chart = struct {
     cols: usize = 0,
     percent: bool = false,
     has_labels: bool = false,
+    /// a diagram instead of a data chart (see diagram.zig)
+    dg: ?diagram.Diagram = null,
 
     pub fn init(gpa: std.mem.Allocator) Chart {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -133,7 +197,7 @@ pub const Chart = struct {
             ch.rows = 0;
             ch.cols = 0;
         };
-        ch.kind = if (ch.spec == .auto) ch.autoType() else ch.spec;
+        ch.kind = if (ch.dg) |dg| Type.ofDiagram(dg.kind) else if (ch.spec == .auto) ch.autoType() else ch.spec;
     }
 
     fn parseInner(ch: *Chart, text: []const u8, ctx: Ctx) !void {
@@ -175,7 +239,22 @@ pub const Chart = struct {
                         };
                     }
                 }
-                if (ch.spec_len > 0) continue;
+                if (ch.spec_len > 0) {
+                    if (ch.spec.diagramKind()) |dk| {
+                        const nl = std.mem.indexOfScalar(u8, text, '\n');
+                        const body = if (nl) |k| text[k + 1 ..] else "";
+                        ch.dg = try diagram.build(al, dk, ch.title, body, ctx.fonts);
+                        ch.title = ch.dg.?.title;
+                        return;
+                    }
+                    continue;
+                }
+                // no type word: lines of arrows draw as a flowchart
+                if (diagram.detect(text)) {
+                    ch.dg = try diagram.build(al, null, "", text, ctx.fonts);
+                    ch.title = ch.dg.?.title;
+                    return;
+                }
             }
             if (ln.len == 0 or std.mem.startsWith(u8, ln, "//")) continue;
             if (isRule(ln)) continue;
@@ -375,6 +454,11 @@ pub const Chart = struct {
                 k.* += 1;
             }
         }.f;
+        if (ch.dg) |*dg| {
+            var kb: [8]diagram.Kind = undefined;
+            for (dg.kinds(&kb)) |k| add(out, &n, Type.ofDiagram(k));
+            return out[0..n];
+        }
         add(out, &n, .auto);
         if (ch.source == .notes) {
             for ([_]Type{ .calendar, .line, .area, .bar, .spark }) |t| add(out, &n, t);
@@ -383,10 +467,12 @@ pub const Chart = struct {
         } else if (!ch.has_labels and ch.cols >= 2) {
             for ([_]Type{ .scatter, .line, .bar, .heat }) |t| add(out, &n, t);
         } else if (ch.cols == 1) {
-            for ([_]Type{ .bar, .hbar, .line, .area, .pie, .donut, .spark, .hist }) |t| add(out, &n, t);
+            for ([_]Type{ .bar, .hbar, .line, .area, .pie, .donut, .funnel, .waterfall, .spark, .hist }) |t| add(out, &n, t);
             if (ch.days.len > 0) add(out, &n, .calendar);
+            if (ch.rows >= 3 and ch.days.len == 0) add(out, &n, .radar);
         } else {
             for ([_]Type{ .bar, .stack, .line, .area, .heat, .hbar, .scatter }) |t| add(out, &n, t);
+            if (ch.rows >= 3) add(out, &n, .radar);
         }
         return out[0..n];
     }
@@ -394,6 +480,7 @@ pub const Chart = struct {
     /// The title row: only when there is a title or a legend to show.
     pub fn headH(ch: *const Chart, s: f32) f32 {
         if (ch.kind == .spark) return 0;
+        if (ch.dg != null) return if (ch.title.len > 0) 24 * s else 4 * s;
         if (ch.title.len > 0 or (ch.names.len > 1 and ch.kind != .heat and ch.kind != .scatter)) return 24 * s;
         return 4 * s;
     }
@@ -402,6 +489,7 @@ pub const Chart = struct {
     pub fn height(ch: *const Chart, width: f32, s: f32) f32 {
         const head = ch.headH(s);
         const rows: f32 = @floatFromInt(@min(ch.rows, 80));
+        if (ch.dg) |*dg| return head + dg.height(width, s);
         return switch (ch.kind) {
             .spark => 50 * s,
             .hbar => head + @max(rows, 1) * 21 * s + 8 * s,
@@ -409,10 +497,16 @@ pub const Chart = struct {
             .heat => head + 20 * s + @max(rows, 1) * 26 * s + 6 * s,
             .calendar => head + 16 * s + 7 * calCell(width, s) + 10 * s,
             .pie, .donut => head + 190 * s,
+            .radar => head + 250 * s,
+            .funnel => head + @max(rows, 1) * 30 * s + 6 * s,
             else => head + 200 * s,
         };
     }
 };
+
+fn isTotalRow(label: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(label, "total") or std.ascii.eqlIgnoreCase(label, "=") or std.ascii.eqlIgnoreCase(label, "net") or std.ascii.eqlIgnoreCase(label, "sum");
+}
 
 fn calCell(width: f32, s: f32) f32 {
     return std.math.clamp((width - 30 * s) / 53, 6 * s, 15 * s);
@@ -576,6 +670,14 @@ pub fn parseNum(cell_in: []const u8) ?Num {
 
 // ------------------------------------------------------------ dates
 
+pub fn daysFrom(y: i32, m: i32, d: i32) i32 {
+    return daysFromCivil(y, m, d);
+}
+
+pub fn dayStr(buf: *[16]u8, day: i32) []const u8 {
+    return dayString(buf, day);
+}
+
 fn daysFromCivil(y_in: i32, m: i32, d: i32) i32 {
     const y = if (m <= 2) y_in - 1 else y_in;
     const era = @divFloor(y, 400);
@@ -605,7 +707,7 @@ fn dayString(buf: *[16]u8, day: i32) []const u8 {
 }
 
 /// "2026-12-12", "2026/12/12", "2026-12" (the 1st).
-fn parseDate(s: []const u8) ?i32 {
+pub fn parseDate(s: []const u8) ?i32 {
     if (s.len != 10 and s.len != 7) return null;
     if (s[4] != '-' and s[4] != '/') return null;
     const y = std.fmt.parseInt(i32, s[0..4], 10) catch return null;
@@ -634,7 +736,7 @@ fn niceStep(range: f64, target: f64) f64 {
     return nice * mag;
 }
 
-fn fmtNum(buf: []u8, x: f64) []const u8 {
+pub fn fmtNum(buf: []u8, x: f64) []const u8 {
     const a = @abs(x);
     if (a >= 1e9) return trimZeros(std.fmt.bufPrint(buf, "{d:.1}B", .{x / 1e9}) catch "");
     if (a >= 1e6) return trimZeros(std.fmt.bufPrint(buf, "{d:.1}M", .{x / 1e6}) catch "");
@@ -695,7 +797,7 @@ pub const Painter = struct {
         p.line.deinit(p.gpa);
     }
 
-    fn file(p: *Painter, w: enum { regular, medium, semibold }) u32 {
+    pub fn file(p: *Painter, w: enum { regular, medium, semibold }) u32 {
         return switch (w) {
             .regular => p.fonts.fileForWeight(.sans, .regular),
             .medium => p.fonts.fileForWeight(.sans, .medium),
@@ -703,13 +805,13 @@ pub const Painter = struct {
         };
     }
 
-    fn textW(p: *Painter, str: []const u8, f: u32, size: f32) f32 {
+    pub fn textW(p: *Painter, str: []const u8, f: u32, size: f32) f32 {
         p.line.set(p.fonts, str, f, size);
         return p.line.width;
     }
 
     /// Draws text; align 0 left, 0.5 centre, 1 right of x. Clipped to max_w with an ellipsis.
-    fn text(p: *Painter, str: []const u8, x: f32, baseline: f32, f: u32, size: f32, col: Color, alignment: f32, max_w: f32) void {
+    pub fn text(p: *Painter, str: []const u8, x: f32, baseline: f32, f: u32, size: f32, col: Color, alignment: f32, max_w: f32) void {
         p.line.set(p.fonts, str, f, size);
         var glyphs = p.line.glyphs.items;
         var w = p.line.width;
@@ -727,7 +829,7 @@ pub const Painter = struct {
         }
     }
 
-    fn seg(p: *Painter, a: [2]f32, b: [2]f32, w: f32) void {
+    pub fn seg(p: *Painter, a: [2]f32, b: [2]f32, w: f32) void {
         const dx = b[0] - a[0];
         const dy = b[1] - a[1];
         const len = @sqrt(dx * dx + dy * dy);
@@ -740,28 +842,28 @@ pub const Painter = struct {
         }) catch {};
     }
 
-    fn tri(p: *Painter, a: [2]f32, b: [2]f32, c: [2]f32) void {
+    pub fn tri(p: *Painter, a: [2]f32, b: [2]f32, c: [2]f32) void {
         p.verts.appendSlice(p.gpa, &.{ a, b, c }) catch {};
     }
 
-    fn flush(p: *Painter, col: Color) void {
+    pub fn flush(p: *Painter, col: Color) void {
         p.r.streamMesh(p.verts.items, 0, 0, 1, col, .solid);
         p.verts.clearRetainingCapacity();
     }
 
     /// A polyline with round joins.
-    fn polyline(p: *Painter, pts: []const [2]f32, w: f32, col: Color) void {
+    pub fn polyline(p: *Painter, pts: []const [2]f32, w: f32, col: Color) void {
         if (pts.len < 2) return;
         for (pts[0 .. pts.len - 1], pts[1..]) |a, b| p.seg(a, b, w);
         p.flush(col);
         if (pts.len < 400) for (pts) |q| p.r.rect(q[0] - w / 2, q[1] - w / 2, w, w, col, w / 2);
     }
 
-    fn dot(p: *Painter, x: f32, y: f32, rad: f32, col: Color) void {
+    pub fn dot(p: *Painter, x: f32, y: f32, rad: f32, col: Color) void {
         p.r.rect(x - rad, y - rad, rad * 2, rad * 2, col, rad);
     }
 
-    fn tipAdd(p: *Painter, col: ?Color, comptime fmt: []const u8, args: anytype) void {
+    pub fn tipAdd(p: *Painter, col: ?Color, comptime fmt: []const u8, args: anytype) void {
         if (p.tip.n == p.tip.rows.len) return;
         const row = &p.tip.rows[p.tip.n];
         const s = std.fmt.bufPrint(&row.text, fmt, args) catch row.text[0..];
@@ -802,7 +904,7 @@ pub const Painter = struct {
         }
     }
 
-    fn hovering(p: *const Painter, rc: gl.Rect) bool {
+    pub fn hovering(p: *const Painter, rc: gl.Rect) bool {
         return rc.contains(p.mouse[0], p.mouse[1]);
     }
 
@@ -819,7 +921,7 @@ pub const Painter = struct {
                 p.text(ch.title, x, area.y + 14 * s, p.file(.semibold), 11.5 * s, th.fg, 0, area.w * 0.5);
                 x += @min(p.textW(ch.title, p.file(.semibold), 11.5 * s), area.w * 0.5) + 14 * s;
             }
-            const legend = ch.names.len > 1 and ch.kind != .heat and ch.kind != .scatter;
+            const legend = ch.dg == null and ch.names.len > 1 and ch.kind != .heat and ch.kind != .scatter;
             if (legend) for (ch.names, 0..) |nm, i| {
                 if (x > area.x + area.w - 140 * s) break;
                 p.r.rect(x, area.y + 7.5 * s, 8 * s, 8 * s, seriesColor(th, i), 2 * s);
@@ -837,6 +939,11 @@ pub const Painter = struct {
             p.text(name, cr.x + cr.w / 2, cr.y + 13 * s, p.file(.medium), 9.5 * s, if (on) th.fg else th.subtext, 0.5, cr.w);
         }
         const plot: gl.Rect = .{ .x = area.x, .y = area.y + head, .w = area.w, .h = area.h - head };
+        if (ch.dg) |*dg| {
+            diagram.draw(p, dg, plot);
+            p.drawTip(clip);
+            return;
+        }
         if (ch.rows == 0) {
             p.text("Type rows of data below: a label, then numbers", plot.x, plot.y + 30 * s, p.file(.regular), 10.5 * s, th.dim, 0, plot.w);
             return;
@@ -852,8 +959,155 @@ pub const Painter = struct {
             .progress => p.progress(ch, plot),
             .calendar => p.calendar(ch, plot),
             .spark => p.spark(ch, plot),
+            .radar => p.radar(ch, plot),
+            .funnel => p.funnel(ch, plot),
+            .waterfall => p.waterfall(ch, plot),
+            // diagrams are drawn above
+            .flow, .tree, .mind, .seq, .sankey, .timeline, .gantt => {},
         }
         p.drawTip(clip);
+    }
+
+    /// Radar (spider): one spoke per row, one polygon per series.
+    fn radar(p: *Painter, ch: *const Chart, plot: gl.Rect) void {
+        const s = p.s;
+        const th = p.th;
+        const n = @min(ch.rows, 24);
+        if (n < 3) return p.bars(ch, plot, false);
+        const cx = plot.x + plot.w / 2;
+        const cy = plot.y + plot.h / 2 + 2 * s;
+        const rad = @min(plot.h / 2 - 22 * s, plot.w / 2 - 70 * s);
+        if (rad < 20 * s) return;
+        const hi = range(ch, false)[1];
+        const top = if (hi > 0) hi * 1.05 else 1;
+        const ang = struct {
+            fn f(i: usize, cnt: usize) f32 {
+                return -std.math.pi / 2.0 + 2 * std.math.pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(cnt));
+            }
+        }.f;
+        // rings and spokes
+        for (1..5) |ring| {
+            const rr = rad * @as(f32, @floatFromInt(ring)) / 4;
+            for (0..n) |i| {
+                const a0 = ang(i, n);
+                const a1 = ang((i + 1) % n, n);
+                p.seg(.{ cx + @cos(a0) * rr, cy + @sin(a0) * rr }, .{ cx + @cos(a1) * rr, cy + @sin(a1) * rr }, 1);
+            }
+        }
+        for (0..n) |i| p.seg(.{ cx, cy }, .{ cx + @cos(ang(i, n)) * rad, cy + @sin(ang(i, n)) * rad }, 1);
+        p.flush(th.surface1.alpha(0.7));
+        const fr = p.file(.regular);
+        var b: [24]u8 = undefined;
+        for (0..n) |i| {
+            const a = ang(i, n);
+            const lx = cx + @cos(a) * (rad + 10 * s);
+            const ly = cy + @sin(a) * (rad + 10 * s) + 9.5 * s * 0.36;
+            const al: f32 = if (@cos(a) > 0.3) 0 else if (@cos(a) < -0.3) 1 else 0.5;
+            p.text(xLabel(ch, i, &b), lx, ly, fr, 9.5 * s, th.subtext, al, 68 * s);
+        }
+        var hot: ?[2]usize = null;
+        var pts: [25][2]f32 = undefined;
+        for (0..ch.cols) |c| {
+            const col = seriesColor(th, c);
+            for (0..n) |i| {
+                const x = ch.v(i, c);
+                const f: f32 = if (std.math.isNan(x)) 0 else @floatCast(@max(x, 0) / top);
+                pts[i] = .{ cx + @cos(ang(i, n)) * rad * f, cy + @sin(ang(i, n)) * rad * f };
+                if (@abs(p.mouse[0] - pts[i][0]) < 6 * s and @abs(p.mouse[1] - pts[i][1]) < 6 * s) hot = .{ i, c };
+            }
+            for (0..n) |i| p.tri(.{ cx, cy }, pts[i], pts[(i + 1) % n]);
+            p.flush(col.alpha(0.16));
+            pts[n] = pts[0];
+            p.polyline(pts[0 .. n + 1], 2 * s, col);
+            for (pts[0..n]) |q| p.dot(q[0], q[1], 2.5 * s, col);
+        }
+        if (hot) |h| {
+            var nb: [32]u8 = undefined;
+            p.tipAdd(seriesColor(th, h[1]), "{s}", .{xLabel(ch, h[0], &b)});
+            p.tipAdd(null, "{s}{s}{s}", .{ if (ch.names.len > h[1]) ch.names[h[1]] else "", if (ch.names.len > h[1]) ": " else "", fmtNum(&nb, ch.v(h[0], h[1])) });
+        }
+    }
+
+    /// Funnel: centred bars, each as wide as its share of the first, with the step's rate.
+    fn funnel(p: *Painter, ch: *const Chart, plot: gl.Rect) void {
+        const s = p.s;
+        const th = p.th;
+        const rows = @min(ch.rows, 80);
+        var first: f64 = 0;
+        for (0..rows) |r| first = @max(first, ch.v(r, 0));
+        if (!(first > 0)) return;
+        const lw = @min(@as(f32, @floatFromInt(ch.maxLabel())) * 6.5 * s + 10 * s, plot.w * 0.3);
+        const bx = plot.x + lw;
+        const bw = plot.w - lw - 60 * s;
+        const fr = p.file(.regular);
+        const fm = p.file(.medium);
+        var nb: [32]u8 = undefined;
+        var pb: [32]u8 = undefined;
+        for (0..rows) |r| {
+            const x = ch.v(r, 0);
+            if (std.math.isNan(x)) continue;
+            const y = plot.y + @as(f32, @floatFromInt(r)) * 30 * s + 3 * s;
+            const w = @max(@as(f32, @floatCast(x / first)) * bw, 2 * s);
+            const rc: gl.Rect = .{ .x = bx + (bw - w) / 2, .y = y, .w = w, .h = 24 * s };
+            const on = p.hovering(.{ .x = plot.x, .y = y, .w = plot.w, .h = 24 * s });
+            p.r.rect(rc.x, rc.y, rc.w, rc.h, seriesColor(th, 0).alpha(if (on) 1 else 0.85 - 0.5 * @as(f32, @floatFromInt(r)) / @as(f32, @floatFromInt(rows))), 4 * s);
+            p.text(ch.labels[r], plot.x, y + 16 * s, fr, 10 * s, th.subtext, 0, lw - 8 * s);
+            p.text(fmtNum(&nb, x), bx + bw / 2, y + 16 * s, fm, 10 * s, th.fg, 0.5, bw);
+            const pct = std.fmt.bufPrint(&pb, "{d:.0}%", .{x / first * 100}) catch "";
+            p.text(pct, bx + bw + 8 * s, y + 16 * s, fr, 9.5 * s, th.dim, 0, 52 * s);
+            if (on and r > 0) {
+                const prev = ch.v(r - 1, 0);
+                p.tipAdd(seriesColor(th, 0), "{s}", .{ch.labels[r]});
+                if (prev > 0) p.tipAdd(null, "{d:.1}% of the step before", .{x / prev * 100});
+            }
+        }
+    }
+
+    /// Waterfall: each row moves a running total up or down; a row named "total" (or "=")
+    /// shows the total so far.
+    fn waterfall(p: *Painter, ch: *const Chart, plot: gl.Rect) void {
+        const s = p.s;
+        const th = p.th;
+        const rows = @min(ch.rows, 80);
+        var run: f64 = 0;
+        var lo: f64 = 0;
+        var hi: f64 = 0;
+        for (0..rows) |r| {
+            const x = ch.v(r, 0);
+            if (isTotalRow(ch.labels[r])) continue;
+            if (!std.math.isNan(x)) run += x;
+            lo = @min(lo, run);
+            hi = @max(hi, run);
+        }
+        const ax = p.yAxis(plot, lo, hi, true);
+        const box = ax.box;
+        const slot = box.w / @as(f32, @floatFromInt(@max(rows, 1)));
+        var xs_buf: [80]f32 = undefined;
+        run = 0;
+        var nb: [32]u8 = undefined;
+        for (0..rows) |r| {
+            const x = ch.v(r, 0);
+            const total = isTotalRow(ch.labels[r]);
+            const a = if (total) 0 else run;
+            const b = if (total) run else run + (if (std.math.isNan(x)) 0 else x);
+            const col = if (total) th.blue else if (b >= a) th.green else th.red;
+            const y0 = yOf(ax, @max(a, b));
+            const y1 = yOf(ax, @min(a, b));
+            const cx = box.x + slot * (@as(f32, @floatFromInt(r)) + 0.5);
+            xs_buf[r] = cx;
+            const bw = @min(slot * 0.62, 46 * s);
+            const rc: gl.Rect = .{ .x = cx - bw / 2, .y = y0, .w = bw, .h = @max(y1 - y0, 1) };
+            const on = p.hovering(.{ .x = cx - slot / 2, .y = box.y, .w = slot, .h = box.h });
+            p.r.rect(rc.x, rc.y, rc.w, rc.h, col.alpha(if (on) 1 else 0.82), 3 * s);
+            // connector to the next bar
+            if (r + 1 < rows) p.r.rect(cx + bw / 2, @round(yOf(ax, b)), slot - bw, 1, th.subtext.alpha(0.5), 0);
+            if (on) {
+                p.tipAdd(col, "{s}", .{ch.labels[r]});
+                p.tipAdd(null, "{s}{s}", .{ if (!total and b >= a) "+" else "", fmtNum(&nb, if (total) run else b - a) });
+            }
+            if (!total) run = b;
+        }
+        p.xLabels(ch, box, xs_buf[0..rows]);
     }
 
     // y axis with nice ticks; returns the plot box right of the labels

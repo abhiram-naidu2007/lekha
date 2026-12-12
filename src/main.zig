@@ -16,6 +16,7 @@ pub const doc = @import("doc.zig");
 pub const layout = @import("layout.zig");
 pub const ink = @import("ink.zig");
 pub const store = @import("store.zig");
+pub const diagram = @import("diagram.zig");
 pub const page = @import("page.zig");
 pub const app = @import("app.zig");
 pub const wl = @import("wl.zig");

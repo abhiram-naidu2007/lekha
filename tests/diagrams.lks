@@ -1,0 +1,29 @@
+# Diagrams: flowchart, mind map, tree, sequence, timeline, Gantt, Sankey, Mermaid paste
+type Diagrams\n
+type ```flow LR Sign-up\nVisit -> Form -> Check{Valid?}\nCheck -> Welcome: yes\nCheck -> Form: no\n\n
+expectkind 1 chart
+expectchart 1 flow
+type ```chart A -> B\nB -> C\n\n
+expectchart 2 flow
+type ```chart mind\nPlan\n  Read\n  Build\n    Code\n  Ship\n\n
+expectchart 3 mind
+key ctrl+p
+type diagram gantt
+key Return
+expectchart 4 gantt
+key Return
+key Return
+key ctrl+p
+type diagram sankey
+key Return
+expectchart 5 sankey
+key Return
+key Return
+type /seque
+key Return
+expectchart 6 seq
+key Return
+key Return
+paste graph TD\n  a[Start] --> b{Ok?}\n  b -->|yes| c((Done))\n  b -->|no| a
+expectchart 7 flow
+expect 7 graph TD\n  a[Start] --> b{Ok?}\n  b -->|yes| c((Done))\n  b -->|no| a

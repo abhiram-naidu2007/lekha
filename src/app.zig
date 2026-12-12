@@ -124,6 +124,13 @@ pub const Cmd = enum {
     chart_days,
     chart_tags,
     chart_tasks,
+    diagram_flow,
+    diagram_mind,
+    diagram_tree,
+    diagram_seq,
+    diagram_timeline,
+    diagram_gantt,
+    diagram_sankey,
     tidy_ink,
     brush_pen,
     brush_ball,
@@ -205,6 +212,13 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .chart_days, .name = "Chart: days you wrote (calendar)", .keys = "" },
     .{ .cmd = .chart_tags, .name = "Chart: tags across notes", .keys = "" },
     .{ .cmd = .chart_tasks, .name = "Chart: this note's checklist progress", .keys = "" },
+    .{ .cmd = .diagram_flow, .name = "Diagram: flowchart (A -> B)", .keys = "```flow space" },
+    .{ .cmd = .diagram_mind, .name = "Diagram: mind map from an outline", .keys = "" },
+    .{ .cmd = .diagram_tree, .name = "Diagram: tree / org chart", .keys = "" },
+    .{ .cmd = .diagram_seq, .name = "Diagram: sequence of messages", .keys = "" },
+    .{ .cmd = .diagram_timeline, .name = "Diagram: timeline", .keys = "" },
+    .{ .cmd = .diagram_gantt, .name = "Diagram: Gantt plan", .keys = "" },
+    .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey flows", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
 };
 
@@ -2149,6 +2163,13 @@ pub const App = struct {
             .chart_days => a.makeChart("calendar notes"),
             .chart_tags => a.makeChart("bar tags"),
             .chart_tasks => a.makeChart("progress tasks"),
+            .diagram_flow => a.makeChart(diagram_samples[0]),
+            .diagram_mind => a.makeChart(diagram_samples[1]),
+            .diagram_tree => a.makeChart(diagram_samples[2]),
+            .diagram_seq => a.makeChart(diagram_samples[3]),
+            .diagram_timeline => a.makeChart(diagram_samples[4]),
+            .diagram_gantt => a.makeChart(diagram_samples[5]),
+            .diagram_sankey => a.makeChart(diagram_samples[6]),
             .copy_markdown => {
                 const md = a.markdown() catch return;
                 if (a.clipboard_out) |old| a.gpa.free(old);
@@ -2624,6 +2645,17 @@ pub const App = struct {
     // ---- the Insert menu
 
     const InsertItem = struct { cmd: Cmd, name: []const u8, hint: []const u8 };
+    /// What a new diagram starts with: a small example that shows the syntax.
+    const diagram_samples = [_][]const u8{
+        "flow Writing a note\nIdea -> Draft -> Check{Clear?}\nCheck -> Publish: yes\nCheck -> Draft: no",
+        "mind\nResearch\n  Questions\n    What is known\n    What is open\n  Sources\n    Papers\n    People\n  Next steps",
+        "tree\nTeam\n  Product\n    Design\n    Engineering\n  Sales\n  Support",
+        "seq Sign in\nYou -> App: open\nApp -> Server: check password\nServer -> App: ok\nApp -> You: welcome",
+        "timeline\n2024: Idea\n2025: First version : Ten users\n2026: Pen support",
+        "gantt Project\nResearch 1w\nDesign 2w\nBuild 3w\nLaunch milestone",
+        "sankey Budget\nIncome -> Rent: 1200\nIncome -> Food: 500\nIncome -> Savings: 800\nSavings -> Index fund: 600\nSavings -> Cash: 200",
+    };
+
     const insert_items = [_]InsertItem{
         .{ .cmd = .body, .name = "Text", .hint = "" },
         .{ .cmd = .h1, .name = "Heading", .hint = "# " },
@@ -2639,6 +2671,13 @@ pub const App = struct {
         .{ .cmd = .chart_days, .name = "Chart: days you wrote", .hint = "" },
         .{ .cmd = .chart_tags, .name = "Chart: your tags", .hint = "" },
         .{ .cmd = .chart_tasks, .name = "Chart: checklist progress", .hint = "" },
+        .{ .cmd = .diagram_flow, .name = "Diagram: flowchart", .hint = "A -> B" },
+        .{ .cmd = .diagram_mind, .name = "Diagram: mind map", .hint = "outline" },
+        .{ .cmd = .diagram_tree, .name = "Diagram: tree", .hint = "outline" },
+        .{ .cmd = .diagram_seq, .name = "Diagram: sequence", .hint = "" },
+        .{ .cmd = .diagram_timeline, .name = "Diagram: timeline", .hint = "" },
+        .{ .cmd = .diagram_gantt, .name = "Diagram: Gantt plan", .hint = "" },
+        .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey", .hint = "" },
         .{ .cmd = .link_note, .name = "Link to a note", .hint = "[[" },
         .{ .cmd = .insert_date, .name = "Today's date", .hint = "" },
         .{ .cmd = .insert_time, .name = "The time", .hint = "" },
@@ -5388,11 +5427,29 @@ pub const App = struct {
         const t = b.text.items[0..pos.off];
         const Rule = struct { pre: []const u8, kind: doc.Kind, checked: bool = false };
         const rules = [_]Rule{
-            .{ .pre = "# ", .kind = .h1 },     .{ .pre = "## ", .kind = .h2 },     .{ .pre = "### ", .kind = .h3 },
-            .{ .pre = "- ", .kind = .bullet }, .{ .pre = "* ", .kind = .bullet },  .{ .pre = "1. ", .kind = .number },
-            .{ .pre = "[] ", .kind = .check }, .{ .pre = "[ ] ", .kind = .check }, .{ .pre = "[x] ", .kind = .check, .checked = true },
-            .{ .pre = "> ", .kind = .quote },  .{ .pre = "``` ", .kind = .code },  .{ .pre = "```chart ", .kind = .chart },
+            .{ .pre = "# ", .kind = .h1 },             .{ .pre = "## ", .kind = .h2 },     .{ .pre = "### ", .kind = .h3 },
+            .{ .pre = "- ", .kind = .bullet },         .{ .pre = "* ", .kind = .bullet },  .{ .pre = "1. ", .kind = .number },
+            .{ .pre = "[] ", .kind = .check },         .{ .pre = "[ ] ", .kind = .check }, .{ .pre = "[x] ", .kind = .check, .checked = true },
+            .{ .pre = "> ", .kind = .quote },          .{ .pre = "``` ", .kind = .code },  .{ .pre = "```chart ", .kind = .chart },
+            .{ .pre = "```mermaid ", .kind = .chart },
         };
+        // "```gantt ", "```flow ", "```mind "…: a chart block that keeps its type word
+        if (t.len > 4 and std.mem.startsWith(u8, t, "```") and t[t.len - 1] == ' ' and b.attrs.kind != .chart) {
+            const w = t[3 .. t.len - 1];
+            if (!std.mem.eql(u8, w, "chart") and chart_mod.typeOfWord(w) != null) {
+                a.d.commit(a.sel);
+                a.d.begin(a.sel, .other);
+                a.d.replace(pos.block, 0, 3, "", 0) catch return;
+                var at = b.attrs;
+                at.kind = .chart;
+                at.checked = false;
+                a.d.setAttrs(pos.block, at);
+                a.sel = doc.Sel.caret(.{ .block = pos.block, .off = @intCast(t.len - 3) });
+                a.d.commit(a.sel);
+                a.d.begin(a.sel, .other);
+                return;
+            }
+        }
         for (rules) |rule| {
             if (!std.mem.eql(u8, t, rule.pre)) continue;
             a.d.commit(a.sel);
@@ -6285,6 +6342,23 @@ pub const App = struct {
 
     /// Pastes text. Text that lekha copied itself comes back with its block types and styles;
     /// anything else arrives as plain text, one block per line (no foreign fonts, ever).
+    /// Mermaid text (bare, or in a ```mermaid fence): pasted, it becomes a diagram block.
+    fn mermaidOf(t: []const u8) ?[]const u8 {
+        var body = std.mem.trim(u8, t, " \t\r\n");
+        if (std.mem.startsWith(u8, body, "```mermaid")) {
+            body = body["```mermaid".len..];
+            if (std.mem.endsWith(u8, body, "```")) body = body[0 .. body.len - 3];
+            body = std.mem.trim(u8, body, " \t\r\n");
+        } else if (std.mem.indexOfScalar(u8, body, '\n') == null) return null;
+        const first = std.mem.trim(u8, body[0 .. std.mem.indexOfScalar(u8, body, '\n') orelse body.len], " \t\r");
+        const words = [_][]const u8{ "graph ", "flowchart ", "flowchart", "sequenceDiagram", "mindmap", "gantt", "timeline", "sankey-beta" };
+        for (words) |w| if (std.mem.startsWith(u8, first, w)) {
+            if (std.mem.indexOfScalar(u8, body, '\r') != null) return null;
+            return body;
+        };
+        return null;
+    }
+
     pub fn paste(a: *App, t: []const u8, plain: bool) void {
         if (a.rewind != null) return;
         if (a.find) |*f| if (f.focus) {
@@ -6310,13 +6384,21 @@ pub const App = struct {
         }
         if (!std.unicode.utf8ValidateSlice(t)) return;
         if (a.tool != .text) a.setTool(.text);
-        if (a.blk(a.sel.head.block).attrs.kind == .table) {
-            // into a table the text goes as it is: its tabs and lines become cells and rows
+        if (a.blk(a.sel.head.block).attrs.kind == .table or a.blk(a.sel.head.block).attrs.kind == .chart) {
+            // into a table the text goes as it is: its tabs and lines become cells and rows;
+            // into a chart or diagram it stays one block of data
             var clean: std.ArrayList(u8) = .empty;
             defer clean.deinit(a.gpa);
             for (std.mem.trimEnd(u8, t, "\r\n")) |ch| if (ch != '\r') clean.append(a.gpa, ch) catch return;
             a.insertText(clean.items);
             return;
+        }
+        if (mermaidOf(t)) |src| {
+            const b = a.blk(a.sel.head.block);
+            if (a.sel.empty() and b.attrs.kind != .code and b.attrs.kind != .chart) {
+                a.makeChart(src);
+                return;
+            }
         }
         if (a.asTable(t)) |tt| {
             defer a.gpa.free(tt);
