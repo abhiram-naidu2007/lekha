@@ -5890,7 +5890,11 @@ pub const App = struct {
         };
         switch (a.tool) {
             .text => a.textClick(p[0], p[1], mods),
-            .pen, .marker => a.startInk(p[0], p[1], null, a.inkTool()),
+            .pen, .marker => if (mods.alt or a.held.alt) {
+                a.d.begin(a.sel, .other);
+                a.drag = .erase;
+                a.eraseAt(x, y);
+            } else a.startInk(p[0], p[1], null, a.inkTool()),
             .eraser => {
                 a.d.begin(a.sel, .other);
                 a.drag = .erase;
@@ -6560,7 +6564,7 @@ pub const App = struct {
         }
         if (a.ring != null) return a.ringPress(x, y);
         const p = a.toPage(x, y);
-        switch (if (a.pen_btn1) .eraser else kind) {
+        switch (if (a.pen_btn1 or (a.held.alt and a.tool != .lasso)) .eraser else kind) {
             .eraser => {
                 a.d.begin(a.sel, .other);
                 a.drag = .erase;
