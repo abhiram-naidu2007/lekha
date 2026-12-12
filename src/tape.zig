@@ -342,13 +342,24 @@ pub const Writer = struct {
                 try w.head(.add_stroke);
                 try putVar(g, b, id);
                 try putVar(g, b, blk);
-                try putF32(g, b, s.stroke.x);
-                try putF32(g, b, s.stroke.y);
+                const inv = 1 / d.ink_scale;
+                try putF32(g, b, s.stroke.x * inv);
+                try putF32(g, b, s.stroke.y * inv);
                 try b.appendSlice(g, &.{ @backingInt(s.stroke.tool), @backingInt(s.stroke.color) });
-                try putF32(g, b, s.stroke.width);
+                try putF32(g, b, s.stroke.width * inv);
                 try putVar(g, b, w.stroke_ms);
                 w.stroke_ms = 0;
-                try encodePoints(g, b, s.stroke.points);
+                if (d.ink_scale == 1) {
+                    try encodePoints(g, b, s.stroke.points);
+                } else {
+                    const up = try g.dupe(doc.Point, s.stroke.points);
+                    defer g.free(up);
+                    for (up) |*p| {
+                        p.x *= inv;
+                        p.y *= inv;
+                    }
+                    try encodePoints(g, b, up);
+                }
             },
             .del_stroke => |s| {
                 const id = try w.ref(s.stroke.id);
@@ -361,8 +372,8 @@ pub const Writer = struct {
                 try w.head(.pin);
                 try putVar(g, b, id);
                 try putVar(g, b, blk);
-                try putF32(g, b, p.new_x);
-                try putF32(g, b, p.new_y);
+                try putF32(g, b, p.new_x / d.ink_scale);
+                try putF32(g, b, p.new_y / d.ink_scale);
             },
         }
     }
@@ -448,6 +459,7 @@ pub const Replay = struct {
     every: usize = 512,
     pts: std.ArrayList(doc.Point) = .empty,
     scratch: std.ArrayList(u8) = .empty,
+    ink: f32 = 1,
 
     /// Loads the tape of the note in `dir`; `target` (an empty document) becomes the note as
     /// it is at the end of the tape.
@@ -616,6 +628,7 @@ pub const Replay = struct {
             };
             rp.d.deinit();
             rp.d.* = doc.Doc.init(rp.gpa);
+            rp.d.ink_scale = rp.ink;
             rp.cur = 0;
             if (best) |bi| {
                 const ck = rp.ckpts.items[bi];
@@ -626,6 +639,7 @@ pub const Replay = struct {
                 const nd = try @import("store.zig").Store.parse(rp.gpa, json[0..n]);
                 rp.d.deinit();
                 rp.d.* = nd;
+                rp.d.rescaleInk(rp.ink);
                 rp.renumber();
                 rp.cur = ck.at;
             }
@@ -732,7 +746,16 @@ pub const Replay = struct {
                 d.replayOp(.{ .attrs = .{ .id = bid, .old = a, .new = a } });
             },
             .add_stroke => {
-                const s = try rp.strokeOf(e);
+                var s = try rp.strokeOf(e);
+                if (rp.ink != 1) {
+                    s.s.x *= rp.ink;
+                    s.s.y *= rp.ink;
+                    s.s.width *= rp.ink;
+                    for (s.s.points) |*p| {
+                        p.x *= rp.ink;
+                        p.y *= rp.ink;
+                    }
+                }
                 d.replayOp(.{ .add_stroke = .{ .stroke = s.s } });
             },
             .del_stroke => {
@@ -744,7 +767,7 @@ pub const Replay = struct {
                 const blk = try rp.id(e, try r.varint());
                 const x = try r.f32v();
                 const y = try r.f32v();
-                d.replayOp(.{ .pin = .{ .id = sid, .old_block = blk, .old_x = x, .old_y = y, .new_block = blk, .new_x = x, .new_y = y } });
+                d.replayOp(.{ .pin = .{ .id = sid, .old_block = blk, .old_x = x * rp.ink, .old_y = y * rp.ink, .new_block = blk, .new_x = x * rp.ink, .new_y = y * rp.ink } });
             },
             .snapshot => {
                 const raw_len = try r.varint();
@@ -758,6 +781,7 @@ pub const Replay = struct {
                 const nd = try @import("store.zig").Store.parse(rp.gpa, json[0..n]);
                 rp.d.deinit();
                 rp.d.* = nd;
+                rp.d.rescaleInk(rp.ink);
                 rp.renumber();
             },
             else => {},

@@ -142,6 +142,9 @@ pub const Cmd = enum {
     import_pdf,
     ink_to_text,
     edit_keys,
+    zoom_in,
+    zoom_out,
+    zoom_reset,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -238,6 +241,9 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .import_pdf, .name = "Import a PDF to write on", .keys = "" },
     .{ .cmd = .ink_to_text, .name = "Turn the lassoed handwriting into text", .keys = "Ctrl Shift T" },
     .{ .cmd = .edit_keys, .name = "Edit keyboard shortcuts", .keys = "" },
+    .{ .cmd = .zoom_in, .name = "Zoom in", .keys = "Ctrl +" },
+    .{ .cmd = .zoom_out, .name = "Zoom out", .keys = "Ctrl -" },
+    .{ .cmd = .zoom_reset, .name = "Actual size", .keys = "Ctrl 0" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -436,6 +442,9 @@ pub const App = struct {
     htr_model: ?*htr.Model = null,
     ink_dirty: bool = false,
     ctx: ?Ctx = null,
+    zoom: f32 = 1,
+    pinch_base: f32 = 1,
+    pinch_last: f32 = 1,
     binds: std.ArrayList(Bind) = .empty,
     keys_stamp: i64 = -1,
     keys_check: i64 = 0,
@@ -634,6 +643,51 @@ pub const App = struct {
         return v * layout.pt_px * a.scale;
     }
 
+    pub fn pageScale(a: *const App) f32 {
+        return a.scale * a.zoom;
+    }
+
+    fn syncInk(a: *App) void {
+        const want = a.zoom;
+        if (a.d.ink_scale != want) a.d.rescaleInk(want / a.d.ink_scale);
+        if (a.side) |s| if (s.d.ink_scale != want) s.d.rescaleInk(want / s.d.ink_scale);
+        if (a.rewind) |rw| rw.rp.ink = want;
+    }
+
+    pub fn pinchBegin(a: *App) void {
+        a.pinch_base = a.zoom;
+        a.pinch_last = 1;
+    }
+
+    pub fn pinchZoom(a: *App, s: f32) void {
+        if (!(s > 0.05)) return;
+        if (a.graph_on) {
+            a.graphZoom(a.mx, a.my, s / a.pinch_last);
+            a.pinch_last = s;
+            return;
+        }
+        a.setZoom(@round(a.pinch_base * s * 20) / 20, a.mx, a.my);
+    }
+
+    pub fn setZoom(a: *App, z_in: f32, ax: f32, ay: f32) void {
+        const z = std.math.clamp(z_in, 0.5, 3.0);
+        if (@abs(z - a.zoom) < 0.001) return;
+        const o = a.pageOrigin();
+        const py = ay - o[1];
+        const k = z / a.zoom;
+        a.zoom = z;
+        a.page.reset();
+        a.syncInk();
+        const cv = a.canvasRect();
+        _ = cv;
+        _ = ax;
+        a.scroll_target = @max(0, a.scroll + py * (k - 1));
+        a.scroll = a.scroll_target;
+        a.needs_frame = true;
+        var mb: [40]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Zoom {d}%", .{@as(u32, @intFromFloat(@round(z * 100)))}) catch "Zoom");
+    }
+
     fn sidebarW(a: *const App) f32 {
         return if (a.sidebar) @round(a.u(222)) else 0;
     }
@@ -730,7 +784,7 @@ pub const App = struct {
         r.rect(rc.x, rc.y, 1, rc.h, th.surface1.alpha(0.8), 0);
         s.page.vault = &a.vault;
         s.page.dir = s.dir;
-        s.page.sync(&a.eng, &s.d, rc.w - 2 * a.sidePad(), a.scale);
+        s.page.sync(&a.eng, &s.d, rc.w - 2 * a.sidePad(), a.pageScale());
         s.scroll = std.math.clamp(s.scroll, 0, a.sideMax(s));
         const o = a.sideOrigin(s);
         const view: page_mod.Page.View = .{
@@ -840,7 +894,7 @@ pub const App = struct {
 
     fn columnW(a: *const App) f32 {
         const cv = a.canvasRect();
-        return @min(cv.w - 2 * a.u(34), a.u(if (a.cfg.page == .wide) 860 else 640));
+        return @min(cv.w - 2 * a.u(34), a.u(if (a.cfg.page == .wide) 860 else 640) * a.zoom);
     }
 
     /// Screen position of page (0, 0).
@@ -1633,7 +1687,7 @@ pub const App = struct {
         const b = &a.d.blocks.items[bi];
         const ch = a.pg().chartOf(b) orelse return a.say("This chart has nothing to draw yet");
         const rc = a.pg().chartRect(&a.d, bi);
-        const s = a.scale * layout.pt_px;
+        const s = a.pageScale() * layout.pt_px;
         const pad = @round(16 * s);
         var db: [1024]u8 = undefined;
         const dir = exportDir(&db);
@@ -1715,7 +1769,7 @@ pub const App = struct {
         const b = &a.d.blocks.items[bi];
         const ch = a.pg().chartOf(b) orelse return null;
         if (ch.dg == null) return null;
-        const s = a.scale * layout.pt_px;
+        const s = a.pageScale() * layout.pt_px;
         const rc = a.pg().chartRect(&a.d, bi);
         const head = ch.headH(s);
         return .{ .ch = ch, .plot = .{ .x = rc.x, .y = rc.y + head, .w = rc.w, .h = rc.h - head }, .s = s };
@@ -1804,7 +1858,8 @@ pub const App = struct {
 
     fn pg(a: *App) *page_mod.Page {
         a.page.open_chart = a.openChart();
-        a.page.sync(&a.eng, &a.d, a.columnW(), a.scale);
+        a.syncInk();
+        a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
         return &a.page;
     }
 
@@ -2503,7 +2558,7 @@ pub const App = struct {
 
         a.page.vault = &a.vault;
         a.page.open_chart = a.openChart();
-        a.page.sync(&a.eng, &a.d, a.columnW(), scale);
+        a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
         a.page.extra_h = a.backHeight();
         // smooth scrolling toward the target
         a.scroll_target = std.math.clamp(a.scroll_target, 0, a.maxScroll());
@@ -3752,6 +3807,9 @@ pub const App = struct {
             .import_pdf => a.pickPdf(),
             .ink_to_text => a.inkToText(),
             .edit_keys => a.editKeys(),
+            .zoom_in => a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2),
+            .zoom_out => a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2),
+            .zoom_reset => a.setZoom(1, a.width / 2, a.height / 2),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -5426,6 +5484,7 @@ pub const App = struct {
 
     pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.needs_frame = true;
+        a.syncInk();
         if (!down) if (a.rewind) |rw| {
             rw.drag = false;
             return;
@@ -5647,7 +5706,7 @@ pub const App = struct {
         if (b.attrs.kind == .check and a.clicked.count == 1) {
             const l = a.pg().lay(b);
             const top = a.pg().tops.items[pos.block];
-            const ind = @as(f32, @floatFromInt(b.attrs.indent)) * 22 * layout.pt_px * a.scale;
+            const ind = @as(f32, @floatFromInt(b.attrs.indent)) * 22 * layout.pt_px * a.pageScale();
             if (px >= ind - a.u(4) and px < l.text_x and py >= top and py < top + l.lines.items[0].y + l.lines.items[0].h) {
                 a.d.begin(a.sel, .other);
                 var at = b.attrs;
@@ -5709,7 +5768,7 @@ pub const App = struct {
         a.builder.min_hz = a.feel[0] * k[0];
         a.builder.beta = a.feel[1] * k[1];
         a.builder.gamma = a.feel[2] * k[2];
-        a.builder.start(px, py, pressure, a.widths[@backingInt(t)], t);
+        a.builder.start(px, py, pressure, a.widths[@backingInt(t)] * a.zoom, t);
         a.drag = .ink;
         a.ink_moved_at = sys.nowMs();
         a.ink_last = .{ px, py };
@@ -6172,6 +6231,7 @@ pub const App = struct {
             return;
         };
         if (a.graph_on) return a.graphZoom(a.mx, a.my, @exp(-dy * 0.0025));
+        if (a.held.ctrl) return a.setZoom(a.zoom * @exp(-dy * 0.004), a.mx, a.my);
         a.scroll_target = std.math.clamp(a.scroll_target + dy, 0, a.maxScroll());
         a.bar_until = sys.nowMs() + 900;
         if (!smooth) a.scroll = a.scroll_target;
@@ -6283,6 +6343,9 @@ pub const App = struct {
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
         if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
         if (sym == c.XKB_KEY_F11) return a.toggleTablet();
+        if (m.ctrl and !m.alt and (sym == c.XKB_KEY_equal or sym == c.XKB_KEY_plus or sym == c.XKB_KEY_KP_Add)) return a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2);
+        if (m.ctrl and !m.alt and (sym == c.XKB_KEY_minus or sym == c.XKB_KEY_KP_Subtract)) return a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2);
+        if (m.ctrl and !m.alt and (sym == c.XKB_KEY_0 or sym == c.XKB_KEY_KP_0)) return a.setZoom(1, a.width / 2, a.height / 2);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_T or sym == c.XKB_KEY_t)) return a.inkToText();
         if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
         if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);

@@ -194,6 +194,7 @@ pub const Doc = struct {
     ink_version: u64 = 0,
     /// where changes are recorded for replay (the open note's tape)
     tape: ?*tape_mod.Writer = null,
+    ink_scale: f32 = 1,
 
     pub fn init(gpa: std.mem.Allocator) Doc {
         return .{ .gpa = gpa };
@@ -510,6 +511,44 @@ pub const Doc = struct {
         @memset(st, 0);
         d.apply(.{ .insert = .{ .index = index, .block = .{ .id = id, .attrs = attrs, .text = try d.gpa.dupe(u8, text), .styles = st } } });
         return id;
+    }
+
+    fn scaleSaved(s: *SavedStroke, k: f32) void {
+        s.x *= k;
+        s.y *= k;
+        s.width *= k;
+        for (s.points) |*p| {
+            p.x *= k;
+            p.y *= k;
+        }
+    }
+
+    pub fn rescaleInk(d: *Doc, k: f32) void {
+        if (k == 1 or !std.math.isFinite(k) or k <= 0) return;
+        for (d.strokes.items) |*s| {
+            s.x *= k;
+            s.y *= k;
+            s.width *= k;
+            for (s.points) |*p| {
+                p.x *= k;
+                p.y *= k;
+            }
+            s.computeBounds();
+            s.mesh_dirty = true;
+        }
+        for ([_]*std.ArrayList(Txn){ &d.undo, &d.redo }) |list| for (list.items) |*t| for (t.ops.items) |*op| switch (op.*) {
+            .add_stroke => |*a| scaleSaved(&a.stroke, k),
+            .del_stroke => |*a| scaleSaved(&a.stroke, k),
+            .pin => |*p| {
+                p.old_x *= k;
+                p.old_y *= k;
+                p.new_x *= k;
+                p.new_y *= k;
+            },
+            else => {},
+        };
+        d.ink_scale *= k;
+        d.version +%= 1;
     }
 
     pub fn addStroke(d: *Doc, s: SavedStroke) !void {

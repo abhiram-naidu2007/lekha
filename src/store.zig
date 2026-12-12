@@ -605,8 +605,15 @@ pub const Store = struct {
         try w.raw("\n  ],\n  \"strokes\": [");
         for (d.strokes.items, 0..) |s, i| {
             try w.raw(if (i == 0) "\n    {" else ",\n    {");
-            try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, \"points\": \"", .{ s.id, s.block, s.x, s.y, @tagName(s.tool), s.color.name(), s.width });
-            const raw = try ink.encode(gpa, s.points);
+            const inv = 1 / d.ink_scale;
+            try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, \"points\": \"", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
+            const unit_pts = try gpa.dupe(doc.Point, s.points);
+            defer gpa.free(unit_pts);
+            if (d.ink_scale != 1) for (unit_pts) |*p| {
+                p.x *= inv;
+                p.y *= inv;
+            };
+            const raw = try ink.encode(gpa, unit_pts);
             defer gpa.free(raw);
             const enc = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(raw.len));
             defer gpa.free(enc);

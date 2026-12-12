@@ -67,6 +67,7 @@ pub const Caret = struct { off: u32, x: f32, line: u32 };
 pub const Layout = struct {
     block_version: u32 = std.math.maxInt(u32),
     width: f32 = -1,
+    lscale: f32 = -1,
     gen: u32 = std.math.maxInt(u32),
     title: bool = false,
     /// room above the text (a chart block's chart)
@@ -258,7 +259,8 @@ pub const Engine = struct {
 
     /// Lays out `b` for a content width; reuses the cache when nothing changed.
     pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32, fold: bool) !void {
-        if (l.block_version == b.version and l.width == width and l.gen == e.fonts.generation and l.title == title and l.lead == lead and l.fold == fold) return;
+        if (l.block_version == b.version and l.width == width and l.lscale == scale and l.gen == e.fonts.generation and l.title == title and l.lead == lead and l.fold == fold) return;
+        l.lscale = scale;
         defer if (fold) {
             // room under the chart for its type chip
             l.height = l.typo.before + lead + 18 * pt_px * scale + l.typo.after;

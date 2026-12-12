@@ -1,0 +1,18 @@
+# Zoom: text and ink grow together, the saved ink never changes, pen widths stay on the page
+type Zoom\n
+type Some words before the ink.
+key Return
+key alt+p
+pen 450 200 520 240 600 200
+key alt+t
+key ctrl+equal
+expectzoom 1.1
+pinch 1.5
+expectzoom 1.65
+key alt+p
+pen 450 400 520 440 600 400
+key alt+t
+key ctrl+0
+expectzoom 1
+save
+expectfile Zoom.lekha/note.json "x": 87.00, "y": 75.43, "tool": "pen", "color": "ink", "width": 2.20

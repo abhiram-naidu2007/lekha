@@ -87,6 +87,8 @@ pub const Win = struct {
     pointer: ?*c.struct_wl_pointer = null,
     keyboard: ?*c.struct_wl_keyboard = null,
     cursor_dev: ?*c.struct_wp_cursor_shape_device_v1 = null,
+    gestures: ?*c.struct_zwp_pointer_gestures_v1 = null,
+    pinch: ?*c.struct_zwp_pointer_gesture_pinch_v1 = null,
     tablet_seat: ?*c.struct_zwp_tablet_seat_v2 = null,
     data_device: ?*c.struct_wl_data_device = null,
     source: ?*c.struct_wl_data_source = null,
@@ -160,6 +162,9 @@ const Registry = struct {
             _ = c.wl_seat_add_listener(w.seat, &seat_listener, w);
         } else if (eq(u8, iface, "zwp_tablet_manager_v2")) {
             w.tablet_mgr = @ptrCast(c.wl_registry_bind(reg, name, &c.zwp_tablet_manager_v2_interface, 1));
+        } else if (eq(u8, iface, "zwp_pointer_gestures_v1")) {
+            w.gestures = @ptrCast(c.wl_registry_bind(reg, name, &c.zwp_pointer_gestures_v1_interface, 1));
+            makePinch(w);
         } else if (eq(u8, iface, "wp_cursor_shape_manager_v1")) {
             w.cursor_mgr = @ptrCast(c.wl_registry_bind(reg, name, &c.wp_cursor_shape_manager_v1_interface, 1));
         } else if (eq(u8, iface, "wp_fractional_scale_manager_v1")) {
@@ -286,9 +291,12 @@ const Seat = struct {
             w.pointer = c.wl_seat_get_pointer(seat);
             _ = c.wl_pointer_add_listener(w.pointer, &pointer_listener, w);
             if (w.cursor_mgr) |m| w.cursor_dev = c.wp_cursor_shape_manager_v1_get_pointer(m, w.pointer);
+            makePinch(w);
         } else if (!has_ptr and w.pointer != null) {
             if (w.cursor_dev) |d| c.wp_cursor_shape_device_v1_destroy(d);
             w.cursor_dev = null;
+            if (w.pinch) |p| c.zwp_pointer_gesture_pinch_v1_destroy(p);
+            w.pinch = null;
             c.wl_pointer_release(w.pointer);
             w.pointer = null;
         }
@@ -378,6 +386,24 @@ const Pointer = struct {
     }
 };
 const pointer_listener = listener(c.struct_wl_pointer_listener, Pointer);
+
+fn makePinch(w: *Win) void {
+    if (w.pinch != null) return;
+    const g = w.gestures orelse return;
+    const p = w.pointer orelse return;
+    w.pinch = c.zwp_pointer_gestures_v1_get_pinch_gesture(g, p);
+    _ = c.zwp_pointer_gesture_pinch_v1_add_listener(w.pinch, &pinch_listener, w);
+}
+
+const Pinch = struct {
+    pub fn begin(data: ?*anyopaque, _: ?*c.struct_zwp_pointer_gesture_pinch_v1, _: u32, _: u32, _: ?*c.struct_wl_surface, _: u32) callconv(.c) void {
+        win(data).a.pinchBegin();
+    }
+    pub fn update(data: ?*anyopaque, _: ?*c.struct_zwp_pointer_gesture_pinch_v1, _: u32, _: c.wl_fixed_t, _: c.wl_fixed_t, scale: c.wl_fixed_t, _: c.wl_fixed_t) callconv(.c) void {
+        win(data).a.pinchZoom(fixed(scale));
+    }
+};
+const pinch_listener = listener(c.struct_zwp_pointer_gesture_pinch_v1_listener, Pinch);
 
 // ---------------------------------------------------------------- keyboard
 

@@ -763,6 +763,19 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     got += 1;
                 };
                 if (got != want) fail(ln_no, "search hits differ", rest);
+            } else if (std.mem.eql(u8, cmd, "pinch") and nn >= 1) {
+                a.pinchBegin();
+                a.pinchZoom(std.fmt.parseFloat(f32, rest) catch 1);
+            } else if (std.mem.eql(u8, cmd, "expectzoom") and nn >= 1) {
+                const want = std.fmt.parseFloat(f32, rest) catch 1;
+                if (@abs(a.zoom - want) > 0.01) fail(ln_no, "zoom differs", rest);
+            } else if (std.mem.eql(u8, cmd, "expectfile")) {
+                const fsp = std.mem.indexOfScalar(u8, rest, ' ') orelse fail(ln_no, "expectfile NAME TEXT", rest);
+                var pb: [1024]u8 = undefined;
+                const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ sys.getenv("LEKHA_DIR") orelse ".", rest[0..fsp] }) catch fail(ln_no, "path", rest);
+                const body = sys.readFile(gpa, p, 64 << 20) catch fail(ln_no, "cannot read", p);
+                defer gpa.free(body);
+                if (std.mem.count(u8, body, rest[fsp + 1 ..]) == 0) fail(ln_no, "file lacks", rest[fsp + 1 ..]);
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {

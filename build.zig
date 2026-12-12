@@ -18,6 +18,7 @@ const protocols = [_][]const u8{
     "staging/cursor-shape/cursor-shape-v1.xml",
     "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
     "unstable/text-input/text-input-unstable-v3.xml",
+    "unstable/pointer-gestures/pointer-gestures-unstable-v1.xml",
 };
 
 pub fn build(b: *std.Build) void {
