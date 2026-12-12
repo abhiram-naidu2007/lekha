@@ -29,6 +29,8 @@ pub const Kind = enum(u8) {
     check,
     quote,
     code,
+    /// data that draws itself as a chart (see chart.zig)
+    chart,
 
     pub fn isList(k: Kind) bool {
         return k == .bullet or k == .number or k == .check;
@@ -423,6 +425,21 @@ pub const Doc = struct {
         d.apply(.{ .remove = .{ .index = bi, .block = try d.save(&d.blocks.items[bi]) } });
     }
 
+    /// Moves blocks [from, from+count) so the first lands at index `to` (counted after the
+    /// move). Ink stays pinned to its blocks by id, so it travels with them.
+    pub fn moveBlocks(d: *Doc, from: u32, count: u32, to: u32) !void {
+        if (count == 0 or from == to) return;
+        const saved = try d.gpa.alloc(Saved, count);
+        defer d.gpa.free(saved);
+        for (saved, 0..) |*sv, i| sv.* = try d.save(&d.blocks.items[from + i]);
+        var i: u32 = 0;
+        while (i < count) : (i += 1) {
+            const copy = try d.save(&d.blocks.items[from]);
+            d.apply(.{ .remove = .{ .index = from, .block = copy } });
+        }
+        for (saved, 0..) |sv, k| d.apply(.{ .insert = .{ .index = to + @as(u32, @intCast(k)), .block = sv } });
+    }
+
     pub fn insertBlock(d: *Doc, index: u32, attrs: Attrs, text: []const u8) !u64 {
         const id = sys.newId();
         const st = try d.gpa.alloc(u8, text.len);
@@ -526,6 +543,26 @@ test "split, type, undo, redo" {
     _ = d.undoOnce();
     _ = d.undoOnce();
     try std.testing.expectEqualStrings("", d.blocks.items[0].text.items);
+}
+
+test "move blocks keeps ids and undoes" {
+    var d = try Doc.initEmpty(std.testing.allocator);
+    defer d.deinit();
+    d.begin(.{}, .other);
+    try d.replace(0, 0, 0, "a", 0);
+    _ = try d.insertBlock(1, .{}, "b");
+    _ = try d.insertBlock(2, .{}, "c");
+    d.commit(.{});
+    const id_a = d.blocks.items[0].id;
+    d.begin(.{}, .other);
+    try d.moveBlocks(0, 1, 2);
+    d.commit(.{});
+    try std.testing.expectEqualStrings("b", d.blocks.items[0].text.items);
+    try std.testing.expectEqualStrings("a", d.blocks.items[2].text.items);
+    try std.testing.expectEqual(id_a, d.blocks.items[2].id);
+    _ = d.undoOnce();
+    try std.testing.expectEqualStrings("a", d.blocks.items[0].text.items);
+    try std.testing.expectEqual(id_a, d.blocks.items[0].id);
 }
 
 test "list numbers follow structure" {

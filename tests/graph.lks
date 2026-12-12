@@ -1,0 +1,107 @@
+# Graph view: open, tags, local, click a node to open its note
+type Transformers
+key Return
+type see [[Atten
+key Return
+type  
+type see [[Optim
+key Return
+type  
+type see #ml 
+save
+key ctrl+n
+type Attention
+key Return
+type see [[Trans
+key Return
+type  
+type see #ml 
+save
+key ctrl+n
+type Optimizers
+key Return
+type see [[Adam
+key Return
+type  
+type see #ml 
+save
+key ctrl+n
+type Adam
+key Return
+type see #ml/papers 
+save
+key ctrl+n
+type Reading list
+key Return
+type see [[Trans
+key Return
+type  
+type see [[Adam
+key Return
+type  
+type see [[Bread
+key Return
+type  
+type see #reading 
+save
+key ctrl+n
+type Bread
+key Return
+type see [[Groce
+key Return
+type  
+type see #cooking 
+save
+key ctrl+n
+type Groceries
+key Return
+type see #home 
+save
+key ctrl+n
+type Field trip
+key Return
+type see [[Groce
+key Return
+type  
+type see #travel 
+save
+key ctrl+n
+type Lekha roadmap
+key Return
+type see [[Trans
+key Return
+type  
+type see [[Readi
+key Return
+type  
+type see #project/lekha 
+save
+key ctrl+n
+type Journal 2026-12-12
+key Return
+type see [[Lekha
+key Return
+type  
+type see [[Field
+key Return
+type  
+type see [[Bread
+key Return
+type  
+save
+key ctrl+g
+key ctrl+g
+expect 0 Journal 2026-12-12
+key t
+key l
+key Escape
+key ctrl+shift+g
+key Escape
+key ctrl+g
+key f
+move 717 122
+click 717 122
+expect 0 Field trip
+key ctrl+g
+key Escape
+expect 0 Field trip

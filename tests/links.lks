@@ -1,0 +1,31 @@
+# Links, backlinks, tags, history
+type Transformers
+key Return
+type Attention paper notes #ml #reading
+save
+key ctrl+n
+type Reading list
+key Return
+type Read [[Transf
+key Return
+type  next week, also see #ml/papers
+expect 1 Read Transformers next week, also see #ml/papers
+save
+# clicking the link opens the linked note; Alt+Left comes back
+click 430 108
+expect 0 Transformers
+key alt+Left
+expect 0 Reading list
+key alt+Right
+expect 0 Transformers
+# a link to a note that does not exist creates it
+key ctrl+End
+key Return
+type [[Fresh idea
+key shift+Return
+expect 2 Fresh idea
+save
+click 380 130
+expect 0 Fresh idea
+key alt+Left
+expect 0 Transformers

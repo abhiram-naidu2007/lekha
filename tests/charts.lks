@@ -1,0 +1,36 @@
+# Chart blocks: auto types, the type chip, notebook sources
+type Dashboard\n
+type ```chart line Weight (kg)\n2026-10-01  84.1\n2026-10-08  83.6\n2026-10-15  83.9\n2026-10-22  83.0\n2026-10-29  82.4\n\n
+expectkind 1 chart
+expectchart 1 line
+type ```chart month, reading, writing\nJul, 12, 5\nAug, 15, 8\n\n
+expectchart 2 bar
+type ```chart Rent: 45%\nFood: 30%\nFun: 25%\n\n
+expectchart 3 pie
+type ```chart Read: 9/12\nRun: 412/500\n\n
+expectchart 4 progress
+type ```chart 1.2 3.4\n2.0 4.1\n3.1 6.0\n\n
+expectchart 5 scatter
+type [ ] buy milk\n[x] call mum\n
+key BackSpace
+key ctrl+p
+type checklist progress
+key Return
+expectchart 8 progress
+expect 8 progress tasks
+key Return
+key Return
+key ctrl+p
+type days you wrote
+key Return
+expectchart 9 calendar
+save
+move 700 200
+scroll -5000
+click 1020 384
+expectstart 1 area Weight
+expectchart 1 area
+shiftclick 1020 384
+expectstart 1 line Weight
+key ctrl+z
+expectstart 1 area Weight

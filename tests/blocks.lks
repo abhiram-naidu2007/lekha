@@ -1,0 +1,41 @@
+# Moving, copying and cutting whole paragraphs
+type Plan
+key Return
+type - one
+key Return
+key Tab
+type one child
+key Return
+key shift+Tab
+type two
+key Return
+type three
+# caret on "three": move it up past "two", then past "one" with its child
+key ctrl+shift+Up
+expect 4 two
+expect 3 three
+key ctrl+shift+Up
+expect 1 three
+expect 2 one
+expect 3 one child
+key ctrl+z
+key ctrl+z
+expect 4 three
+# move "one" (with child) down past "two"
+key ctrl+Home
+key Down
+key ctrl+shift+Down
+expect 1 two
+expect 2 one
+expect 3 one child
+# copy the paragraph with nothing selected, paste it above
+key ctrl+End
+copy
+pasteclip
+expectblocks 6
+expect 4 three
+expect 5 three
+# cut a paragraph
+cut
+expectblocks 5
+expect 4 three

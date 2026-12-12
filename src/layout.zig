@@ -33,6 +33,7 @@ pub fn typo(kind: doc.Kind, scale: f32) Typo {
         .h2 => .{ .size = 18 * s, .line = 1.25, .family = .display, .heading = true, .before = 12 * s, .after = 4 * s },
         .h3 => .{ .size = 15 * s, .line = 1.3, .family = .sans, .heading = true, .before = 8 * s, .after = 2 * s },
         .code => .{ .size = 12 * s, .line = 1.5, .family = .mono },
+        .chart => .{ .size = 11 * s, .line = 1.45, .family = .mono, .before = 4 * s, .after = 4 * s },
         else => .{ .size = 13 * s, .line = 1.45, .family = .sans },
     };
 }
@@ -64,6 +65,8 @@ pub const Layout = struct {
     width: f32 = -1,
     gen: u32 = std.math.maxInt(u32),
     title: bool = false,
+    /// room above the text (a chart block's chart)
+    lead: f32 = 0,
     glyphs: std.ArrayList(font.Shaped) = .empty,
     lines: std.ArrayList(Line) = .empty,
     carets: std.ArrayList(Caret) = .empty,
@@ -237,9 +240,10 @@ pub const Engine = struct {
     scratch: std.ArrayList(u32) = .empty,
 
     /// Lays out `b` for a content width; reuses the cache when nothing changed.
-    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool) !void {
-        if (l.block_version == b.version and l.width == width and l.gen == e.fonts.generation and l.title == title) return;
+    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32) !void {
+        if (l.block_version == b.version and l.width == width and l.gen == e.fonts.generation and l.title == title and l.lead == lead) return;
         l.title = title;
+        l.lead = lead;
         const gpa = e.gpa;
         l.block_version = b.version;
         l.width = width;
@@ -253,11 +257,11 @@ pub const Engine = struct {
         const gutter: f32 = switch (b.attrs.kind) {
             .bullet, .number, .check => 20 * pt_px * scale,
             .quote => 14 * pt_px * scale,
-            .code => 10 * pt_px * scale,
+            .code, .chart => 10 * pt_px * scale,
             else => 0,
         };
         l.text_x = indent + gutter;
-        const avail = @max(width - l.text_x - (if (b.attrs.kind == .code) 10 * pt_px * scale else 0), 40);
+        const avail = @max(width - l.text_x - (if (b.attrs.kind == .code or b.attrs.kind == .chart) 10 * pt_px * scale else 0), 40);
         const text = b.text.items;
 
         // shape style runs (a run changes where the font file changes)
@@ -283,7 +287,7 @@ pub const Engine = struct {
         // line breaking
         try boundaries(gpa, &e.scratch, text, 2);
         const breaks = e.scratch.items;
-        var y: f32 = t.before;
+        var y: f32 = t.before + lead;
         var g0: u32 = 0;
         var byte0: u32 = 0;
         const ng: u32 = @intCast(l.glyphs.items.len);

@@ -16,6 +16,8 @@ const log = std.log.scoped(.wl);
 const BTN_LEFT = 0x110;
 const BTN_RIGHT = 0x111;
 const BTN_MIDDLE = 0x112;
+const BTN_SIDE = 0x113;
+const BTN_EXTRA = 0x114;
 
 /// Fills every slot of a Wayland listener: the handler from `Impl` with the slot's name, or a
 /// no-op. (libwayland calls every slot without checking, so none may stay null.)
@@ -330,6 +332,10 @@ const Pointer = struct {
     pub fn button(data: ?*anyopaque, _: ?*c.struct_wl_pointer, serial: u32, _: u32, b: u32, state: u32) callconv(.c) void {
         const w = win(data);
         w.pointer_serial = serial;
+        if (state == c.WL_POINTER_BUTTON_STATE_PRESSED and (b == BTN_SIDE or b == BTN_EXTRA)) {
+            w.a.goHistory(if (b == BTN_SIDE) -1 else 1);
+            return;
+        }
         const which: app_mod.Button = switch (b) {
             BTN_LEFT => .left,
             BTN_RIGHT => .right,
@@ -467,7 +473,8 @@ fn press(w: *Win, code: u32, fresh: bool) void {
     const m = w.mods;
     // clipboard keys belong to the window system
     if ((m.ctrl and (sym == c.XKB_KEY_v or sym == c.XKB_KEY_V)) or (m.shift and sym == c.XKB_KEY_Insert)) {
-        paste(w);
+        // Ctrl+Shift+V: plain text, whatever was copied
+        paste(w, m.ctrl and m.shift);
         return;
     }
     if (m.ctrl and (sym == c.XKB_KEY_q or sym == c.XKB_KEY_w)) {
@@ -640,10 +647,10 @@ fn offerText(w: *Win, t: []u8) void {
     w.source = s;
 }
 
-fn paste(w: *Win) void {
+fn paste(w: *Win, plain: bool) void {
     // our own copy: no round trip through a pipe (that would wait on ourselves)
     if (w.source != null) {
-        if (w.source_text) |t| w.a.paste(t);
+        if (w.source_text) |t| w.a.paste(t, plain);
         return;
     }
     const o = w.selection orelse return;
@@ -666,7 +673,7 @@ fn paste(w: *Win) void {
         if (n <= 0) break;
         out.appendSlice(w.gpa, buf[0..@intCast(n)]) catch break;
     }
-    w.a.paste(out.items);
+    w.a.paste(out.items, plain);
 }
 
 // ---------------------------------------------------------------- main loop
@@ -737,7 +744,12 @@ pub fn run(gpa: std.mem.Allocator) !void {
     defer w.r.deinit();
     const fonts = try font.Fonts.init(gpa);
     defer fonts.deinit();
+    var sv: @import("saver.zig").Saver = undefined;
+    try sv.start();
+    // runs after the app's last save
+    defer sv.stop();
     w.a = try App.init(gpa, fonts, &w.r, null);
+    w.a.st.saver = &sv;
     w.have_app = true;
     defer w.a.deinit();
 

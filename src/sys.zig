@@ -12,6 +12,12 @@ pub fn nowMs() i64 {
     return @as(i64, ts.tv_sec) * 1000 + @divTrunc(@as(i64, ts.tv_nsec), 1_000_000);
 }
 
+pub fn nowNs() i64 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+    return @as(i64, ts.tv_sec) * 1_000_000_000 + ts.tv_nsec;
+}
+
 /// Monotonic clock in seconds, as f64 (ink timing).
 pub fn nowSec() f64 {
     var ts: c.struct_timespec = undefined;

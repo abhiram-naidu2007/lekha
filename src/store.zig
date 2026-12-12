@@ -13,6 +13,8 @@ const sys = @import("sys.zig");
 const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
+const saver_mod = @import("saver.zig");
+const tags_mod = @import("tags.zig");
 
 pub const Meta = struct {
     dir: []u8,
@@ -25,6 +27,12 @@ pub const Meta = struct {
     created: i64,
     pinned: bool = false,
     strokes: u32 = 0,
+    /// lower-cased tags, each ending in '\n' ("#research\n#ml/papers\n")
+    tags: []u8 = &.{},
+    /// links to other notes, one per line: "target (lower-cased)\tthe paragraph around it\n"
+    links: []u8 = &.{},
+    open_tasks: u32 = 0,
+    done_tasks: u32 = 0,
 
     fn free(m: *Meta, gpa: std.mem.Allocator) void {
         gpa.free(m.dir);
@@ -32,6 +40,28 @@ pub const Meta = struct {
         gpa.free(m.title);
         gpa.free(m.preview);
         gpa.free(m.search);
+        gpa.free(m.tags);
+        gpa.free(m.links);
+    }
+
+    pub fn hasTag(m: *const Meta, tag: []const u8) bool {
+        // "#a" matches #a and the tags nested in it (#a/b), never #ab
+        var it = std.mem.splitScalar(u8, m.tags, '\n');
+        while (it.next()) |t| {
+            if (t.len == 0) continue;
+            if (std.mem.eql(u8, t, tag)) return true;
+            if (t.len > tag.len and std.mem.startsWith(u8, t, tag) and t[tag.len] == '/') return true;
+        }
+        return false;
+    }
+
+    pub fn linksTo(m: *const Meta, target: []const u8) bool {
+        var it = std.mem.splitScalar(u8, m.links, '\n');
+        while (it.next()) |l| {
+            const tab = std.mem.indexOfScalar(u8, l, '\t') orelse l.len;
+            if (std.mem.eql(u8, l[0..tab], target)) return true;
+        }
+        return false;
     }
 };
 
@@ -40,6 +70,8 @@ pub const Store = struct {
     root: []u8,
     notes: std.ArrayList(Meta) = .empty,
     folders: std.ArrayList([]u8) = .empty,
+    /// background writer; null writes synchronously (tests, headless runs)
+    saver: ?*saver_mod.Saver = null,
 
     pub fn init(gpa: std.mem.Allocator, root_override: ?[]const u8) !Store {
         const root = if (root_override) |r| try gpa.dupe(u8, r) else if (sys.getenv("LEKHA_DIR")) |r| try gpa.dupe(u8, r) else blk: {
@@ -142,7 +174,7 @@ pub const Store = struct {
                 continue;
             }
             if (prev.items.len > 0) try prev.append(s.gpa, ' ');
-            try prev.appendSlice(s.gpa, t);
+            for (t) |ch| try prev.append(s.gpa, if (ch == '\n') ' ' else ch);
             if (prev.items.len > 160) break;
         }
         m.preview = try prev.toOwnedSlice(s.gpa);
@@ -150,6 +182,54 @@ pub const Store = struct {
         for (plain) |*ch| ch.* = std.ascii.toLower(ch.*);
         m.search = plain;
         m.strokes = @intCast(d.strokes.items.len);
+        // tags, links and tasks
+        var tags: std.ArrayList(u8) = .empty;
+        errdefer tags.deinit(s.gpa);
+        var links: std.ArrayList(u8) = .empty;
+        errdefer links.deinit(s.gpa);
+        m.open_tasks = 0;
+        m.done_tasks = 0;
+        const link_bit: u8 = 1 << 6;
+        const code_bit: u8 = 1 << 4;
+        for (d.blocks.items) |*b| {
+            if (b.attrs.kind == .check) {
+                if (b.attrs.checked) m.done_tasks += 1 else m.open_tasks += 1;
+            }
+            if (b.attrs.kind != .code) {
+                var it: tags_mod.Iter = .{ .text = b.text.items };
+                while (it.next()) |r| {
+                    if (b.styles.items[r[0]] & code_bit != 0) continue;
+                    var low: [128]u8 = undefined;
+                    const t = b.text.items[r[0]..@min(r[1], r[0] + 128)];
+                    for (t, 0..) |ch, k| low[k] = std.ascii.toLower(ch);
+                    var line_buf: [130]u8 = undefined;
+                    const line = std.fmt.bufPrint(&line_buf, "{s}\n", .{low[0..t.len]}) catch continue;
+                    if (std.mem.indexOf(u8, tags.items, line) == null) try tags.appendSlice(s.gpa, line);
+                }
+            }
+            var k: usize = 0;
+            while (k < b.len()) {
+                if (b.styles.items[k] & link_bit == 0) {
+                    k += 1;
+                    continue;
+                }
+                var e = k;
+                while (e < b.len() and b.styles.items[e] & link_bit != 0) e += 1;
+                for (b.text.items[k..e]) |ch| try links.append(s.gpa, if (ch == '\t' or ch == '\n') ' ' else std.ascii.toLower(ch));
+                try links.append(s.gpa, '\t');
+                // the paragraph around the link, for the backlinks list
+                const ctx = b.text.items[0..@min(b.len(), 140)];
+                var n = ctx.len;
+                while (n > 0 and n < b.len() and (b.text.items[n] & 0xC0) == 0x80) n -= 1;
+                for (ctx[0..n]) |ch| try links.append(s.gpa, if (ch == '\t' or ch == '\n') ' ' else ch);
+                try links.append(s.gpa, '\n');
+                k = e;
+            }
+        }
+        s.gpa.free(m.tags);
+        s.gpa.free(m.links);
+        m.tags = try tags.toOwnedSlice(s.gpa);
+        m.links = try links.toOwnedSlice(s.gpa);
     }
 
     const Header = struct { modified: i64 = 0, created: i64 = 0, pinned: bool = false };
@@ -347,6 +427,8 @@ pub const Store = struct {
         // first save with a title: untitled-xxxx.lekha becomes "Title.lekha"
         const base = std.fs.path.basename(m.dir);
         if (std.mem.startsWith(u8, base, "untitled-") and d.title().len > 0) {
+            // a queued write still names the old directory
+            if (s.saver) |sv| sv.flush();
             const parent = std.fs.path.dirname(m.dir) orelse s.root;
             if (s.uniqueDir(parent, d.title())) |nd| {
                 if (sys.rename(m.dir, nd)) {
@@ -355,11 +437,16 @@ pub const Store = struct {
                 } else |_| s.gpa.free(nd);
             } else |_| {}
         }
-        const data = try serialize(s.gpa, d, if (m.created == 0) now else m.created, now, m.pinned);
-        defer s.gpa.free(data);
         const p = try std.fmt.allocPrint(s.gpa, "{s}/note.json", .{m.dir});
         defer s.gpa.free(p);
-        try sys.writeAtomic(p, data);
+        if (s.saver) |sv| {
+            const data = try serialize(std.heap.c_allocator, d, if (m.created == 0) now else m.created, now, m.pinned);
+            try sv.submit(p, data);
+        } else {
+            const data = try serialize(s.gpa, d, if (m.created == 0) now else m.created, now, m.pinned);
+            defer s.gpa.free(data);
+            try sys.writeAtomic(p, data);
+        }
         d.saved_version = d.version;
         m.modified = now;
         if (m.created == 0) m.created = now;
@@ -415,6 +502,7 @@ pub const Store = struct {
 
     /// Moves a note to .trash (restorable by moving it back).
     pub fn trash(s: *Store, index: usize) !void {
+        if (s.saver) |sv| sv.flush();
         const m = &s.notes.items[index];
         const tdir = try std.fmt.allocPrint(s.gpa, "{s}/.trash", .{s.root});
         defer s.gpa.free(tdir);
@@ -433,21 +521,120 @@ pub const Store = struct {
         defer s.gpa.free(p);
         try sys.makePath(p);
         try s.folders.append(s.gpa, try s.gpa.dupe(u8, name));
-        s.sort();
+        // only the folders: note indices stay valid
+        std.mem.sort([]u8, s.folders.items, {}, struct {
+            fn lt(_: void, a: []u8, b: []u8) bool {
+                return std.ascii.lessThanIgnoreCase(a, b);
+            }
+        }.lt);
     }
 
-    /// Does a note match every word of the query? (case-insensitive)
+    /// Search with operators, as in Obsidian:
+    ///   words            every word appears (case-insensitive); "quoted phrase" as one
+    ///   -word            excludes notes with the word (any term can be negated)
+    ///   a b OR c d       either group matches
+    ///   #tag, tag:tag    has the tag or one nested in it
+    ///   todo:, done:     has open (or ticked) checklist items
+    ///   folder:x path:x  the note's folder contains x
+    ///   title:x          the title contains x
+    ///   links:x          links to the note titled x
+    ///   has:ink is:pinned
     pub fn matches(m: *const Meta, query: []const u8) bool {
-        var it = std.mem.tokenizeScalar(u8, query, ' ');
-        while (it.next()) |word| {
-            var buf: [256]u8 = undefined;
-            const w = buf[0..@min(word.len, buf.len)];
-            for (w, 0..) |*ch, i| ch.* = std.ascii.toLower(word[i]);
-            if (std.mem.indexOf(u8, m.search, w) == null) return false;
+        var groups = std.mem.splitSequence(u8, query, " OR ");
+        while (groups.next()) |g| if (matchGroup(m, g)) return true;
+        return false;
+    }
+
+    fn matchGroup(m: *const Meta, group: []const u8) bool {
+        var i: usize = 0;
+        var any = false;
+        while (i < group.len) {
+            while (i < group.len and group[i] == ' ') i += 1;
+            if (i >= group.len) break;
+            var neg = false;
+            if (group[i] == '-' and i + 1 < group.len and group[i + 1] != ' ') {
+                neg = true;
+                i += 1;
+            }
+            var term: []const u8 = undefined;
+            var quoted = false;
+            if (group[i] == '"') {
+                const e = std.mem.indexOfScalarPos(u8, group, i + 1, '"') orelse group.len;
+                term = group[i + 1 .. e];
+                i = @min(group.len, e + 1);
+                quoted = true;
+            } else {
+                const e = std.mem.indexOfScalarPos(u8, group, i, ' ') orelse group.len;
+                term = group[i..e];
+                i = e;
+            }
+            if (term.len == 0) continue;
+            any = true;
+            if (termMatches(m, term, quoted) == neg) return false;
         }
-        return true;
+        return any or group.len == 0;
+    }
+
+    fn termMatches(m: *const Meta, term_in: []const u8, quoted: bool) bool {
+        var buf: [256]u8 = undefined;
+        const n = @min(term_in.len, buf.len - 1);
+        for (term_in[0..n], 0..) |ch, k| buf[k + 1] = std.ascii.toLower(ch);
+        buf[0] = '#';
+        const term = buf[1 .. n + 1];
+        if (!quoted) {
+            if (term.len > 1 and term[0] == '#') return m.hasTag(term);
+            if (std.mem.indexOfScalar(u8, term, ':')) |colon| {
+                const op = term[0..colon];
+                const arg = term[colon + 1 ..];
+                const eq = std.mem.eql;
+                if (eq(u8, op, "tag")) {
+                    if (arg.len > 0 and arg[0] == '#') return m.hasTag(arg);
+                    // buf[colon] sits right before arg: put the '#' there
+                    buf[colon + 1] = '#';
+                    return m.hasTag(buf[colon + 1 .. n + 1]);
+                }
+                if (eq(u8, op, "todo") or eq(u8, op, "task-todo")) return m.open_tasks > 0 and (arg.len == 0 or contains(m.search, arg));
+                if (eq(u8, op, "done") or eq(u8, op, "task-done")) return m.done_tasks > 0 and (arg.len == 0 or contains(m.search, arg));
+                if (eq(u8, op, "folder") or eq(u8, op, "path")) return containsLower(m.folder, arg);
+                if (eq(u8, op, "title") or eq(u8, op, "file")) return containsLower(m.title, arg);
+                if (eq(u8, op, "links")) return m.linksTo(arg);
+                if (eq(u8, op, "has") and eq(u8, arg, "ink")) return m.strokes > 0;
+                if (eq(u8, op, "has") and eq(u8, arg, "tasks")) return m.open_tasks + m.done_tasks > 0;
+                if (eq(u8, op, "is") and eq(u8, arg, "pinned")) return m.pinned;
+            }
+        }
+        return contains(m.search, term);
+    }
+
+    fn contains(hay: []const u8, needle: []const u8) bool {
+        return std.mem.indexOf(u8, hay, needle) != null;
+    }
+
+    fn containsLower(hay: []const u8, needle: []const u8) bool {
+        if (needle.len == 0) return true;
+        if (hay.len < needle.len) return false;
+        var i: usize = 0;
+        while (i + needle.len <= hay.len) : (i += 1) {
+            if (std.ascii.eqlIgnoreCase(hay[i .. i + needle.len], needle)) return true;
+        }
+        return false;
     }
 };
+
+test "search operators" {
+    var m: Meta = .{ .dir = &.{}, .folder = @constCast("Work/Lab"), .title = @constCast("Field trip"), .preview = &.{}, .search = @constCast("field trip\nbus at 9 #travel/school"), .modified = 0, .created = 0, .tags = @constCast("#travel/school\n"), .open_tasks = 1 };
+    _ = &m;
+    try std.testing.expect(Store.matches(&m, "bus"));
+    try std.testing.expect(!Store.matches(&m, "bus -trip"));
+    try std.testing.expect(Store.matches(&m, "#travel"));
+    try std.testing.expect(Store.matches(&m, "tag:travel/school"));
+    try std.testing.expect(!Store.matches(&m, "#trav"));
+    try std.testing.expect(Store.matches(&m, "todo:"));
+    try std.testing.expect(!Store.matches(&m, "done:"));
+    try std.testing.expect(Store.matches(&m, "folder:lab"));
+    try std.testing.expect(Store.matches(&m, "nothing OR \"at 9\""));
+    try std.testing.expect(!Store.matches(&m, "nothing OR \"at 10\""));
+}
 
 test "serialize and parse" {
     const gpa = std.testing.allocator;

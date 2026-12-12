@@ -8,6 +8,8 @@ const doc = @import("doc.zig");
 const layout = @import("layout.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
+const tags = @import("tags.zig");
+const chart = @import("chart.zig");
 
 pub const Page = struct {
     gpa: std.mem.Allocator,
@@ -16,6 +18,8 @@ pub const Page = struct {
     tops: std.ArrayList(f32) = .empty,
     text_h: f32 = 0,
     ink_bottom: f32 = 0,
+    /// room the app draws below the note (backlinks)
+    extra_h: f32 = 0,
     width: f32 = 600,
     scale: f32 = 1,
     verts: std.ArrayList([2]f32) = .empty,
@@ -24,6 +28,11 @@ pub const Page = struct {
     // what the current layout was made for
     doc_version: u64 = std.math.maxInt(u64),
     key_gen: u32 = std.math.maxInt(u32),
+    /// chart blocks: parsed data by block id
+    charts: std.AutoHashMapUnmanaged(u64, chart.Chart) = .empty,
+    /// notebook data for "calendar notes" and friends (owned by the app)
+    vault: ?*const chart.Vault = null,
+    vault_gen: u32 = 0,
 
     pub fn deinit(p: *Page) void {
         var it = p.layouts.valueIterator();
@@ -32,6 +41,9 @@ pub const Page = struct {
         p.tops.deinit(p.gpa);
         p.verts.deinit(p.gpa);
         p.index.deinit(p.gpa);
+        var ci = p.charts.valueIterator();
+        while (ci.next()) |ch| ch.deinit();
+        p.charts.deinit(p.gpa);
     }
 
     pub fn reset(p: *Page) void {
@@ -39,13 +51,58 @@ pub const Page = struct {
         while (it.next()) |l| l.deinit(p.gpa);
         p.layouts.clearRetainingCapacity();
         p.doc_version = std.math.maxInt(u64);
+        var ci = p.charts.valueIterator();
+        while (ci.next()) |ch| ch.deinit();
+        p.charts.clearRetainingCapacity();
     }
 
     /// Brings the layout up to date with the document; cheap when nothing changed. Every
     /// geometry query after an edit must come after this.
     pub fn sync(p: *Page, eng: *layout.Engine, d: *doc.Doc, width: f32, scale: f32) void {
-        if (p.doc_version == d.version and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1) return;
+        const vg = if (p.vault) |v| v.gen else 0;
+        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1) return;
         p.update(eng, d, width, scale);
+    }
+
+    /// Width of a chart inside a chart block.
+    pub fn chartW(p: *const Page, b: *const doc.Block) f32 {
+        const s = p.scale * layout.pt_px;
+        return p.width - @as(f32, @floatFromInt(b.attrs.indent)) * 22 * s - 24 * s;
+    }
+
+    /// The chart's box in page coordinates.
+    pub fn chartRect(p: *Page, d: *const doc.Doc, bi: u32) gl.Rect {
+        const b = &d.blocks.items[bi];
+        const s = p.scale * layout.pt_px;
+        const l = p.lay(b);
+        const indent = @as(f32, @floatFromInt(b.attrs.indent)) * 22 * s;
+        return .{ .x = indent + 12 * s, .y = p.tops.items[bi] + l.typo.before + 6 * s, .w = p.chartW(b), .h = l.lead - 14 * s };
+    }
+
+    /// The chart block whose chart (not its data) holds a page point.
+    pub fn chartAt(p: *Page, d: *const doc.Doc, x: f32, y: f32) ?u32 {
+        if (y > p.text_h or d.blocks.items.len == 0) return null;
+        const bi = p.blockAt(y);
+        const b = &d.blocks.items[bi];
+        if (b.attrs.kind != .chart) return null;
+        const rc = p.chartRect(d, bi);
+        if (x < rc.x - 12 * p.scale or x > rc.x + rc.w + 12 * p.scale) return null;
+        if (y >= rc.y - 6 * p.scale and y <= rc.y + rc.h + 4 * p.scale) return bi;
+        // the type chip sits in the data band, right under the chart
+        if (p.chartChip(d, bi, x, y)) return bi;
+        return null;
+    }
+
+    /// Is a page point on the chart's type chip?
+    pub fn chartChip(p: *Page, d: *const doc.Doc, bi: u32, x: f32, y: f32) bool {
+        const b = &d.blocks.items[bi];
+        const ch = p.charts.getPtr(b.id) orelse return false;
+        const cr = chart.chipRect(ch, p.chartRect(d, bi), p.scale * layout.pt_px);
+        return cr.contains(x, y);
+    }
+
+    pub fn chartOf(p: *Page, b: *const doc.Block) ?*chart.Chart {
+        return p.charts.getPtr(b.id);
     }
 
     pub fn lay(p: *Page, b: *const doc.Block) *layout.Layout {
@@ -58,14 +115,32 @@ pub const Page = struct {
         p.scale = scale;
         p.doc_version = d.version;
         p.key_gen = eng.fonts.generation;
+        p.vault_gen = if (p.vault) |v| v.gen else 0;
         p.tops.clearRetainingCapacity();
+        // checklist counts for "progress tasks"
+        var ctx: chart.Ctx = .{ .vault = p.vault };
+        for (d.blocks.items) |*b| if (b.attrs.kind == .check) {
+            if (b.attrs.checked) ctx.done_tasks += 1 else ctx.open_tasks += 1;
+        };
         p.index.clearRetainingCapacity();
         p.index.ensureTotalCapacity(p.gpa, @intCast(d.blocks.items.len)) catch {};
         var y: f32 = 0;
         for (d.blocks.items, 0..) |*b, bi| {
             const gop = p.layouts.getOrPut(p.gpa, b.id) catch continue;
             if (!gop.found_existing) gop.value_ptr.* = .{};
-            eng.layout(gop.value_ptr, b, width, scale, bi == 0) catch {};
+            var lead: f32 = 0;
+            if (b.attrs.kind == .chart) {
+                const cg = p.charts.getOrPut(p.gpa, b.id) catch continue;
+                if (!cg.found_existing) cg.value_ptr.* = chart.Chart.init(p.gpa);
+                const ch = cg.value_ptr;
+                const key = (@as(u64, b.version) << 32) | (@as(u64, p.vault_gen) << 12) ^ (@as(u64, ctx.done_tasks) << 6 | ctx.open_tasks);
+                if (ch.key != key or ch.rows == 0 and ch.key == 0) {
+                    ch.parse(b.text.items, ctx);
+                    ch.key = key;
+                }
+                lead = ch.height(p.chartW(b), scale * layout.pt_px) + 14 * scale * layout.pt_px;
+            }
+            eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead) catch {};
             p.tops.append(p.gpa, y) catch {};
             p.index.putAssumeCapacity(b.id, @intCast(bi));
             y += gop.value_ptr.height;
@@ -99,7 +174,7 @@ pub const Page = struct {
 
     /// Height of the page: text and ink, with room below to keep writing.
     pub fn height(p: *const Page, view_h: f32) f32 {
-        return @max(p.text_h, p.ink_bottom) + view_h * 0.45;
+        return @max(p.text_h, p.ink_bottom) + p.extra_h + view_h * 0.45;
     }
 
     /// Block under page y (the last block when below the text).
@@ -169,6 +244,8 @@ pub const Page = struct {
         y0: f32,
         y1: f32,
         clip: gl.Rect,
+        /// the mouse, in screen coordinates (hover readouts on charts)
+        mouse: [2]f32 = .{ -1e9, -1e9 },
     };
 
     pub fn drawStroke(p: *Page, r: *gl.Renderer, d: *const doc.Doc, s: *doc.Stroke, th: *const theme.Theme, v: View) void {
@@ -185,6 +262,7 @@ pub const Page = struct {
     }
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {
+        defer p.drawCharts(r, fonts, d, th, v);
         r.clip(v.clip);
         var rects: std.ArrayList(gl.Rect) = .empty;
         defer rects.deinit(p.gpa);
@@ -265,6 +343,14 @@ pub const Page = struct {
             },
             .quote => r.rect(x + indent + 2 * s, y + first.y + 2, 3 * p.scale, l.height - t.before - t.after - 4, th.ink(.accent).alpha(0.7), 1.5 * p.scale),
             .code => r.rect(x + indent, y + t.before - 4 * s, p.width - indent, l.height - t.before - t.after + 8 * s, th.surface.alpha(0.85), 6 * s),
+            .chart => {
+                // a card: the chart on top, its data below on a tinted band
+                const card: gl.Rect = .{ .x = x + indent, .y = y + t.before - 2 * s, .w = p.width - indent, .h = l.height - t.before - t.after + 6 * s };
+                r.border(card, th.bg, th.surface1.alpha(0.9), 1, 8 * s);
+                const band_y = y + t.before + l.lead - 4 * s;
+                r.rect(card.x + 1, band_y, card.w - 2, card.y + card.h - band_y - 1, th.surface.alpha(0.55), 0);
+                fg = th.subtext;
+            },
             else => {},
         }
 
@@ -287,18 +373,44 @@ pub const Page = struct {
             k = e;
         }
 
-        // text, run by run (colour changes with links and code)
+        // #tags: a soft pill in the accent colour
+        var tag_r: [32][2]u32 = undefined;
+        var tag_n: usize = 0;
+        if (b.attrs.kind != .code) {
+            var it: tags.Iter = .{ .text = b.text.items };
+            while (it.next()) |tr| {
+                if (tag_n == tag_r.len) break;
+                if (b.styles.items[tr[0]] & (1 << 4) != 0) continue;
+                tag_r[tag_n] = tr;
+                tag_n += 1;
+                const before = rects.items.len;
+                p.rangeRects(d, bi, tr[0], tr[1], rects, false);
+                for (rects.items[before..]) |rc| r.rect(x + rc.x - 3, v.oy + rc.y + 2, rc.w + 6, rc.h - 4, th.ink(.accent).alpha(if (th.paper) 0.16 else 0.14), (rc.h - 4) / 2);
+            }
+        }
+        const Key = struct {
+            fn of(bb: *const doc.Block, cl: u32, tr: []const [2]u32) u16 {
+                var key: u16 = if (cl < bb.len()) bb.styles.items[cl] else 0;
+                for (tr) |t2| if (cl >= t2[0] and cl < t2[1]) {
+                    key |= 0x100;
+                };
+                return key;
+            }
+        };
+
+        // text, run by run (colour changes with links, tags and code)
         for (l.lines.items) |ln| {
             var g = ln.g0;
             while (g < ln.g1) {
                 const cl = l.glyphs.items[g].cluster;
-                const st = font.Style.from(if (cl < n) b.styles.items[cl] else 0);
+                const key = Key.of(b, cl, tag_r[0..tag_n]);
+                const st = font.Style.from(@truncate(key));
+                const in_tag = key & 0x100 != 0;
                 var e = g + 1;
                 while (e < ln.g1) : (e += 1) {
-                    const c2 = l.glyphs.items[e].cluster;
-                    if ((if (c2 < n) b.styles.items[c2] else 0) != st.bits()) break;
+                    if (Key.of(b, l.glyphs.items[e].cluster, tag_r[0..tag_n]) != key) break;
                 }
-                const col = if (st.link) th.blue else if (st.code) th.ink(.accent).mix(fg, 0.35) else fg;
+                const col = if (st.link) th.ink(.blue) else if (in_tag) th.ink(.accent) else if (st.code) th.ink(.accent).mix(fg, 0.35) else fg;
                 const gx = x + l.text_x - ln.x0;
                 fonts.draw(r, l.glyphs.items[g..e], gx, y + ln.baseline, col);
                 // underline and strikethrough
@@ -312,6 +424,25 @@ pub const Page = struct {
                 }
                 g = e;
             }
+        }
+    }
+
+    /// Charts go on top of everything in their blocks (tooltips must cover the text).
+    fn drawCharts(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View) void {
+        var painter: chart.Painter = .{ .gpa = p.gpa, .r = r, .fonts = fonts, .th = th, .s = p.scale * layout.pt_px, .verts = &p.verts, .mouse = v.mouse };
+        defer painter.deinit();
+        r.clip(v.clip);
+        defer r.clip(null);
+        for (d.blocks.items, 0..) |*b, i| {
+            if (b.attrs.kind != .chart) continue;
+            const top = p.tops.items[i];
+            if (p.tops.items[i + 1] < v.y0 or top > v.y1) continue;
+            const ch = p.charts.getPtr(b.id) orelse continue;
+            const rc = p.chartRect(d, @intCast(i));
+            const area: gl.Rect = .{ .x = v.ox + rc.x, .y = v.oy + rc.y, .w = rc.w, .h = rc.h };
+            const block_rc: gl.Rect = .{ .x = v.ox, .y = v.oy + top, .w = p.width, .h = p.tops.items[i + 1] - top };
+            const hot = block_rc.contains(v.mouse[0], v.mouse[1]);
+            painter.draw(ch, area, hot, v.clip);
         }
     }
 

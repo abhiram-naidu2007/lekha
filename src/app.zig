@@ -13,6 +13,11 @@ const theme = @import("theme.zig");
 const store = @import("store.zig");
 const page_mod = @import("page.zig");
 const icons = @import("icons.zig");
+const fuzzy = @import("fuzzy.zig");
+const tags_mod = @import("tags.zig");
+const graph_mod = @import("graph.zig");
+const chart_mod = @import("chart.zig");
+const shapes = @import("shapes.zig");
 
 const Color = theme.Color;
 const Rect = gl.Rect;
@@ -56,9 +61,118 @@ const Field = struct {
     }
 };
 
+/// Everything lekha can do, by name: the command palette (Ctrl+P) lists these.
+pub const Cmd = enum {
+    new_note,
+    delete_note,
+    pin_note,
+    toggle_sidebar,
+    new_folder,
+    find,
+    tool_text,
+    tool_pen,
+    tool_marker,
+    tool_eraser,
+    h1,
+    h2,
+    h3,
+    body,
+    bullet,
+    number,
+    check,
+    quote,
+    code_block,
+    toggle_checked,
+    bold,
+    italic,
+    underline,
+    strike,
+    inline_code,
+    highlight,
+    move_up,
+    move_down,
+    undo,
+    redo,
+    select_all,
+    insert_date,
+    insert_time,
+    copy_markdown,
+    graph,
+    local_graph,
+    chart,
+    chart_days,
+    chart_tags,
+    chart_tasks,
+    tidy_ink,
+};
+
+const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
+    .{ .cmd = .new_note, .name = "New note", .keys = "Ctrl N" },
+    .{ .cmd = .find, .name = "Search all notes", .keys = "Ctrl F" },
+    .{ .cmd = .pin_note, .name = "Pin or unpin note", .keys = "" },
+    .{ .cmd = .delete_note, .name = "Move note to trash", .keys = "Ctrl Shift Del" },
+    .{ .cmd = .toggle_sidebar, .name = "Show or hide notes list", .keys = "Ctrl \\" },
+    .{ .cmd = .new_folder, .name = "New folder", .keys = "" },
+    .{ .cmd = .tool_text, .name = "Type text", .keys = "Alt T" },
+    .{ .cmd = .tool_pen, .name = "Pen", .keys = "Alt P" },
+    .{ .cmd = .tool_marker, .name = "Highlighter", .keys = "Alt H" },
+    .{ .cmd = .tool_eraser, .name = "Eraser", .keys = "Alt E" },
+    .{ .cmd = .h1, .name = "Heading", .keys = "Ctrl 1" },
+    .{ .cmd = .h2, .name = "Subheading", .keys = "Ctrl 2" },
+    .{ .cmd = .h3, .name = "Small heading", .keys = "Ctrl 3" },
+    .{ .cmd = .body, .name = "Body text", .keys = "Ctrl 0" },
+    .{ .cmd = .bullet, .name = "Bulleted list", .keys = "Ctrl Shift 8" },
+    .{ .cmd = .number, .name = "Numbered list", .keys = "Ctrl Shift 7" },
+    .{ .cmd = .check, .name = "Checklist", .keys = "Ctrl Shift L" },
+    .{ .cmd = .quote, .name = "Quote", .keys = "Ctrl Shift ." },
+    .{ .cmd = .code_block, .name = "Code block", .keys = "``` space" },
+    .{ .cmd = .toggle_checked, .name = "Tick or untick checklist item", .keys = "Ctrl Enter" },
+    .{ .cmd = .bold, .name = "Bold", .keys = "Ctrl B" },
+    .{ .cmd = .italic, .name = "Italic", .keys = "Ctrl I" },
+    .{ .cmd = .underline, .name = "Underline", .keys = "Ctrl U" },
+    .{ .cmd = .strike, .name = "Strikethrough", .keys = "Ctrl Shift X" },
+    .{ .cmd = .inline_code, .name = "Inline code", .keys = "Ctrl E" },
+    .{ .cmd = .highlight, .name = "Highlight text", .keys = "Ctrl Shift H" },
+    .{ .cmd = .move_up, .name = "Move paragraph up", .keys = "Ctrl Shift Up" },
+    .{ .cmd = .move_down, .name = "Move paragraph down", .keys = "Ctrl Shift Down" },
+    .{ .cmd = .undo, .name = "Undo", .keys = "Ctrl Z" },
+    .{ .cmd = .redo, .name = "Redo", .keys = "Ctrl Shift Z" },
+    .{ .cmd = .select_all, .name = "Select all", .keys = "Ctrl A" },
+    .{ .cmd = .insert_date, .name = "Insert today's date", .keys = "" },
+    .{ .cmd = .insert_time, .name = "Insert the time", .keys = "" },
+    .{ .cmd = .copy_markdown, .name = "Copy note as Markdown", .keys = "" },
+    .{ .cmd = .graph, .name = "Open graph view", .keys = "Ctrl G" },
+    .{ .cmd = .local_graph, .name = "Graph of this note's neighbours", .keys = "Ctrl Shift G" },
+    .{ .cmd = .chart, .name = "Chart: turn data into a chart", .keys = "```chart space" },
+    .{ .cmd = .chart_days, .name = "Chart: days you wrote (calendar)", .keys = "" },
+    .{ .cmd = .chart_tags, .name = "Chart: tags across notes", .keys = "" },
+    .{ .cmd = .chart_tasks, .name = "Chart: this note's checklist progress", .keys = "" },
+    .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
+};
+
+/// The quick switcher (Ctrl+O: notes) and command palette (Ctrl+P, or ">" in the switcher).
+const Quick = struct {
+    const Mode = enum { notes, commands, link };
+    const Item = struct {
+        /// note index, command index, or create (notes mode, a note titled like the query)
+        what: union(enum) { note: usize, cmd: usize, create },
+        m: fuzzy.Match,
+        /// the matched string (title or command name)
+        text: []const u8,
+    };
+    mode: Mode,
+    query: Field = .{},
+    items: std.ArrayList(Item) = .empty,
+    sel: usize = 0,
+    scroll: usize = 0,
+};
+
+const Back = struct { note: usize, ctx: []u8 };
+const TagCount = struct { name: []u8, count: u32 };
+
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, scroll_list };
+const Drag = enum { none, select, ink, erase, scroll_list, graph_node, graph_pan };
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -113,6 +227,33 @@ pub const App = struct {
     clip_blocks: std.ArrayList(store.Meta) = .empty,
     clip_text: ?[]u8 = null,
     clip_doc: ?doc.Doc = null,
+    /// the last copy was a whole paragraph (copy with nothing selected)
+    clip_whole: bool = false,
+    quick: ?Quick = null,
+    /// notes visited, for Alt+Left / Alt+Right (note directories)
+    hist: std.ArrayList([]u8) = .empty,
+    hist_i: usize = 0,
+    navigating: bool = false,
+    /// notes linking here, and notes naming this one without a link
+    backlinks: std.ArrayList(Back) = .empty,
+    mentions: std.ArrayList(Back) = .empty,
+    back_rows: std.ArrayList(struct { rc: Rect, note: usize }) = .empty,
+    /// most used tags, for the sidebar
+    tag_list: std.ArrayList(TagCount) = .empty,
+    /// the graph view (null until first opened; kept so positions survive)
+    gv: ?graph_mod.Graph = null,
+    /// notebook data the chart blocks can draw
+    vault: chart_mod.Vault = .{},
+    vault_days: std.ArrayList([2]i32) = .empty,
+    vault_tags: std.ArrayList(chart_mod.Vault.Tag) = .empty,
+    graph_on: bool = false,
+    /// dwell-to-snap: when the pen last moved, and whether the stroke became a shape
+    ink_moved_at: i64 = 0,
+    ink_last: [2]f32 = .{ 0, 0 },
+    ink_shape: ?shapes.Shape = null,
+    shape_pts: std.ArrayList(doc.Point) = .empty,
+    gverts: std.ArrayList([2]f32) = .empty,
+    gverts_hi: std.ArrayList([2]f32) = .empty,
 
     line: font.Line = .{},
     painter: icons.Painter,
@@ -148,6 +289,21 @@ pub const App = struct {
         a.search.text.deinit(a.gpa);
         a.line.deinit(a.gpa);
         a.painter.deinit();
+        a.closeQuick();
+        for (a.hist.items) |h| a.gpa.free(h);
+        a.hist.deinit(a.gpa);
+        a.clearBacks();
+        a.backlinks.deinit(a.gpa);
+        a.mentions.deinit(a.gpa);
+        a.back_rows.deinit(a.gpa);
+        for (a.tag_list.items) |t| a.gpa.free(t.name);
+        a.tag_list.deinit(a.gpa);
+        if (a.gv) |*g| g.deinit();
+        a.gverts.deinit(a.gpa);
+        a.vault_days.deinit(a.gpa);
+        a.shape_pts.deinit(a.gpa);
+        a.vault_tags.deinit(a.gpa);
+        a.gverts_hi.deinit(a.gpa);
         if (a.clipboard_out) |t| a.gpa.free(t);
         if (a.clip_text) |t| a.gpa.free(t);
         if (a.clip_doc) |*cd| cd.deinit();
@@ -219,6 +375,184 @@ pub const App = struct {
             if (a.search.text.items.len > 0 and !store.Store.matches(m, a.search.text.items)) continue;
             a.visible.append(a.gpa, i) catch {};
         }
+        a.refreshLinks();
+        a.refreshTags();
+        a.lightGraph();
+    }
+
+    pub fn refilterPub(a: *App) void {
+        a.refilter();
+    }
+
+    fn clearBacks(a: *App) void {
+        for (a.backlinks.items) |bk| a.gpa.free(bk.ctx);
+        for (a.mentions.items) |bk| a.gpa.free(bk.ctx);
+        a.backlinks.clearRetainingCapacity();
+        a.mentions.clearRetainingCapacity();
+    }
+
+    /// Backlinks (notes whose links name this note's title) and unlinked mentions (notes whose
+    /// text names it as a whole word, without a link): the web of a research notebook.
+    fn refreshLinks(a: *App) void {
+        a.clearBacks();
+        const cur = a.note orelse return;
+        var low_buf: [256]u8 = undefined;
+        const t = a.d.title();
+        if (t.len == 0 or t.len > low_buf.len) return;
+        for (t, 0..) |ch, k| low_buf[k] = std.ascii.toLower(ch);
+        const low = low_buf[0..t.len];
+        for (a.st.notes.items, 0..) |*m, i| {
+            if (i == cur) continue;
+            var linked = false;
+            var it = std.mem.splitScalar(u8, m.links, '\n');
+            while (it.next()) |l| {
+                const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+                if (!std.mem.eql(u8, l[0..tab], low)) continue;
+                linked = true;
+                const ctx = a.gpa.dupe(u8, l[tab + 1 ..]) catch continue;
+                a.backlinks.append(a.gpa, .{ .note = i, .ctx = ctx }) catch a.gpa.free(ctx);
+                break;
+            }
+            if (linked or low.len < 3 or a.mentions.items.len >= 30) continue;
+            var from: usize = 0;
+            while (std.mem.indexOfPos(u8, m.search, from, low)) |at| : (from = at + 1) {
+                const before_ok = at == 0 or !std.ascii.isAlphanumeric(m.search[at - 1]);
+                const e = at + low.len;
+                const after_ok = e >= m.search.len or !std.ascii.isAlphanumeric(m.search[e]);
+                if (!(before_ok and after_ok)) continue;
+                // the line around the mention, from the lower-cased search text
+                var s0 = at;
+                while (s0 > 0 and m.search[s0 - 1] != '\n' and at - s0 < 60) s0 -= 1;
+                var s1 = e;
+                while (s1 < m.search.len and m.search[s1] != '\n' and s1 - e < 80) s1 += 1;
+                const ctx = a.gpa.dupe(u8, m.search[s0..s1]) catch break;
+                a.mentions.append(a.gpa, .{ .note = i, .ctx = ctx }) catch a.gpa.free(ctx);
+                break;
+            }
+        }
+    }
+
+    fn refreshTags(a: *App) void {
+        for (a.tag_list.items) |tg| a.gpa.free(tg.name);
+        a.tag_list.clearRetainingCapacity();
+        for (a.st.notes.items) |*m| {
+            var it = std.mem.splitScalar(u8, m.tags, '\n');
+            outer: while (it.next()) |tg| {
+                if (tg.len == 0) continue;
+                for (a.tag_list.items) |*e| if (std.mem.eql(u8, e.name, tg)) {
+                    e.count += 1;
+                    continue :outer;
+                };
+                const name = a.gpa.dupe(u8, tg) catch continue;
+                a.tag_list.append(a.gpa, .{ .name = name, .count = 1 }) catch a.gpa.free(name);
+            }
+        }
+        std.sort.pdq(TagCount, a.tag_list.items, {}, struct {
+            fn gt(_: void, x: TagCount, y: TagCount) bool {
+                if (x.count != y.count) return x.count > y.count;
+                return std.mem.lessThan(u8, x.name, y.name);
+            }
+        }.gt);
+        a.refreshVault();
+    }
+
+    /// Days with writing (a note created or edited that day) and tag counts, for the
+    /// "calendar notes" and "bar tags" charts.
+    fn refreshVault(a: *App) void {
+        a.vault_tags.clearRetainingCapacity();
+        for (a.tag_list.items) |tg| a.vault_tags.append(a.gpa, .{ .name = tg.name, .count = tg.count }) catch {};
+        a.vault_days.clearRetainingCapacity();
+        for (a.st.notes.items) |m| {
+            const d1 = chart_mod.dayOf(m.modified);
+            a.vault_days.append(a.gpa, .{ d1, 1 }) catch {};
+            if (m.created != 0) {
+                const d0 = chart_mod.dayOf(m.created);
+                if (d0 != d1) a.vault_days.append(a.gpa, .{ d0, 1 }) catch {};
+            }
+        }
+        std.sort.pdq([2]i32, a.vault_days.items, {}, struct {
+            fn lt(_: void, x: [2]i32, y: [2]i32) bool {
+                return x[0] < y[0];
+            }
+        }.lt);
+        // merge equal days
+        var w: usize = 0;
+        for (a.vault_days.items) |dc| {
+            if (w > 0 and a.vault_days.items[w - 1][0] == dc[0]) {
+                a.vault_days.items[w - 1][1] += dc[1];
+            } else {
+                a.vault_days.items[w] = dc;
+                w += 1;
+            }
+        }
+        a.vault_days.shrinkRetainingCapacity(w);
+        a.vault.days = a.vault_days.items;
+        a.vault.tags = a.vault_tags.items;
+        a.vault.gen +%= 1;
+        a.page.vault = &a.vault;
+        a.needs_frame = true;
+    }
+
+    /// Opens the note a link names (by title, ignoring case); a link to a note that does not
+    /// exist yet creates it, so writing [[New idea]] and clicking it starts that note.
+    fn followLink(a: *App, target: []const u8) void {
+        const t = std.mem.trim(u8, target, " ");
+        if (t.len == 0) return;
+        for (a.st.notes.items, 0..) |*m, i| {
+            const title_i = if (a.note == i) a.d.title() else m.title;
+            if (std.ascii.eqlIgnoreCase(title_i, t)) {
+                if (a.note != i) a.open(i);
+                a.ensureVisible(a.note orelse i);
+                return;
+            }
+        }
+        a.newNoteTitled(t);
+    }
+
+    fn noteByDir(a: *App, dir: []const u8) ?usize {
+        for (a.st.notes.items, 0..) |m, i| if (std.mem.eql(u8, m.dir, dir)) return i;
+        return null;
+    }
+
+    /// Records the open note in the history (after the current place, dropping what was ahead).
+    fn pushHistory(a: *App) void {
+        const i = a.note orelse return;
+        const dir = a.st.notes.items[i].dir;
+        if (a.hist.items.len > 0 and std.mem.eql(u8, a.hist.items[a.hist_i], dir)) return;
+        if (a.hist.items.len > 0) {
+            for (a.hist.items[a.hist_i + 1 ..]) |h| a.gpa.free(h);
+            a.hist.shrinkRetainingCapacity(a.hist_i + 1);
+        }
+        const d = a.gpa.dupe(u8, dir) catch return;
+        a.hist.append(a.gpa, d) catch return a.gpa.free(d);
+        if (a.hist.items.len > 200) {
+            a.gpa.free(a.hist.orderedRemove(0));
+        }
+        a.hist_i = a.hist.items.len - 1;
+    }
+
+    /// Back (-1) or forward (+1) through the visited notes.
+    pub fn goHistory(a: *App, dir: i32) void {
+        // the open note may have been renamed since it was recorded
+        if (a.note) |i| if (a.hist.items.len > 0) {
+            const cur = a.st.notes.items[i].dir;
+            if (!std.mem.eql(u8, a.hist.items[a.hist_i], cur)) {
+                a.gpa.free(a.hist.items[a.hist_i]);
+                a.hist.items[a.hist_i] = a.gpa.dupe(u8, cur) catch return;
+            }
+        };
+        var k: i64 = @as(i64, @intCast(a.hist_i)) + dir;
+        while (k >= 0 and k < a.hist.items.len) : (k += dir) {
+            if (a.noteByDir(a.hist.items[@intCast(k)])) |ni| {
+                a.hist_i = @intCast(k);
+                a.navigating = true;
+                a.open(ni);
+                a.navigating = false;
+                a.ensureVisible(ni);
+                // open() recorded nothing new: we are moving inside the history
+                return;
+            }
+        }
     }
 
     fn currentFolder(a: *const App) []const u8 {
@@ -229,11 +563,24 @@ pub const App = struct {
         const i = a.note orelse return;
         if (!a.d.dirty()) return;
         a.d.breakTyping();
+        const old_dir = a.gpa.dupe(u8, a.st.notes.items[i].dir) catch return;
+        defer a.gpa.free(old_dir);
         _ = a.st.save(i, &a.d) catch |e| {
             std.log.err("save failed: {s}", .{@errorName(e)});
             return;
         };
+        // the first save with a title renames the note's directory: keep the history pointing at it
+        const new_dir = a.st.notes.items[i].dir;
+        if (!std.mem.eql(u8, old_dir, new_dir)) {
+            for (a.hist.items) |*h| if (std.mem.eql(u8, h.*, old_dir)) {
+                const nd = a.gpa.dupe(u8, new_dir) catch continue;
+                a.gpa.free(h.*);
+                h.* = nd;
+            };
+        }
         a.save_at = null;
+        a.refreshLinks();
+        a.refreshTags();
     }
 
     fn open(a: *App, index: usize) void {
@@ -254,6 +601,15 @@ pub const App = struct {
         a.goal_x = null;
         a.pending_style = null;
         a.needs_frame = true;
+        if (!a.navigating) a.pushHistory();
+        a.refreshLinks();
+        if (a.graph_on) if (a.gv) |*g| {
+            if (g.local) {
+                g.markNear(@intCast(index));
+                g.alpha = @max(g.alpha, 0.5);
+                g.fitted = false;
+            }
+        };
     }
 
     pub fn newNote(a: *App) void {
@@ -276,6 +632,7 @@ pub const App = struct {
         a.search_focus = false;
         a.refilter();
         a.needs_frame = true;
+        a.pushHistory();
     }
 
     fn deleteNote(a: *App) void {
@@ -303,6 +660,11 @@ pub const App = struct {
     pub fn tick(a: *App, now: i64) ?i64 {
         if (a.save_at) |t| if (now >= t) a.saveNow();
         var next: ?i64 = a.save_at;
+        // dwell-to-snap: 450 ms of rest at the end of a pen stroke
+        if (a.drag == .ink and a.builder.active and a.ink_shape == null and a.builder.tool == .pen) {
+            const due = a.ink_moved_at + 450;
+            if (now >= due) a.dwellSnap() else next = if (next) |n| @min(n, due) else due;
+        }
         // caret blink: solid while typing, then 530 ms on / off
         if (a.focused and a.tool == .text and !a.search_focus and a.sel.empty()) {
             const phase = @divTrunc(now - a.blink_epoch, 530);
@@ -353,7 +715,9 @@ pub const App = struct {
         const r = a.r;
         r.begin(@intFromFloat(w), @intFromFloat(h));
 
+        a.page.vault = &a.vault;
         a.page.sync(&a.eng, &a.d, a.columnW(), scale);
+        a.page.extra_h = a.backHeight();
         // smooth scrolling toward the target
         a.scroll_target = std.math.clamp(a.scroll_target, 0, a.maxScroll());
         if (@abs(a.scroll_target - a.scroll) > 0.5) {
@@ -361,9 +725,10 @@ pub const App = struct {
             a.anim = true;
         } else a.scroll = a.scroll_target;
 
-        a.drawCanvas();
+        if (a.graph_on) a.drawGraph() else a.drawCanvas();
         if (a.sidebar) a.drawSidebar();
-        a.drawPalette();
+        if (!a.graph_on) a.drawPalette();
+        if (a.quick != null) a.drawQuick();
 
         a.fonts.upload(r);
         r.flush(a.th.bg);
@@ -381,6 +746,7 @@ pub const App = struct {
             .y0 = top - o[1],
             .y1 = cv.y + cv.h - o[1],
             .clip = .{ .x = cv.x, .y = top, .w = cv.w, .h = cv.h - top },
+            .mouse = .{ a.mx, a.my },
         };
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn());
 
@@ -394,6 +760,8 @@ pub const App = struct {
             r.streamMesh(a.page.verts.items, o[0] + p[0], o[1] + p[1], 1, if (marker) th.marker(a.marker_color) else col, marker);
             r.clip(null);
         }
+
+        a.drawBacklinks(view);
 
         // header: the note's date, quiet
         const hh = a.headerH();
@@ -409,6 +777,453 @@ pub const App = struct {
         // header buttons: sidebar toggle (left), new note (right)
         a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
         a.icon(.compose, cv.x + cv.w - a.u(32), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.newRect()));
+    }
+
+    fn backRowH(a: *const App) f32 {
+        return @round(a.u(44));
+    }
+
+    /// Height of the backlinks area under the note (0 when nothing links here).
+    fn backHeight(a: *const App) f32 {
+        const nb = a.backlinks.items.len;
+        const nm = a.mentions.items.len;
+        if (nb + nm == 0) return 0;
+        var h = a.u(48);
+        if (nb > 0) h += a.u(30) + @as(f32, @floatFromInt(nb)) * a.backRowH();
+        if (nm > 0) h += a.u(30) + @as(f32, @floatFromInt(nm)) * a.backRowH();
+        return h;
+    }
+
+    /// Notes that link here, then notes that name this one without linking: click to go.
+    fn drawBacklinks(a: *App, v: page_mod.Page.View) void {
+        a.back_rows.clearRetainingCapacity();
+        if (a.backlinks.items.len + a.mentions.items.len == 0) return;
+        const r = a.r;
+        const th = &a.th;
+        r.clip(v.clip);
+        defer r.clip(null);
+        const x = v.ox;
+        const w = a.columnW();
+        var y = v.oy + @max(a.page.text_h, a.page.ink_bottom) + a.u(36);
+        r.rect(x, @round(y), w, 1, th.surface1.alpha(0.9), 0);
+        y += a.u(12);
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const f_semi = a.fonts.fileForWeight(.sans, .semibold);
+        const lists = [_]struct { name: []const u8, items: []const Back }{
+            .{ .name = "Linked mentions", .items = a.backlinks.items },
+            .{ .name = "Unlinked mentions", .items = a.mentions.items },
+        };
+        for (lists) |list| {
+            if (list.items.len == 0) continue;
+            var hb: [64]u8 = undefined;
+            const head = std.fmt.bufPrint(&hb, "{s}  {d}", .{ list.name, list.items.len }) catch list.name;
+            _ = a.text(head, x, y + a.u(18), f_semi, a.u(10.5), th.dim, null);
+            y += a.u(30);
+            for (list.items) |bk| {
+                const row: Rect = .{ .x = x - a.u(8), .y = y, .w = w + a.u(16), .h = a.backRowH() - a.u(4) };
+                if (y > v.clip.y + v.clip.h) break;
+                if (a.hover(row)) r.rectR(row, th.surface.alpha(0.9), a.u(8));
+                a.back_rows.append(a.gpa, .{ .rc = row, .note = bk.note }) catch {};
+                _ = a.text(a.noteTitle(bk.note), x, y + a.u(16), f_semi, a.u(12), th.fg, w);
+                _ = a.text(bk.ctx, x, y + a.u(33), f_reg, a.u(11), th.subtext, w);
+                y += a.backRowH();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ graph view
+
+    fn openGraph(a: *App, local: bool) void {
+        a.saveNow();
+        a.closeQuick();
+        if (a.gv == null) a.gv = .{ .gpa = a.gpa };
+        const g = &a.gv.?;
+        const was_local = g.local;
+        g.local = local;
+        a.rebuildGraph();
+        if (!a.graph_on or was_local != local) g.fitted = false;
+        a.graph_on = true;
+        a.drag = .none;
+        a.needs_frame = true;
+    }
+
+    fn closeGraph(a: *App) void {
+        if (a.gv) |*g| g.keep(&a.st);
+        a.graph_on = false;
+        a.drag = .none;
+        a.needs_frame = true;
+    }
+
+    fn rebuildGraph(a: *App) void {
+        const g = &a.gv.?;
+        const n = a.st.notes.items.len;
+        const titles = a.gpa.alloc([]u8, n) catch return;
+        var made: usize = 0;
+        defer {
+            for (titles[0..made]) |t| a.gpa.free(t);
+            a.gpa.free(titles);
+        }
+        for (0..n) |i| {
+            const t = a.noteTitle(i);
+            titles[i] = a.gpa.alloc(u8, t.len) catch return;
+            made += 1;
+            for (t, 0..) |ch, k| titles[i][k] = std.ascii.toLower(ch);
+        }
+        g.build(&a.st, @ptrCast(titles)) catch return;
+        g.markNear(if (a.note) |i| @intCast(i) else null);
+        a.lightGraph();
+        // settle most of the layout before the first frame (about 8 ms at most), then let the
+        // rest play out as a short animation
+        const t0 = sys.nowNs();
+        var k: u32 = 0;
+        while (k < 400 and g.alpha > 0.08 and sys.nowNs() - t0 < 8_000_000) : (k += 1) _ = g.step();
+    }
+
+    /// Search dims the notes that do not match.
+    fn lightGraph(a: *App) void {
+        const g = if (a.gv) |*x| x else return;
+        const filtering = a.search.text.items.len > 0 or a.folder != null;
+        var on = a.gpa.alloc(bool, a.st.notes.items.len) catch return;
+        defer a.gpa.free(on);
+        @memset(on, !filtering);
+        if (filtering) for (a.visible.items) |vi| {
+            if (vi < on.len) on[vi] = true;
+        };
+        for (g.nodes.items, 0..) |*nd, i| {
+            if (nd.note) |ni| {
+                nd.lit = ni < on.len and on[ni];
+            } else {
+                nd.lit = !filtering;
+                for (g.neighbours(@intCast(i))) |nb| if (g.nodes.items[nb].note) |ni| if (ni < on.len and on[ni]) {
+                    nd.lit = true;
+                };
+            }
+        }
+    }
+
+    fn graphArea(a: *const App) Rect {
+        const cv = a.canvasRect();
+        const hh = a.headerH();
+        return .{ .x = cv.x, .y = cv.y + hh, .w = cv.w, .h = cv.h - hh };
+    }
+
+    fn toScreen(a: *const App, g: *const graph_mod.Graph, wx: f32, wy: f32) [2]f32 {
+        const ar = a.graphArea();
+        const k = g.zoom * a.u(1);
+        return .{ (wx - g.cam_x) * k + ar.x + ar.w / 2, (wy - g.cam_y) * k + ar.y + ar.h / 2 };
+    }
+
+    fn toWorld(a: *const App, g: *const graph_mod.Graph, sx: f32, sy: f32) [2]f32 {
+        const ar = a.graphArea();
+        const k = g.zoom * a.u(1);
+        return .{ (sx - ar.x - ar.w / 2) / k + g.cam_x, (sy - ar.y - ar.h / 2) / k + g.cam_y };
+    }
+
+    fn nodeAt(a: *const App, x: f32, y: f32) ?u32 {
+        const g = &(a.gv orelse return null);
+        var best: ?u32 = null;
+        var best_d: f32 = std.math.inf(f32);
+        const k = g.zoom * a.u(1);
+        for (g.nodes.items, 0..) |*nd, i| {
+            if (!nd.near) continue;
+            const p = a.toScreen(g, nd.x, nd.y);
+            const d = @sqrt((p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y));
+            const reach = @max(nd.radius() * k, a.u(5)) + a.u(4);
+            if (d < reach and d < best_d) {
+                best_d = d;
+                best = @intCast(i);
+            }
+        }
+        return best;
+    }
+
+    fn graphMove(a: *App, x: f32, y: f32) void {
+        const g = &a.gv.?;
+        const dx = x - g.last_x;
+        const dy = y - g.last_y;
+        g.last_x = x;
+        g.last_y = y;
+        switch (a.drag) {
+            .graph_node => {
+                g.moved += @abs(dx) + @abs(dy);
+                const nd = &g.nodes.items[g.drag.?];
+                const w = a.toWorld(g, x, y);
+                nd.x = w[0];
+                nd.y = w[1];
+                if (g.moved > 3) g.alpha = @max(g.alpha, 0.25);
+            },
+            .graph_pan => {
+                g.moved += @abs(dx) + @abs(dy);
+                g.user_cam = true;
+                const k = g.zoom * a.u(1);
+                g.cam_x -= dx / k;
+                g.cam_y -= dy / k;
+            },
+            else => g.hover = if (a.graphArea().contains(x, y) and x >= a.sidebarW()) a.nodeAt(x, y) else null,
+        }
+    }
+
+    fn graphPress(a: *App, x: f32, y: f32) void {
+        const g = &a.gv.?;
+        // header switches
+        for (a.graphButtons(), 0..) |rc, i| if (rc.contains(x, y)) {
+            switch (i) {
+                0 => a.openGraph(!g.local),
+                1 => {
+                    g.show_tags = !g.show_tags;
+                    a.rebuildGraph();
+                    g.user_cam = false;
+                },
+                else => g.fitted = false,
+            }
+            return;
+        };
+        if (!a.graphArea().contains(x, y)) return;
+        g.last_x = x;
+        g.last_y = y;
+        g.moved = 0;
+        if (a.nodeAt(x, y)) |ni| {
+            g.drag = ni;
+            g.nodes.items[ni].fixed = true;
+            a.drag = .graph_node;
+        } else a.drag = .graph_pan;
+    }
+
+    fn graphRelease(a: *App, mods: Mods) void {
+        const g = &a.gv.?;
+        const was = a.drag;
+        a.drag = .none;
+        if (was != .graph_node) return;
+        const ni = g.drag orelse return;
+        g.drag = null;
+        const nd = &g.nodes.items[ni];
+        nd.fixed = false;
+        if (g.moved > 4) return;
+        // a click: a note opens (Ctrl keeps the graph, centred on it); a tag filters the notes
+        if (nd.note) |note| {
+            g.keep(&a.st);
+            if (mods.ctrl) {
+                if (a.note != note) a.open(note);
+                g.local = true;
+                g.markNear(@intCast(note));
+                g.fitted = false;
+                g.alpha = @max(g.alpha, 0.5);
+            } else {
+                a.closeGraph();
+                if (a.note != note) a.open(note);
+                a.ensureVisible(note);
+            }
+        } else if (nd.tag) |t| {
+            const tag = a.gpa.dupe(u8, t) catch return;
+            defer a.gpa.free(tag);
+            if (std.ascii.eqlIgnoreCase(a.search.text.items, tag)) a.search.clear() else {
+                a.search.clear();
+                a.search.insert(a.gpa, tag);
+            }
+            a.refilter();
+        }
+    }
+
+    fn graphZoom(a: *App, x: f32, y: f32, f: f32) void {
+        const g = &a.gv.?;
+        const before = a.toWorld(g, x, y);
+        g.zoom = std.math.clamp(g.zoom * f, 0.08, 6);
+        g.user_cam = true;
+        const after = a.toWorld(g, x, y);
+        g.cam_x += before[0] - after[0];
+        g.cam_y += before[1] - after[1];
+        a.needs_frame = true;
+    }
+
+    fn graphKey(a: *App, sym: u32, m: Mods) void {
+        const g = &a.gv.?;
+        if (m.ctrl or m.alt) return;
+        const ar = a.graphArea();
+        switch (sym) {
+            c.XKB_KEY_Escape => a.closeGraph(),
+            c.XKB_KEY_l => a.openGraph(!g.local),
+            c.XKB_KEY_t => {
+                g.show_tags = !g.show_tags;
+                a.rebuildGraph();
+                g.user_cam = false;
+            },
+            c.XKB_KEY_f, c.XKB_KEY_0 => g.fitted = false,
+            c.XKB_KEY_plus, c.XKB_KEY_equal => a.graphZoom(ar.x + ar.w / 2, ar.y + ar.h / 2, 1.25),
+            c.XKB_KEY_minus => a.graphZoom(ar.x + ar.w / 2, ar.y + ar.h / 2, 0.8),
+            c.XKB_KEY_Return => if (a.note) |ni| {
+                a.closeGraph();
+                a.ensureVisible(ni);
+            },
+            else => {},
+        }
+    }
+
+    /// "Local", "Tags" and "Fit" in the header.
+    fn graphButtons(a: *App) [3]Rect {
+        const cv = a.canvasRect();
+        const hh = a.headerH();
+        const f = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(10.5);
+        const names = [_][]const u8{ "Local", "Tags", "Fit" };
+        var out: [3]Rect = undefined;
+        var x = cv.x + cv.w - a.u(44);
+        var i: usize = names.len;
+        while (i > 0) {
+            i -= 1;
+            const w = a.textW(names[i], f, sz) + a.u(18);
+            x -= w + a.u(4);
+            out[i] = .{ .x = x, .y = cv.y + (hh - a.u(22)) / 2, .w = w, .h = a.u(22) };
+        }
+        return out;
+    }
+
+    fn edgeQuad(out: *std.ArrayList([2]f32), gpa: std.mem.Allocator, p: [2]f32, q: [2]f32, w: f32) void {
+        const dx = q[0] - p[0];
+        const dy = q[1] - p[1];
+        const len = @sqrt(dx * dx + dy * dy);
+        if (len < 0.5) return;
+        const nx = -dy / len * w / 2;
+        const ny = dx / len * w / 2;
+        out.appendSlice(gpa, &.{
+            .{ p[0] + nx, p[1] + ny }, .{ p[0] - nx, p[1] - ny }, .{ q[0] + nx, q[1] + ny },
+            .{ q[0] + nx, q[1] + ny }, .{ p[0] - nx, p[1] - ny }, .{ q[0] - nx, q[1] - ny },
+        }) catch {};
+    }
+
+    fn drawGraph(a: *App) void {
+        const r = a.r;
+        const th = &a.th;
+        const g = &a.gv.?;
+        const cv = a.canvasRect();
+        const ar = a.graphArea();
+        const hh = a.headerH();
+        const moving = g.step();
+        if (moving) a.anim = true;
+        if (!g.fitted) {
+            g.fit(ar.w / a.u(1), ar.h / a.u(1));
+            g.fitted = true;
+            g.user_cam = false;
+        } else if (moving and !g.user_cam) g.fitSmooth(ar.w / a.u(1), ar.h / a.u(1), 0.2);
+        const k = g.zoom * a.u(1);
+        r.clip(ar);
+        // focus: the hovered node (or the one being dragged) and its neighbours
+        const focus: ?u32 = g.drag orelse g.hover;
+        const lit_hi = a.gpa.alloc(bool, g.nodes.items.len) catch {
+            r.clip(null);
+            return;
+        };
+        defer a.gpa.free(lit_hi);
+        @memset(lit_hi, false);
+        if (focus) |f| {
+            lit_hi[f] = true;
+            for (g.neighbours(f)) |nb| lit_hi[nb] = true;
+        }
+        // edges, in two batches: quiet and focused
+        a.gverts.clearRetainingCapacity();
+        a.gverts_hi.clearRetainingCapacity();
+        const ew = @max(1, a.u(0.8) * @min(g.zoom, 1.6));
+        for (g.edges.items) |e| {
+            const p = &g.nodes.items[e[0]];
+            const q = &g.nodes.items[e[1]];
+            if (!p.near or !q.near) continue;
+            const ps = a.toScreen(g, p.x, p.y);
+            const qs = a.toScreen(g, q.x, q.y);
+            if (@max(ps[0], qs[0]) < ar.x or @min(ps[0], qs[0]) > ar.x + ar.w or @max(ps[1], qs[1]) < ar.y or @min(ps[1], qs[1]) > ar.y + ar.h) continue;
+            const hi = focus != null and (e[0] == focus.? or e[1] == focus.?);
+            edgeQuad(if (hi) &a.gverts_hi else &a.gverts, a.gpa, ps, qs, if (hi) ew * 1.6 else ew);
+        }
+        const dim_all = focus != null;
+        r.streamMesh(a.gverts.items, 0, 0, 1, th.subtext.alpha(if (dim_all) 0.12 else 0.3), false);
+        r.streamMesh(a.gverts_hi.items, 0, 0, 1, th.ink(.accent).alpha(0.75), false);
+        // nodes
+        for (g.nodes.items, 0..) |*nd, i| {
+            if (!nd.near) continue;
+            const p = a.toScreen(g, nd.x, nd.y);
+            const rad = @max(nd.radius() * k, a.u(2.5));
+            if (p[0] + rad < ar.x or p[0] - rad > ar.x + ar.w or p[1] + rad < ar.y or p[1] - rad > ar.y + ar.h) continue;
+            var col = if (nd.note == null) th.ink(.accent) else if (nd.color == .ink) th.subtext else th.ink(nd.color);
+            var alpha: f32 = 1;
+            if (!nd.lit) alpha = 0.18;
+            if (dim_all and !lit_hi[i]) alpha *= 0.3;
+            col = col.alpha(alpha);
+            const current = nd.note != null and a.note == nd.note.?;
+            if (nd.note == null) {
+                // tags: a hollow ring
+                r.border(.{ .x = p[0] - rad, .y = p[1] - rad, .w = rad * 2, .h = rad * 2 }, th.bg, col, @max(1.5, rad * 0.3), rad);
+            } else r.rect(p[0] - rad, p[1] - rad, rad * 2, rad * 2, col, rad);
+            if (current) {
+                const rr = rad + a.u(3);
+                r.border(.{ .x = p[0] - rr, .y = p[1] - rr, .w = rr * 2, .h = rr * 2 }, th.bg.alpha(0), th.ink(.accent).alpha(alpha), a.u(1.5), rr);
+            }
+        }
+        // labels: fade in with zoom; always for the focus, its neighbours and the open note
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        const zoom_alpha = std.math.clamp((g.zoom - 0.55) / 0.35, 0, 1);
+        const sz = a.u(10) * std.math.clamp(g.zoom, 0.85, 1.25);
+        for (g.nodes.items, 0..) |*nd, i| {
+            if (!nd.near) continue;
+            const current = nd.note != null and a.note == nd.note.?;
+            const strong = lit_hi[i] or current;
+            var alpha = if (strong) 1 else zoom_alpha;
+            if (!nd.lit) alpha *= 0.3;
+            if (dim_all and !lit_hi[i]) alpha *= 0.25;
+            if (alpha < 0.03) continue;
+            const p = a.toScreen(g, nd.x, nd.y);
+            if (p[0] < ar.x - a.u(80) or p[0] > ar.x + ar.w + a.u(80) or p[1] < ar.y - a.u(20) or p[1] > ar.y + ar.h + a.u(20)) continue;
+            const name = if (nd.tag) |t| t else a.noteTitle(nd.note.?);
+            const label = if (name.len == 0) "Untitled" else name;
+            const f = if (focus != null and focus.? == i) f_med else f_reg;
+            const max_w = a.u(150);
+            const w = @min(a.textW(label, f, sz), max_w);
+            const rad = @max(nd.radius() * k, a.u(2.5));
+            _ = a.text(label, p[0] - w / 2, p[1] + rad + sz * 1.25, f, sz, (if (strong) th.fg else th.subtext).alpha(alpha), max_w);
+        }
+        r.clip(null);
+
+        // header
+        if (true) {
+            const f = a.fonts.fileForWeight(.sans, .medium);
+            const sz2 = a.u(10.5);
+            var cb: [64]u8 = undefined;
+            var shown: usize = 0;
+            for (g.nodes.items) |nd| if (nd.near and nd.note != null) {
+                shown += 1;
+            };
+            var links: usize = 0;
+            for (g.edges.items) |e| if (g.nodes.items[e[0]].near and g.nodes.items[e[1]].near and g.nodes.items[e[0]].note != null and g.nodes.items[e[1]].note != null) {
+                links += 1;
+            };
+            const head = std.fmt.bufPrint(&cb, "{s} · {d} notes · {d} links", .{ if (g.local) "Local graph" else "Graph", shown, links }) catch "Graph";
+            const tw = a.textW(head, f, sz2);
+            _ = a.text(head, cv.x + (cv.w - tw) / 2, cv.y + hh * 0.5 + sz2 * 0.36, f, sz2, th.dim, null);
+            const btns = a.graphButtons();
+            const on = [_]bool{ g.local, g.show_tags, false };
+            const names = [_][]const u8{ "Local", "Tags", "Fit" };
+            for (btns, 0..) |rc, i| {
+                if (on[i]) r.rectR(rc, th.ink(.accent).alpha(0.18), a.u(6)) else if (a.hover(rc)) r.rectR(rc, th.surface.alpha(0.9), a.u(6));
+                _ = a.text(names[i], rc.x + a.u(9), rc.y + rc.h / 2 + sz2 * 0.36, f, sz2, if (on[i]) th.ink(.accent) else th.subtext, null);
+            }
+            a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
+            a.icon(.compose, cv.x + cv.w - a.u(32), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.newRect()));
+        }
+        // the hovered note's preview, as a card by the cursor
+        if (g.hover) |hv| if (g.drag == null) if (g.nodes.items[hv].note) |ni| {
+            const m = &a.st.notes.items[ni];
+            if (m.preview.len > 0) {
+                const cw = a.u(230);
+                var x = a.mx + a.u(14);
+                var y = a.my + a.u(14);
+                if (x + cw > ar.x + ar.w) x = a.mx - cw - a.u(14);
+                const ch = a.u(58);
+                if (y + ch > ar.y + ar.h) y = a.my - ch - a.u(14);
+                const rc: Rect = .{ .x = x, .y = y, .w = cw, .h = ch };
+                r.shadow(rc, th.crust.alpha(0.35), a.u(10), a.u(14));
+                r.border(rc, th.mantle, th.surface1.alpha(0.8), 1, a.u(10));
+                _ = a.text(a.noteTitle(ni), x + a.u(12), y + a.u(20), f_med, a.u(11.5), th.fg, cw - a.u(24));
+                _ = a.text(m.preview, x + a.u(12), y + a.u(40), f_reg, a.u(10.5), th.subtext, cw - a.u(24));
+            }
+        };
     }
 
     fn toggleRect(a: *const App) Rect {
@@ -453,8 +1268,16 @@ pub const App = struct {
     fn foldersTop(a: *const App) f32 {
         return a.u(46);
     }
+    fn tagsShown(a: *const App) usize {
+        return @min(a.tag_list.items.len, 6);
+    }
+    fn tagsTop(a: *const App) f32 {
+        return a.foldersTop() + @as(f32, @floatFromInt(a.st.folders.items.len + 2)) * a.folderRowH() + a.u(6);
+    }
     fn notesTop(a: *const App) f32 {
-        return a.foldersTop() + @as(f32, @floatFromInt(a.st.folders.items.len + 2)) * a.folderRowH() + a.u(10);
+        const n = a.tagsShown();
+        const tags_h = if (n > 0) a.u(22) + @as(f32, @floatFromInt(n)) * a.folderRowH() else 0;
+        return a.tagsTop() + tags_h + a.u(4);
     }
     fn noteRowH(a: *const App) f32 {
         return @round(a.u(52));
@@ -515,6 +1338,24 @@ pub const App = struct {
             _ = a.text("New Folder", row.x + a.u(26), y + rh / 2 + sz * 0.36, f_reg, sz, if (hot) th.subtext else th.dim, null);
         }
 
+        // the most used tags: click to list their notes
+        if (a.tagsShown() > 0) {
+            y = a.tagsTop();
+            _ = a.text("Tags", a.u(16), y + a.u(14), f_semi, a.u(10), th.dim, null);
+            y += a.u(22);
+            for (a.tag_list.items[0..a.tagsShown()]) |tg| {
+                const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
+                const on = std.ascii.eqlIgnoreCase(a.search.text.items, tg.name);
+                if (on) r.rectR(row, th.surface1.alpha(0.85), a.u(6)) else if (a.hover(row)) r.rectR(row, th.surface.alpha(0.8), a.u(6));
+                _ = a.text(tg.name, row.x + a.u(10), y + rh / 2 + sz * 0.36, f_med, sz, th.ink(.accent), row.w - a.u(50));
+                var nb: [16]u8 = undefined;
+                const ns = std.fmt.bufPrint(&nb, "{d}", .{tg.count}) catch "";
+                const nw = a.textW(ns, f_reg, a.u(10.5));
+                _ = a.text(ns, row.x + row.w - nw - a.u(8), y + rh / 2 + a.u(10.5) * 0.36, f_reg, a.u(10.5), th.dim, null);
+                y += rh;
+            }
+        }
+
         // notes
         const nt = a.notesTop();
         r.rect(a.u(14), nt - a.u(5), sw - a.u(28), 1, th.surface.alpha(0.9), 0);
@@ -561,6 +1402,477 @@ pub const App = struct {
             return t[0..n];
         }
         return "";
+    }
+
+    // ------------------------------------------------------------ switcher and command palette
+
+    pub fn openQuick(a: *App, mode: Quick.Mode) void {
+        a.closeQuick();
+        a.quick = .{ .mode = mode };
+        a.search_focus = false;
+        a.refreshQuick();
+        a.needs_frame = true;
+    }
+
+    fn closeQuick(a: *App) void {
+        if (a.quick) |*q| {
+            q.query.text.deinit(a.gpa);
+            q.items.deinit(a.gpa);
+        }
+        a.quick = null;
+        a.needs_frame = true;
+    }
+
+    fn refreshQuick(a: *App) void {
+        const q = &(a.quick orelse return);
+        q.items.clearRetainingCapacity();
+        q.sel = 0;
+        q.scroll = 0;
+        var query: []const u8 = q.query.text.items;
+        // ">" switches the switcher to commands, as in code editors
+        if (q.mode == .notes and query.len > 0 and query[0] == '>') {
+            q.mode = .commands;
+            q.query.text.replaceRange(a.gpa, 0, 1, "") catch {};
+            q.query.caret -|= 1;
+            query = q.query.text.items;
+        }
+        switch (q.mode) {
+            .commands => for (commands, 0..) |cm, i| {
+                if (fuzzy.match(query, cm.name)) |m| q.items.append(a.gpa, .{ .what = .{ .cmd = i }, .m = m, .text = cm.name }) catch {};
+            },
+            .notes, .link => {
+                for (a.st.notes.items, 0..) |*m, i| {
+                    _ = m;
+                    const name = a.noteTitle(i);
+                    if (fuzzy.match(query, name)) |fm| {
+                        var mm = fm;
+                        // recent notes first when the scores tie
+                        mm.score = mm.score * 64 - @as(i32, @intCast(@min(i, 63)));
+                        q.items.append(a.gpa, .{ .what = .{ .note = i }, .m = mm, .text = name }) catch {};
+                    }
+                }
+                if (std.mem.trim(u8, query, " ").len > 0) q.items.append(a.gpa, .{ .what = .create, .m = .{ .score = std.math.minInt(i32) }, .text = query }) catch {};
+            },
+        }
+        if (query.len > 0) {
+            std.sort.pdq(Quick.Item, q.items.items, {}, struct {
+                fn gt(_: void, x: Quick.Item, y: Quick.Item) bool {
+                    return x.m.score > y.m.score;
+                }
+            }.gt);
+        }
+    }
+
+    fn quickRowH(a: *const App) f32 {
+        return @round(a.u(30));
+    }
+    const quick_rows = 9;
+
+    fn quickRect(a: *const App) Rect {
+        const w = @round(@min(a.u(520), a.width - a.u(40)));
+        const q = a.quick orelse return .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        const rows: f32 = @floatFromInt(@min(q.items.items.len, quick_rows));
+        const h = a.u(46) + rows * a.quickRowH() + (if (rows > 0) a.u(10) else 0);
+        return .{ .x = @round((a.width - w) / 2), .y = @round(@min(a.u(90), a.height * 0.12)), .w = w, .h = @round(h) };
+    }
+
+    fn quickRowAt(a: *const App, x: f32, y: f32) ?usize {
+        const q = a.quick orelse return null;
+        const r = a.quickRect();
+        const top = r.y + a.u(46) + a.u(4);
+        if (x < r.x or x > r.x + r.w or y < top) return null;
+        const row: usize = @intFromFloat((y - top) / a.quickRowH());
+        if (row >= @min(q.items.items.len, quick_rows)) return null;
+        return q.scroll + row;
+    }
+
+    fn quickKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
+        const q = &a.quick.?;
+        const n = q.items.items.len;
+        switch (sym) {
+            c.XKB_KEY_Escape => return a.closeQuick(),
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => return a.runQuick(m.shift),
+            c.XKB_KEY_Up => {
+                if (n > 0) q.sel = (q.sel + n - 1) % n;
+            },
+            c.XKB_KEY_Down, c.XKB_KEY_Tab => {
+                if (n > 0) q.sel = (q.sel + 1) % n;
+            },
+            c.XKB_KEY_BackSpace => {
+                if (q.query.text.items.len == 0 and q.mode == .commands) {
+                    q.mode = .notes;
+                } else if (m.ctrl) q.query.clear() else q.query.backspace();
+                a.refreshQuick();
+            },
+            else => {
+                if (m.ctrl) {
+                    // Ctrl+P / Ctrl+O again switch the mode; Ctrl+N/J move like in Emacs and fzf
+                    switch (sym) {
+                        c.XKB_KEY_p => q.mode = .commands,
+                        c.XKB_KEY_o, c.XKB_KEY_k => q.mode = .notes,
+                        c.XKB_KEY_n, c.XKB_KEY_j => if (n > 0) {
+                            q.sel = (q.sel + 1) % n;
+                        },
+                        else => {},
+                    }
+                    if (sym == c.XKB_KEY_p or sym == c.XKB_KEY_o or sym == c.XKB_KEY_k) a.refreshQuick();
+                } else if (utf8.len > 0 and utf8[0] >= 0x20) {
+                    q.query.insert(a.gpa, utf8);
+                    a.refreshQuick();
+                }
+            },
+        }
+        // keep the selection in view
+        const qq = &a.quick.?;
+        if (qq.sel < qq.scroll) qq.scroll = qq.sel;
+        if (qq.sel >= qq.scroll + quick_rows) qq.scroll = qq.sel + 1 - quick_rows;
+    }
+
+    fn runQuick(a: *App, create: bool) void {
+        const q = &a.quick.?;
+        if (q.mode == .link) {
+            // the chosen title, or what was typed, becomes a link at the caret
+            var target: []const u8 = q.query.text.items;
+            if (!create and q.items.items.len > 0) switch (q.items.items[q.sel].what) {
+                .note => |ni| target = a.noteTitle(ni),
+                else => {},
+            };
+            const t = a.gpa.dupe(u8, std.mem.trim(u8, target, " ")) catch return;
+            defer a.gpa.free(t);
+            a.closeQuick();
+            if (t.len > 0) a.insertLink(t);
+            return;
+        }
+        if (q.mode == .notes and (create or q.items.items.len == 0)) {
+            const t = a.gpa.dupe(u8, q.query.text.items) catch return;
+            defer a.gpa.free(t);
+            a.closeQuick();
+            if (std.mem.trim(u8, t, " ").len > 0) a.newNoteTitled(t);
+            return;
+        }
+        if (q.items.items.len == 0) return;
+        const it = q.items.items[q.sel];
+        switch (it.what) {
+            .note => |i| {
+                a.closeQuick();
+                if (a.note != i) a.open(i);
+                a.ensureVisible(i);
+            },
+            .cmd => |i| {
+                a.closeQuick();
+                a.run(commands[i].cmd);
+            },
+            .create => {
+                const t = a.gpa.dupe(u8, q.query.text.items) catch return;
+                defer a.gpa.free(t);
+                a.closeQuick();
+                a.newNoteTitled(t);
+            },
+        }
+    }
+
+    fn noteTitle(a: *App, i: usize) []const u8 {
+        const t = if (a.note == i) a.d.title() else a.st.notes.items[i].title;
+        return if (t.len == 0) "New Note" else t;
+    }
+
+    /// The list shows the open note even when the search or folder would hide it.
+    fn ensureVisible(a: *App, i: usize) void {
+        for (a.visible.items) |v| if (v == i) return;
+        a.folder = null;
+        a.search.clear();
+        a.refilter();
+    }
+
+    /// Inserts `title` at the caret as a link; typing after it is plain again.
+    fn insertLink(a: *App, title_t: []const u8) void {
+        const link: u8 = font.Style.bits(.{ .link = true });
+        a.setTool(.text);
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        var pos = a.sel.head;
+        if (!a.sel.empty()) pos = a.deleteSel() catch return;
+        const st = (a.styleAt(pos) & ~font.Style.bits(.{ .code = true })) | link;
+        a.d.replace(pos.block, pos.off, 0, title_t, st) catch return;
+        pos.off += @intCast(title_t.len);
+        a.sel = doc.Sel.caret(pos);
+        a.pending_style = st & ~link;
+        a.changed();
+    }
+
+    /// The link under a caret position: its text, if the byte after or before is a link.
+    fn linkAt(a: *App, pos: doc.Pos) ?[]const u8 {
+        const b = a.blk(pos.block);
+        const link: u8 = font.Style.bits(.{ .link = true });
+        var k = pos.off;
+        if (k < b.len() and b.styles.items[k] & link != 0) {} else if (k > 0 and b.styles.items[k - 1] & link != 0) k -= 1 else return null;
+        var s0 = k;
+        while (s0 > 0 and b.styles.items[s0 - 1] & link != 0) s0 -= 1;
+        var e = k;
+        while (e < b.len() and b.styles.items[e] & link != 0) e += 1;
+        return b.text.items[s0..e];
+    }
+
+    /// A new note with a title and the caret on the line below, ready to write.
+    pub fn newNoteTitled(a: *App, t: []const u8) void {
+        a.newNote();
+        const name = std.mem.trim(u8, t, " ");
+        a.d.begin(a.sel, .other);
+        a.d.replace(0, 0, 0, name, 0) catch {};
+        a.d.split(0, @intCast(name.len), .{}) catch {};
+        a.sel = doc.Sel.caret(.{ .block = 1, .off = 0 });
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    pub fn run(a: *App, cmd: Cmd) void {
+        a.needs_frame = true;
+        const S = font.Style;
+        switch (cmd) {
+            .new_note => a.newNote(),
+            .delete_note => a.deleteNote(),
+            .pin_note => a.togglePin(),
+            .toggle_sidebar => a.sidebar = !a.sidebar,
+            .new_folder => {
+                a.makeFolder();
+                a.refilter();
+            },
+            .find => {
+                a.sidebar = true;
+                a.search_focus = true;
+                a.search.caret = a.search.text.items.len;
+            },
+            .tool_text => a.setTool(.text),
+            .tool_pen => a.setTool(.pen),
+            .tool_marker => a.setTool(.marker),
+            .tool_eraser => a.setTool(.eraser),
+            .h1 => a.setKind(.h1),
+            .h2 => a.setKind(.h2),
+            .h3 => a.setKind(.h3),
+            .body => a.setKind(.p),
+            .bullet => a.setKind(.bullet),
+            .number => a.setKind(.number),
+            .check => a.setKind(.check),
+            .quote => a.setKind(.quote),
+            .code_block => a.setKind(.code),
+            .toggle_checked => a.toggleChecked(),
+            .bold => a.toggleStyle(S.bits(.{ .bold = true })),
+            .italic => a.toggleStyle(S.bits(.{ .italic = true })),
+            .underline => a.toggleStyle(S.bits(.{ .underline = true })),
+            .strike => a.toggleStyle(S.bits(.{ .strike = true })),
+            .inline_code => a.toggleStyle(S.bits(.{ .code = true })),
+            .highlight => a.toggleStyle(S.bits(.{ .highlight = true })),
+            .move_up => a.moveBlocks(-1),
+            .move_down => a.moveBlocks(1),
+            .undo => if (a.d.undoOnce()) |v| {
+                a.sel = a.clampSel(v);
+                a.changed();
+            },
+            .redo => if (a.d.redoOnce()) |v| {
+                a.sel = a.clampSel(v);
+                a.changed();
+            },
+            .select_all => {
+                const last: u32 = @intCast(a.d.blocks.items.len - 1);
+                a.sel = .{ .anchor = .{ .block = 0, .off = 0 }, .head = .{ .block = last, .off = a.blk(last).len() } };
+            },
+            .insert_date, .insert_time => {
+                var buf: [32]u8 = undefined;
+                var t: c.time_t = @intCast(@divTrunc(sys.wallMs(), 1000));
+                var tm: c.struct_tm = undefined;
+                _ = c.localtime_r(&t, &tm);
+                const n = c.strftime(&buf, buf.len, if (cmd == .insert_date) "%Y-%m-%d" else "%H:%M", &tm);
+                a.setTool(.text);
+                a.insertText(buf[0..n]);
+            },
+            .graph => if (a.graph_on and !a.gv.?.local) a.closeGraph() else a.openGraph(false),
+            .local_graph => if (a.graph_on and a.gv.?.local) a.closeGraph() else a.openGraph(true),
+            .tidy_ink => a.tidyLastStroke(),
+            .chart => a.makeChart(null),
+            .chart_days => a.makeChart("calendar notes"),
+            .chart_tags => a.makeChart("bar tags"),
+            .chart_tasks => a.makeChart("progress tasks"),
+            .copy_markdown => {
+                const md = a.markdown() catch return;
+                if (a.clipboard_out) |old| a.gpa.free(old);
+                a.clipboard_out = md;
+            },
+        }
+    }
+
+    fn toggleChecked(a: *App) void {
+        const bi = a.sel.head.block;
+        const b = a.blk(bi);
+        if (b.attrs.kind != .check) return;
+        a.d.begin(a.sel, .other);
+        var at = b.attrs;
+        at.checked = !at.checked;
+        a.d.setAttrs(bi, at);
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    fn togglePin(a: *App) void {
+        const i = a.note orelse return;
+        const dir = a.st.notes.items[i].dir;
+        a.st.notes.items[i].pinned = !a.st.notes.items[i].pinned;
+        // pinning is saved with the note
+        a.d.saved_version = a.d.version -% 1;
+        a.saveNow();
+        a.st.sort();
+        for (a.st.notes.items, 0..) |m, k| if (m.dir.ptr == dir.ptr) {
+            a.note = k;
+        };
+        a.refilter();
+    }
+
+    /// The note as Markdown (ink is left out: it has no Markdown form).
+    fn markdown(a: *App) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a.gpa);
+        var in_code = false;
+        for (a.d.blocks.items, 0..) |*b, bi| {
+            const k = b.attrs.kind;
+            if (in_code and k != .code) {
+                try out.appendSlice(a.gpa, "```\n");
+                in_code = false;
+            }
+            for (0..b.attrs.indent) |_| try out.appendSlice(a.gpa, "    ");
+            switch (k) {
+                .p => if (bi == 0 and b.len() > 0) try out.appendSlice(a.gpa, "# "),
+                .h1 => try out.appendSlice(a.gpa, if (bi == 0) "# " else "## "),
+                .h2 => try out.appendSlice(a.gpa, "### "),
+                .h3 => try out.appendSlice(a.gpa, "#### "),
+                .bullet => try out.appendSlice(a.gpa, "- "),
+                .number => try out.print(a.gpa, "{d}. ", .{a.d.listNumber(@intCast(bi))}),
+                .check => try out.appendSlice(a.gpa, if (b.attrs.checked) "- [x] " else "- [ ] "),
+                .quote => try out.appendSlice(a.gpa, "> "),
+                .code => if (!in_code) {
+                    try out.appendSlice(a.gpa, "```\n");
+                    in_code = true;
+                },
+                .chart => try out.appendSlice(a.gpa, "```chart\n"),
+            }
+            if (k == .code) {
+                try out.appendSlice(a.gpa, b.text.items);
+            } else if (k == .chart) {
+                try out.appendSlice(a.gpa, std.mem.trimEnd(u8, b.text.items, "\n"));
+                try out.appendSlice(a.gpa, "\n```");
+            } else {
+                // marks open and close where the style bits change
+                const marks = [_]struct { bit: u8, open: []const u8, close: []const u8 }{
+                    .{ .bit = 1 << 4, .open = "`", .close = "`" },
+                    .{ .bit = 1 << 0, .open = "**", .close = "**" },
+                    .{ .bit = 1 << 1, .open = "*", .close = "*" },
+                    .{ .bit = 1 << 3, .open = "~~", .close = "~~" },
+                    .{ .bit = 1 << 5, .open = "==", .close = "==" },
+                    .{ .bit = 1 << 2, .open = "<u>", .close = "</u>" },
+                };
+                var prev: u8 = 0;
+                for (b.text.items, 0..) |ch, i| {
+                    const st = b.styles.items[i];
+                    if (st != prev) {
+                        var mi: usize = marks.len;
+                        while (mi > 0) {
+                            mi -= 1;
+                            if (prev & marks[mi].bit != 0 and st & marks[mi].bit == 0) try out.appendSlice(a.gpa, marks[mi].close);
+                        }
+                        for (marks) |mk| if (st & mk.bit != 0 and prev & mk.bit == 0) try out.appendSlice(a.gpa, mk.open);
+                        prev = st;
+                    }
+                    try out.append(a.gpa, ch);
+                }
+                var mi: usize = marks.len;
+                while (mi > 0) {
+                    mi -= 1;
+                    if (prev & marks[mi].bit != 0) try out.appendSlice(a.gpa, marks[mi].close);
+                }
+            }
+            try out.append(a.gpa, '\n');
+        }
+        if (in_code) try out.appendSlice(a.gpa, "```\n");
+        return out.toOwnedSlice(a.gpa);
+    }
+
+    /// Draws `s` with the bytes at `hits` in `hi` and the rest in `lo`.
+    fn textHits(a: *App, s: []const u8, hits: []const u16, x: f32, baseline: f32, file: u32, size: f32, lo: Color, hi: Color, max_w: f32) void {
+        a.line.set(a.fonts, s, file, size);
+        const glyphs = a.line.glyphs.items[0..a.line.fit(max_w)];
+        for (glyphs, 0..) |g, gi| {
+            var on = false;
+            for (hits) |h| if (h == g.cluster) {
+                on = true;
+            };
+            a.fonts.draw(a.r, glyphs[gi .. gi + 1], x, baseline, if (on) hi else lo);
+        }
+    }
+
+    fn drawQuick(a: *App) void {
+        const q = &a.quick.?;
+        const r = a.r;
+        const th = &a.th;
+        r.rect(0, 0, a.width, a.height, th.crust.alpha(if (th.paper) 0.12 else 0.35), 0);
+        const pr = a.quickRect();
+        r.shadow(.{ .x = pr.x, .y = pr.y + a.u(8), .w = pr.w, .h = pr.h }, th.crust.alpha(if (th.paper) 0.25 else 0.6), a.u(12), a.u(24));
+        r.border(pr, th.mantle, th.surface2.alpha(0.7), 1, a.u(12));
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        // the query line
+        const qs = a.u(14);
+        const qx = pr.x + a.u(42);
+        const qb = pr.y + a.u(23) + qs * 0.36;
+        a.icon(switch (q.mode) {
+            .commands => .compose,
+            .notes => .search,
+            .link => .notes,
+        }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
+        if (q.query.text.items.len == 0) {
+            const hint = switch (q.mode) {
+                .commands => "Run a command…",
+                .notes => "Open a note, or type a new title…",
+                .link => "Link to a note…",
+            };
+            _ = a.text(hint, qx, qb, f_reg, qs, th.dim, pr.w - a.u(60));
+        } else _ = a.text(q.query.text.items, qx, qb, f_reg, qs, th.fg, pr.w - a.u(60));
+        const cw = a.textW(q.query.text.items[0..q.query.caret], f_reg, qs);
+        r.rect(@round(qx + cw), pr.y + a.u(13), 1.5 * a.scale, a.u(20), th.ink(.accent), 0);
+        if (q.items.items.len == 0) return;
+        r.rect(pr.x, pr.y + a.u(46), pr.w, 1, th.surface1.alpha(0.8), 0);
+        // rows
+        const rh = a.quickRowH();
+        var y = pr.y + a.u(46) + a.u(4);
+        const sz = a.u(12.5);
+        const end = @min(q.items.items.len, q.scroll + quick_rows);
+        for (q.items.items[q.scroll..end], q.scroll..) |it, i| {
+            const row: Rect = .{ .x = pr.x + a.u(6), .y = y, .w = pr.w - a.u(12), .h = rh };
+            if (i == q.sel) r.rectR(row, th.surface1.alpha(0.95), a.u(7));
+            const base = y + rh / 2 + sz * 0.36;
+            const tx = row.x + a.u(10);
+            switch (it.what) {
+                .note => |ni| {
+                    // titles may be reallocated by a save while the switcher is open
+                    const title_now = a.noteTitle(ni);
+                    const folder = a.st.notes.items[ni].folder;
+                    const fw = if (folder.len > 0) a.textW(folder, f_reg, a.u(11)) else 0;
+                    a.textHits(title_now, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - fw - a.u(40));
+                    if (folder.len > 0) _ = a.text(folder, row.x + row.w - fw - a.u(10), base, f_reg, a.u(11), th.dim, null);
+                },
+                .cmd => |ci| {
+                    const keys = commands[ci].keys;
+                    const kw = if (keys.len > 0) a.textW(keys, f_reg, a.u(11)) else 0;
+                    a.textHits(it.text, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - kw - a.u(40));
+                    if (keys.len > 0) _ = a.text(keys, row.x + row.w - kw - a.u(10), base, f_reg, a.u(11), th.dim, null);
+                },
+                .create => {
+                    a.icon(.plus, tx - a.u(4), y + (rh - a.u(20)) / 2, a.u(20), th.ink(.accent), false);
+                    var buf: [200]u8 = undefined;
+                    const what = if (q.mode == .link) "Link to new note" else "New note";
+                    const label = std.fmt.bufPrint(&buf, "{s} “{s}”", .{ what, it.text[0..@min(it.text.len, 150)] }) catch what;
+                    _ = a.text(label, tx + a.u(20), base, f_med, sz, th.fg, row.w - a.u(40));
+                },
+            }
+            y += rh;
+        }
     }
 
     // tool palette
@@ -615,6 +1927,7 @@ pub const App = struct {
     // ------------------------------------------------------------ input: pointer
 
     pub fn cursor(a: *const App) Cursor {
+        if (a.quick != null) return if (a.quickRect().contains(a.mx, a.my)) .pointer else .default;
         if (a.paletteRect().contains(a.mx, a.my)) return .pointer;
         if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
         if (a.my < a.headerH()) return .default;
@@ -628,6 +1941,14 @@ pub const App = struct {
         a.mx = x;
         a.my = y;
         a.needs_frame = true;
+        if (a.quick) |*q| {
+            if (a.quickRowAt(x, y)) |row| q.sel = row;
+            return;
+        }
+        if (a.graph_on) {
+            a.graphMove(x, y);
+            if (a.drag == .graph_node or a.drag == .graph_pan) return;
+        }
         switch (a.drag) {
             .select => {
                 const p = a.toPage(x, y);
@@ -639,7 +1960,7 @@ pub const App = struct {
             },
             .ink => {
                 const p = a.toPage(x, y);
-                a.builder.add(p[0], p[1], null);
+                a.inkMove(p[0], p[1], null);
             },
             .erase => a.eraseAt(x, y),
             else => {},
@@ -649,12 +1970,20 @@ pub const App = struct {
     pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.needs_frame = true;
         if (!down) {
+            if (a.drag == .graph_node or a.drag == .graph_pan) return a.graphRelease(mods);
             a.endDrag();
             return;
         }
         if (b != .left) return;
         const x = a.mx;
         const y = a.my;
+        if (a.quick != null) {
+            if (a.quickRowAt(x, y)) |row| {
+                a.quick.?.sel = row;
+                a.runQuick(false);
+            } else if (!a.quickRect().contains(x, y)) a.closeQuick();
+            return;
+        }
         const now = sys.nowMs();
         if (now - a.clicked.time < 400 and @abs(x - a.clicked.x) < 5 and @abs(y - a.clicked.y) < 5) a.clicked.count += 1 else a.clicked.count = 1;
         a.clicked.time = now;
@@ -663,7 +1992,7 @@ pub const App = struct {
 
         // palette
         const pr = a.paletteRect();
-        if (pr.contains(x, y)) {
+        if (pr.contains(x, y) and !a.graph_on) {
             a.paletteClick(x);
             return;
         }
@@ -678,11 +2007,28 @@ pub const App = struct {
             return;
         }
         if (a.newRect().contains(x, y)) {
+            if (a.graph_on) a.closeGraph();
             a.newNote();
             return;
         }
+        if (a.graph_on) return a.graphPress(x, y);
+        for (a.back_rows.items) |br| if (br.rc.contains(x, y) and y > a.headerH()) {
+            const ni = br.note;
+            a.open(ni);
+            a.ensureVisible(ni);
+            return;
+        };
         if (y < a.headerH()) return;
         const p = a.toPage(x, y);
+        if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
+            if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
+            // a click on the chart itself puts the caret at the end of its data
+            a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
+            a.pending_style = null;
+            a.goal_x = null;
+            a.blink_epoch = sys.nowMs();
+            return;
+        };
         switch (a.tool) {
             .text => a.textClick(p[0], p[1], mods),
             .pen, .marker => a.startInk(p[0], p[1], null, if (a.tool == .marker) .marker else .pen),
@@ -734,7 +2080,19 @@ pub const App = struct {
         const rh = a.folderRowH();
         const ft = a.foldersTop();
         const nt = a.notesTop();
-        if (y >= ft and y < nt - a.u(10)) {
+        const tt = a.tagsTop() + a.u(22);
+        if (a.tagsShown() > 0 and y >= tt and y < tt + @as(f32, @floatFromInt(a.tagsShown())) * rh) {
+            const row: usize = @intFromFloat((y - tt) / rh);
+            const tg = a.tag_list.items[row].name;
+            if (std.ascii.eqlIgnoreCase(a.search.text.items, tg)) a.search.clear() else {
+                a.search.clear();
+                a.search.insert(a.gpa, tg);
+            }
+            a.list_scroll = 0;
+            a.refilter();
+            return;
+        }
+        if (y >= ft and y < a.tagsTop()) {
             const row: usize = @intFromFloat((y - ft) / rh);
             if (row == 0) a.folder = null else if (row - 1 < a.st.folders.items.len) a.folder = row - 1 else a.makeFolder();
             a.list_scroll = 0;
@@ -784,6 +2142,14 @@ pub const App = struct {
                 return;
             }
         }
+        if (a.clicked.count == 1 and !mods.shift) {
+            if (a.linkAt(pos)) |t| {
+                const target = a.gpa.dupe(u8, t) catch return;
+                defer a.gpa.free(target);
+                a.followLink(target);
+                return;
+            }
+        }
         a.pending_style = null;
         a.goal_x = null;
         a.d.breakTyping();
@@ -815,10 +2181,154 @@ pub const App = struct {
     fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
         a.builder.start(px, py, pressure, if (t == .marker) a.pen_width * 1.6 else a.pen_width, t);
         a.drag = .ink;
+        a.ink_moved_at = sys.nowMs();
+        a.ink_last = .{ px, py };
+        a.ink_shape = null;
+    }
+
+    /// Feeds the stroke being drawn; once it has become a shape, the pen only rests.
+    fn inkMove(a: *App, px: f32, py: f32, pressure: ?f32) void {
+        if (a.ink_shape != null) return;
+        if (@abs(px - a.ink_last[0]) + @abs(py - a.ink_last[1]) > 2.5) {
+            a.ink_last = .{ px, py };
+            a.ink_moved_at = sys.nowMs();
+        }
+        a.builder.add(px, py, pressure);
+    }
+
+    /// The pen has rested at the end of a stroke: snap it to the shape it looks like.
+    fn dwellSnap(a: *App) void {
+        if (a.drag != .ink or !a.builder.active or a.ink_shape != null or a.builder.tool != .pen) return;
+        const sh = shapes.recognize(a.gpa, a.builder.points.items) orelse return;
+        var pr: f32 = 0;
+        for (a.builder.points.items) |p| pr += p.p;
+        pr /= @floatFromInt(a.builder.points.items.len);
+        shapes.trace(a.gpa, sh, pr, a.builder.width, &a.shape_pts) catch return;
+        a.builder.points.clearRetainingCapacity();
+        a.builder.points.appendSlice(a.gpa, a.shape_pts.items) catch return;
+        a.ink_shape = sh;
+        a.needs_frame = true;
+    }
+
+    /// Connectors: a line or arrow ending on another stroke snaps to that stroke's box.
+    fn snapConnector(a: *App, sh: *shapes.Shape, o: [2]f32, skip_id: u64) void {
+        if (sh.kind != .line and sh.kind != .arrow) return;
+        const reach: f32 = 16;
+        for (0..2) |end| {
+            const p = [2]f32{ o[0] + sh.pts[end][0], o[1] + sh.pts[end][1] };
+            const other = [2]f32{ o[0] + sh.pts[1 - end][0], o[1] + sh.pts[1 - end][1] };
+            var best: ?[4]f32 = null;
+            var best_area: f32 = std.math.inf(f32);
+            for (a.d.strokes.items) |*s| {
+                if (s.id == skip_id or s.tool != .pen) continue;
+                const so = a.pg().strokeOrigin(&a.d, s);
+                const bx = [4]f32{ so[0] + s.bounds.x, so[1] + s.bounds.y, s.bounds.w, s.bounds.h };
+                if (bx[2] < 16 or bx[3] < 12) continue;
+                if (p[0] < bx[0] - reach or p[0] > bx[0] + bx[2] + reach or p[1] < bx[1] - reach or p[1] > bx[1] + bx[3] + reach) continue;
+                // the line must come from outside the box
+                if (other[0] > bx[0] and other[0] < bx[0] + bx[2] and other[1] > bx[1] and other[1] < bx[1] + bx[3]) continue;
+                if (bx[2] * bx[3] < best_area) {
+                    best_area = bx[2] * bx[3];
+                    best = bx;
+                }
+            }
+            if (best) |bx| {
+                const q = shapes.snapToBox(other, bx, 3);
+                sh.pts[end] = .{ q[0] - o[0], q[1] - o[1] };
+            }
+        }
+    }
+
+    /// Scratching back and forth over ink erases it (no tool switch). True when it did.
+    fn scribbleErase(a: *App) bool {
+        const pts = a.builder.points.items;
+        if (pts.len < 16 or a.builder.tool != .pen) return false;
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        var x1: f32 = -std.math.inf(f32);
+        var y1: f32 = -std.math.inf(f32);
+        var path: f32 = 0;
+        for (pts, 0..) |p, i| {
+            x0 = @min(x0, p.x);
+            y0 = @min(y0, p.y);
+            x1 = @max(x1, p.x);
+            y1 = @max(y1, p.y);
+            if (i > 0) path += @sqrt((p.x - pts[i - 1].x) * (p.x - pts[i - 1].x) + (p.y - pts[i - 1].y) * (p.y - pts[i - 1].y));
+        }
+        // reversals along the main axis
+        const horiz = x1 - x0 >= y1 - y0;
+        var turns: u32 = 0;
+        var dir: f32 = 0;
+        var anchor: f32 = if (horiz) pts[0].x else pts[0].y;
+        for (pts[1..]) |p| {
+            const v = if (horiz) p.x else p.y;
+            const dv = v - anchor;
+            if (@abs(dv) < 6) continue;
+            const s: f32 = if (dv > 0) 1 else -1;
+            if (dir != 0 and s != dir) turns += 1;
+            dir = s;
+            anchor = v;
+        }
+        const span = @max(x1 - x0, y1 - y0);
+        if (turns < 5 or path < span * 3.5) return false;
+        const o = a.builder.origin;
+        var hit = false;
+        var i: usize = a.d.strokes.items.len;
+        a.d.begin(a.sel, .other);
+        while (i > 0) {
+            i -= 1;
+            const s = &a.d.strokes.items[i];
+            const so = a.pg().strokeOrigin(&a.d, s);
+            const cx = so[0] + s.bounds.x + s.bounds.w / 2;
+            const cy = so[1] + s.bounds.y + s.bounds.h / 2;
+            if (cx >= o[0] + x0 - 4 and cx <= o[0] + x1 + 4 and cy >= o[1] + y0 - 4 and cy <= o[1] + y1 + 4) {
+                a.d.deleteStroke(i) catch {};
+                hit = true;
+            }
+        }
+        a.d.commit(a.sel);
+        if (hit) a.changed();
+        return hit;
+    }
+
+    /// The palette's "tidy": the newest pen stroke becomes its shape (one undo step).
+    fn tidyLastStroke(a: *App) void {
+        var i: usize = a.d.strokes.items.len;
+        while (i > 0) {
+            i -= 1;
+            const s = a.d.strokes.items[i];
+            if (s.tool != .pen) continue;
+            var sh = shapes.recognize(a.gpa, s.points) orelse return;
+            const o = a.pg().strokeOrigin(&a.d, &a.d.strokes.items[i]);
+            a.snapConnector(&sh, o, s.id);
+            var pr: f32 = 0;
+            for (s.points) |p| pr += p.p;
+            pr /= @floatFromInt(s.points.len);
+            shapes.trace(a.gpa, sh, pr, s.width, &a.shape_pts) catch return;
+            a.d.begin(a.sel, .other);
+            a.d.deleteStroke(i) catch return;
+            a.d.addStroke(.{ .id = sys.newId(), .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = a.shape_pts.items }) catch {};
+            a.d.commit(a.sel);
+            a.changed();
+            return;
+        }
     }
 
     fn finishInk(a: *App) void {
         a.builder.finish();
+        if (a.ink_shape) |*sh| {
+            // a snapped connector meets the shapes it touches
+            if (sh.kind == .line or sh.kind == .arrow) {
+                a.snapConnector(sh, a.builder.origin, 0);
+                shapes.trace(a.gpa, sh.*, a.builder.points.items[0].p, a.builder.width, &a.shape_pts) catch {};
+                a.builder.points.clearRetainingCapacity();
+                a.builder.points.appendSlice(a.gpa, a.shape_pts.items) catch {};
+            }
+            a.ink_shape = null;
+        } else if (a.scribbleErase()) {
+            a.builder.points.clearRetainingCapacity();
+            return;
+        }
         const pts = a.builder.points.items;
         if (pts.len == 0) return;
         // pin the stroke to the block at its top edge
@@ -883,6 +2393,7 @@ pub const App = struct {
             a.list_scroll += dy;
             return;
         }
+        if (a.graph_on) return a.graphZoom(a.mx, a.my, @exp(-dy * 0.0025));
         a.scroll_target = std.math.clamp(a.scroll_target + dy, 0, a.maxScroll());
         if (!smooth) a.scroll = a.scroll_target;
     }
@@ -915,7 +2426,7 @@ pub const App = struct {
         switch (a.drag) {
             .ink => {
                 const p = a.toPage(x, y);
-                a.builder.add(p[0], p[1], pressure);
+                a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
             .select => a.pointerMove(x, y),
@@ -933,12 +2444,23 @@ pub const App = struct {
     pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
+        if (a.quick != null) return a.quickKey(sym, utf8, m);
+        if (m.ctrl and !m.alt and !m.shift) {
+            switch (sym) {
+                c.XKB_KEY_p => return a.openQuick(.commands),
+                c.XKB_KEY_o, c.XKB_KEY_k => return a.openQuick(.notes),
+                c.XKB_KEY_g => return a.run(.graph),
+                else => {},
+            }
+        }
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_G or sym == c.XKB_KEY_g)) return a.run(.local_graph);
         if (a.search_focus) return a.searchKey(sym, utf8, m);
+        if (a.graph_on) return a.graphKey(sym, m);
 
         if (m.ctrl and !m.alt) {
             switch (sym) {
                 c.XKB_KEY_n => return a.newNote(),
-                c.XKB_KEY_f, c.XKB_KEY_k => {
+                c.XKB_KEY_f => {
                     a.search_focus = true;
                     a.sidebar = true;
                     a.search.caret = a.search.text.items.len;
@@ -955,6 +2477,8 @@ pub const App = struct {
         }
         if (m.alt and !m.ctrl) {
             switch (sym) {
+                c.XKB_KEY_Left => return a.goHistory(-1),
+                c.XKB_KEY_Right => return a.goHistory(1),
                 c.XKB_KEY_t => return a.setTool(.text),
                 c.XKB_KEY_p => return a.setTool(.pen),
                 c.XKB_KEY_h => return a.setTool(.marker),
@@ -1078,6 +2602,12 @@ pub const App = struct {
         a.sel = doc.Sel.caret(pos);
         a.goal_x = null;
         if (std.mem.eql(u8, s, " ")) a.markdownShortcut();
+        // "[[" asks which note to link to
+        if (std.mem.eql(u8, s, "[") and pos.off >= 2 and std.mem.eql(u8, a.blk(pos.block).text.items[pos.off - 2 .. pos.off], "[[") and a.blk(pos.block).attrs.kind != .code and a.blk(pos.block).attrs.kind != .chart) {
+            a.d.replace(pos.block, pos.off - 2, 2, "", 0) catch {};
+            a.sel = doc.Sel.caret(.{ .block = pos.block, .off = pos.off - 2 });
+            a.openQuick(.link);
+        }
         if (s.len == 1 and std.mem.indexOfScalar(u8, "*_`~=", s[0]) != null) a.inlineMarkdown();
         a.changed();
     }
@@ -1087,14 +2617,14 @@ pub const App = struct {
     fn markdownShortcut(a: *App) void {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
-        if (b.attrs.kind == .code) return;
+        if (b.attrs.kind == .code or b.attrs.kind == .chart) return;
         const t = b.text.items[0..pos.off];
         const Rule = struct { pre: []const u8, kind: doc.Kind, checked: bool = false };
         const rules = [_]Rule{
             .{ .pre = "# ", .kind = .h1 },     .{ .pre = "## ", .kind = .h2 },     .{ .pre = "### ", .kind = .h3 },
             .{ .pre = "- ", .kind = .bullet }, .{ .pre = "* ", .kind = .bullet },  .{ .pre = "1. ", .kind = .number },
             .{ .pre = "[] ", .kind = .check }, .{ .pre = "[ ] ", .kind = .check }, .{ .pre = "[x] ", .kind = .check, .checked = true },
-            .{ .pre = "> ", .kind = .quote },  .{ .pre = "``` ", .kind = .code },
+            .{ .pre = "> ", .kind = .quote },  .{ .pre = "``` ", .kind = .code },  .{ .pre = "```chart ", .kind = .chart },
         };
         for (rules) |rule| {
             if (!std.mem.eql(u8, t, rule.pre)) continue;
@@ -1117,7 +2647,7 @@ pub const App = struct {
     fn inlineMarkdown(a: *App) void {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
-        if (b.attrs.kind == .code) return;
+        if (b.attrs.kind == .code or b.attrs.kind == .chart) return;
         const t = b.text.items[0..pos.off];
         const S = font.Style;
         const Rule = struct { d: []const u8, mask: u8 };
@@ -1168,13 +2698,14 @@ pub const App = struct {
         var pos = a.sel.head;
         if (!a.sel.empty()) pos = a.deleteSel() catch return;
         const b = a.blk(pos.block);
-        if (soft or (b.attrs.kind == .code and !(pos.off == b.len() and b.len() > 0 and b.text.items[b.len() - 1] == '\n'))) {
+        const literal = b.attrs.kind == .code or b.attrs.kind == .chart;
+        if (soft or (literal and !(pos.off == b.len() and b.len() > 0 and b.text.items[b.len() - 1] == '\n'))) {
             a.d.replace(pos.block, pos.off, 0, "\n", a.styleAt(pos)) catch return;
             a.sel = doc.Sel.caret(.{ .block = pos.block, .off = pos.off + 1 });
             a.changed();
             return;
         }
-        if (b.attrs.kind == .code) {
+        if (literal) {
             // Enter on an empty last line leaves the code block
             a.d.replace(pos.block, pos.off - 1, 1, "", 0) catch return;
             pos.off -= 1;
@@ -1190,7 +2721,7 @@ pub const App = struct {
         }
         var next = b.attrs;
         next.checked = false;
-        if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or next.kind == .code) next = .{};
+        if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or literal) next = .{};
         // Enter at the very start of a non-empty block pushes it down instead
         if (pos.off == 0 and b.len() > 0) {
             _ = a.d.insertBlock(pos.block, if (b.attrs.kind.isList()) next else .{}, "") catch return;
@@ -1259,6 +2790,76 @@ pub const App = struct {
         const l = a.pg().lay(b);
         const to = if (word) layout.wordRight(a.gpa, b.text.items, pos.off) else l.stepRight(pos.off);
         a.d.replace(pos.block, pos.off, to - pos.off, "", 0) catch return;
+        a.changed();
+    }
+
+    /// Makes the caret's block a chart. With a source ("calendar notes"), a new chart block
+    /// reading the notebook goes below the caret. An empty block gets a small example to edit.
+    fn makeChart(a: *App, source: ?[]const u8) void {
+        a.setTool(.text);
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        const bi = a.sel.head.block;
+        const b = a.blk(bi);
+        if (source) |src| {
+            const at_ = if (b.len() == 0 and bi > 0) bi else bi + 1;
+            if (at_ == bi) {
+                a.d.replace(bi, 0, 0, src, 0) catch return;
+                a.d.setAttrs(bi, .{ .kind = .chart });
+            } else {
+                _ = a.d.insertBlock(at_, .{ .kind = .chart }, src) catch return;
+            }
+            a.sel = doc.Sel.caret(.{ .block = at_, .off = @intCast(src.len) });
+        } else {
+            if (bi == 0) return;
+            var at = b.attrs;
+            if (at.kind == .chart) {
+                at.kind = .p;
+                a.d.setAttrs(bi, at);
+            } else {
+                at.kind = .chart;
+                at.checked = false;
+                a.d.setAttrs(bi, at);
+                if (b.len() == 0) {
+                    const sample = "bar This week\nMon: 3\nTue: 5\nWed: 2\nThu: 6\nFri: 4";
+                    a.d.replace(bi, 0, 0, sample, 0) catch return;
+                    a.sel = doc.Sel.caret(.{ .block = bi, .off = @intCast(sample.len) });
+                }
+            }
+        }
+        a.changed();
+    }
+
+    /// The chart's type chip: the next type that suits the data, written into the first line.
+    fn cycleChart(a: *App, bi: u32, back: bool) void {
+        const b = a.blk(bi);
+        const ch = a.page.chartOf(b) orelse return;
+        var buf: [16]chart_mod.Type = undefined;
+        const opts = ch.options(&buf);
+        var k: usize = 0;
+        for (opts, 0..) |t, i| if (t == ch.spec) {
+            k = i;
+        };
+        const next = if (back) opts[(k + opts.len - 1) % opts.len] else opts[(k + 1) % opts.len];
+        const spec_len = ch.spec_len;
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        const w = chart_mod.word(next);
+        if (spec_len > 0) {
+            if (next == .auto and ch.title.len == 0 and ch.source == .none) {
+                // drop the whole spec line
+                var e: u32 = spec_len;
+                while (e < b.len() and b.text.items[e] != '\n') e += 1;
+                if (e < b.len()) e += 1;
+                a.d.replace(bi, 0, e, "", 0) catch return;
+            } else a.d.replace(bi, 0, spec_len, w, 0) catch return;
+        } else {
+            var line_buf: [24]u8 = undefined;
+            const line = std.fmt.bufPrint(&line_buf, "{s}\n", .{w}) catch return;
+            a.d.replace(bi, 0, 0, line, 0) catch return;
+        }
+        // keep the caret where it was in the data
+        if (a.sel.head.block == bi) a.sel = doc.Sel.caret(.{ .block = bi, .off = @min(a.sel.head.off, a.blk(bi).len()) });
         a.changed();
     }
 
@@ -1442,6 +3043,8 @@ pub const App = struct {
                     }
                     return;
                 },
+                c.XKB_KEY_Up => if (ext) return a.moveBlocks(-1),
+                c.XKB_KEY_Down => if (ext) return a.moveBlocks(1),
                 c.XKB_KEY_Left => return a.horizontal(-1, true, ext),
                 c.XKB_KEY_Right => return a.horizontal(1, true, ext),
                 c.XKB_KEY_Home => return a.moveTo(.{ .block = 0, .off = 0 }, ext),
@@ -1503,9 +3106,21 @@ pub const App = struct {
         return out.toOwnedSlice(a.gpa);
     }
 
+    /// Copies the selection; with nothing selected, the whole paragraph (pasted back as a
+    /// paragraph of its own, above the caret's, like line copy in code editors).
     fn copy(a: *App) void {
-        if (a.sel.empty()) return;
-        const t = a.selectedText() catch return;
+        a.clip_whole = a.sel.empty();
+        const saved = a.sel;
+        if (a.clip_whole) {
+            const bi = a.sel.head.block;
+            a.sel = .{ .anchor = .{ .block = bi, .off = 0 }, .head = .{ .block = bi, .off = a.blk(bi).len() } };
+        }
+        defer a.sel = saved;
+        var t = a.selectedText() catch return;
+        if (a.clip_whole) {
+            t = a.gpa.realloc(t, t.len + 1) catch return;
+            t[t.len - 1] = '\n';
+        }
         if (a.clipboard_out) |old| a.gpa.free(old);
         a.clipboard_out = t;
         // a rich copy for pasting back into lekha with block types and styles
@@ -1516,9 +3131,58 @@ pub const App = struct {
     }
 
     fn cut(a: *App) void {
-        if (a.sel.empty()) return;
         a.copy();
-        a.backspace(false);
+        if (!a.clip_whole) return a.backspace(false);
+        // the whole paragraph goes; its ink moves to the paragraph that takes its place
+        const bi = a.sel.head.block;
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        if (a.d.blocks.items.len == 1) {
+            a.d.replace(0, 0, a.blk(0).len(), "", 0) catch return;
+            a.d.setAttrs(0, .{});
+            a.sel = .{};
+        } else {
+            const p = a.pg();
+            const other: u32 = if (bi + 1 < a.d.blocks.items.len) bi + 1 else bi - 1;
+            const dy = p.tops.items[bi] - p.tops.items[other];
+            a.d.removeBlock(bi, a.blk(other).id, dy) catch return;
+            const nb = @min(bi, @as(u32, @intCast(a.d.blocks.items.len - 1)));
+            a.sel = doc.Sel.caret(.{ .block = nb, .off = 0 });
+        }
+        a.changed();
+    }
+
+    /// Moves the selected blocks (with the items nested under them) past the neighbouring
+    /// item, as in outliners. Ink pinned to them moves along.
+    fn moveBlocks(a: *App, dir: i32) void {
+        const n: u32 = @intCast(a.d.blocks.items.len);
+        const s0 = a.sel.start().block;
+        var e = a.sel.end().block; // last block of the unit
+        const ind = a.blk(s0).attrs.indent;
+        while (e + 1 < n and a.blk(e + 1).attrs.indent > ind and a.blk(e + 1).attrs.kind.isList()) e += 1;
+        const count = e - s0 + 1;
+        var to: u32 = undefined;
+        if (dir < 0) {
+            if (s0 == 0) return;
+            var j = s0 - 1;
+            while (j > 0 and a.blk(j).attrs.indent > ind) j -= 1;
+            to = j;
+        } else {
+            if (e + 1 >= n) return;
+            const f = e + 1;
+            var last = f;
+            const find = a.blk(f).attrs.indent;
+            while (last + 1 < n and a.blk(last + 1).attrs.indent > find and a.blk(last + 1).attrs.kind.isList()) last += 1;
+            to = s0 + (last - f + 1);
+        }
+        a.d.begin(a.sel, .other);
+        a.d.moveBlocks(s0, count, to) catch {};
+        const delta: i64 = @as(i64, to) - @as(i64, s0);
+        a.sel.anchor.block = @intCast(@as(i64, a.sel.anchor.block) + delta);
+        a.sel.head.block = @intCast(@as(i64, a.sel.head.block) + delta);
+        a.d.commit(a.sel);
+        a.changed();
+        a.revealCaret();
     }
 
     fn sliceDoc(a: *App) !doc.Doc {
@@ -1541,7 +3205,14 @@ pub const App = struct {
 
     /// Pastes text. Text that lekha copied itself comes back with its block types and styles;
     /// anything else arrives as plain text, one block per line (no foreign fonts, ever).
-    pub fn paste(a: *App, t: []const u8) void {
+    pub fn paste(a: *App, t: []const u8, plain: bool) void {
+        if (a.quick) |*q| {
+            for (t) |ch| if (ch == '\n') return;
+            q.query.insert(a.gpa, t);
+            a.refreshQuick();
+            a.needs_frame = true;
+            return;
+        }
         if (a.search_focus) {
             for (t) |ch| if (ch == '\n') return;
             a.search.insert(a.gpa, t);
@@ -1551,9 +3222,22 @@ pub const App = struct {
         }
         if (!std.unicode.utf8ValidateSlice(t)) return;
         if (a.tool != .text) a.setTool(.text);
-        const rich = if (a.clip_text) |ct| std.mem.eql(u8, ct, t) and a.clip_doc != null else false;
+        const rich = !plain and if (a.clip_text) |ct| std.mem.eql(u8, ct, t) and a.clip_doc != null else false;
         a.d.begin(a.sel, .other);
         defer a.d.commit(a.sel);
+        if (rich and a.clip_whole and a.sel.empty()) {
+            // whole paragraphs go in above the caret's paragraph; the caret stays with its text
+            const at = a.sel.head.block;
+            for (a.clip_doc.?.blocks.items, 0..) |*src, k| {
+                const idx = at + @as(u32, @intCast(k));
+                _ = a.d.insertBlock(idx, src.attrs, "") catch return;
+                a.d.replaceStyled(idx, 0, 0, src.text.items, src.styles.items) catch return;
+            }
+            a.sel.head.block += @intCast(a.clip_doc.?.blocks.items.len);
+            a.sel.anchor = a.sel.head;
+            a.changed();
+            return;
+        }
         var pos = a.sel.head;
         if (!a.sel.empty()) pos = a.deleteSel() catch return;
         var lines: std.ArrayList([]const u8) = .empty;

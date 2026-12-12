@@ -1,0 +1,31 @@
+# Tidy ink: shapes, connectors, scribble-to-erase
+type Flow\n
+pen 450 200 600 204 598 290 452 288 451 203
+key ctrl+p
+type tidy last
+key Return
+pen 918 250 920 262 914 272 900 282 892 289 878 293 858 295 846 293 832 289 816 282 810 272 804 262 798 250 804 238 810 228 816 218 832 211 846 207 858 205 878 207 892 211 900 218 914 227 920 238 918 250
+key ctrl+p
+type tidy last
+key Return
+expectstrokes 2
+pen 603 246 785 251
+key ctrl+p
+type tidy last
+key Return
+expectstrokes 3
+pen 520 330 523 520 511 505
+key ctrl+p
+type tidy last
+key Return
+pen 450 560 600 600 452 640 450 561
+key ctrl+p
+type tidy last
+key Return
+expectstrokes 5
+pen 640 460 800 460 640 470 800 470 640 480 800 480 640 490 800 490
+expectstrokes 6
+pen 440 545 620 555 440 565 620 575 440 585 620 595 440 610 620 620 440 630
+expectstrokes 5
+key ctrl+z
+expectstrokes 6

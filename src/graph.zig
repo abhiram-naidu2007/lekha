@@ -1,0 +1,405 @@
+//! The graph of notes: notes (and optionally tags) as nodes, links as edges, laid out by a
+//! force simulation that settles in a moment and stays warm while you drag. Positions are
+//! remembered per note for the session, so reopening the graph shows the same picture.
+const std = @import("std");
+const store = @import("store.zig");
+const theme = @import("theme.zig");
+
+pub const Node = struct {
+    /// index into Store.notes, or null for a tag node
+    note: ?usize,
+    /// tag nodes: the tag ("#ml"), owned
+    tag: ?[]u8 = null,
+    x: f32,
+    y: f32,
+    vx: f32 = 0,
+    vy: f32 = 0,
+    deg: u32 = 0,
+    color: theme.Ink = .ink,
+    fixed: bool = false,
+    /// passes the search filter (or no filter)
+    lit: bool = true,
+    /// shown in local mode (near the open note)
+    near: bool = true,
+
+    pub fn radius(n: *const Node) f32 {
+        return 4 + @sqrt(@as(f32, @floatFromInt(n.deg))) * 2.2;
+    }
+};
+
+pub const Graph = struct {
+    gpa: std.mem.Allocator,
+    nodes: std.ArrayList(Node) = .empty,
+    edges: std.ArrayList([2]u32) = .empty,
+    /// neighbours, flattened: adj[adj_start[i]..adj_start[i+1]]
+    adj: std.ArrayList(u32) = .empty,
+    adj_start: std.ArrayList(u32) = .empty,
+    /// remembered positions by note directory or tag
+    memory: std.StringHashMapUnmanaged([2]f32) = .empty,
+    alpha: f32 = 1,
+    // camera: screen = (world - cam) * zoom + centre
+    cam_x: f32 = 0,
+    cam_y: f32 = 0,
+    zoom: f32 = 1,
+    hover: ?u32 = null,
+    drag: ?u32 = null,
+    panning: bool = false,
+    last_x: f32 = 0,
+    last_y: f32 = 0,
+    moved: f32 = 0,
+    local: bool = false,
+    show_tags: bool = false,
+    fitted: bool = false,
+    /// the user moved the camera: stop framing automatically
+    user_cam: bool = false,
+
+    pub fn deinit(g: *Graph) void {
+        g.clearNodes();
+        g.nodes.deinit(g.gpa);
+        g.edges.deinit(g.gpa);
+        g.adj.deinit(g.gpa);
+        g.adj_start.deinit(g.gpa);
+        var it = g.memory.keyIterator();
+        while (it.next()) |k| g.gpa.free(k.*);
+        g.memory.deinit(g.gpa);
+    }
+
+    fn clearNodes(g: *Graph) void {
+        for (g.nodes.items) |n| if (n.tag) |t| g.gpa.free(t);
+        g.nodes.clearRetainingCapacity();
+        g.edges.clearRetainingCapacity();
+    }
+
+    fn remember(g: *Graph, key: []const u8, x: f32, y: f32) void {
+        if (g.memory.getPtr(key)) |p| {
+            p.* = .{ x, y };
+            return;
+        }
+        const k = g.gpa.dupe(u8, key) catch return;
+        g.memory.put(g.gpa, k, .{ x, y }) catch g.gpa.free(k);
+    }
+
+    fn keyOf(g: *const Graph, st: *const store.Store, n: *const Node) []const u8 {
+        _ = g;
+        return if (n.tag) |t| t else st.notes.items[n.note.?].dir;
+    }
+
+    /// Saves where every node is, so a rebuild keeps the picture.
+    pub fn keep(g: *Graph, st: *const store.Store) void {
+        for (g.nodes.items) |*n| {
+            if (n.note) |i| if (i >= st.notes.items.len) continue;
+            g.remember(g.keyOf(st, n), n.x, n.y);
+        }
+    }
+
+    /// Builds nodes and edges from the store. `titles` gives each note's current title
+    /// (lower-cased), in store order.
+    pub fn build(g: *Graph, st: *const store.Store, titles: []const []const u8) !void {
+        g.keep(st);
+        g.clearNodes();
+        // notes
+        var by_title: std.StringHashMapUnmanaged(u32) = .empty;
+        defer by_title.deinit(g.gpa);
+        for (st.notes.items, 0..) |*m, i| {
+            const k: u32 = @intCast(g.nodes.items.len);
+            try g.nodes.append(g.gpa, .{ .note = i, .x = 0, .y = 0, .color = colorOf(m) });
+            if (titles[i].len > 0) _ = try by_title.getOrPutValue(g.gpa, titles[i], k);
+        }
+        // tags as nodes
+        var by_tag: std.StringHashMapUnmanaged(u32) = .empty;
+        defer by_tag.deinit(g.gpa);
+        if (g.show_tags) {
+            for (st.notes.items, 0..) |*m, i| {
+                var it = std.mem.splitScalar(u8, m.tags, '\n');
+                while (it.next()) |t| {
+                    if (t.len == 0) continue;
+                    const gop = try by_tag.getOrPut(g.gpa, t);
+                    if (!gop.found_existing) {
+                        gop.value_ptr.* = @intCast(g.nodes.items.len);
+                        try g.nodes.append(g.gpa, .{ .note = null, .tag = try g.gpa.dupe(u8, t), .x = 0, .y = 0, .color = .accent });
+                        // the map key must outlive this loop: point it at the node's copy
+                        gop.key_ptr.* = g.nodes.items[g.nodes.items.len - 1].tag.?;
+                    }
+                    try g.edges.append(g.gpa, .{ @intCast(i), gop.value_ptr.* });
+                }
+            }
+            // nested tags hang off their parents: #ml/papers -> #ml
+            var t: usize = st.notes.items.len;
+            while (t < g.nodes.items.len) : (t += 1) {
+                const name = g.nodes.items[t].tag.?;
+                const slash = std.mem.lastIndexOfScalar(u8, name, '/') orelse continue;
+                const parent = name[0..slash];
+                const gop = try by_tag.getOrPut(g.gpa, parent);
+                if (!gop.found_existing) {
+                    gop.value_ptr.* = @intCast(g.nodes.items.len);
+                    try g.nodes.append(g.gpa, .{ .note = null, .tag = try g.gpa.dupe(u8, parent), .x = 0, .y = 0, .color = .accent });
+                    gop.key_ptr.* = g.nodes.items[g.nodes.items.len - 1].tag.?;
+                }
+                try g.edges.append(g.gpa, .{ @intCast(t), gop.value_ptr.* });
+            }
+        }
+        // links
+        for (st.notes.items, 0..) |*m, i| {
+            var it = std.mem.splitScalar(u8, m.links, '\n');
+            while (it.next()) |l| {
+                const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+                const to = by_title.get(l[0..tab]) orelse continue;
+                if (to == i) continue;
+                const e: [2]u32 = .{ @intCast(i), to };
+                var dup = false;
+                for (g.edges.items) |x| if ((x[0] == e[0] and x[1] == e[1]) or (x[0] == e[1] and x[1] == e[0])) {
+                    dup = true;
+                    break;
+                };
+                if (!dup) try g.edges.append(g.gpa, e);
+            }
+        }
+        // degrees and adjacency
+        for (g.edges.items) |e| {
+            g.nodes.items[e[0]].deg += 1;
+            g.nodes.items[e[1]].deg += 1;
+        }
+        g.adj_start.clearRetainingCapacity();
+        g.adj.clearRetainingCapacity();
+        var acc: u32 = 0;
+        for (g.nodes.items) |n| {
+            try g.adj_start.append(g.gpa, acc);
+            acc += n.deg;
+        }
+        try g.adj_start.append(g.gpa, acc);
+        try g.adj.resize(g.gpa, acc);
+        const fill = try g.gpa.alloc(u32, g.nodes.items.len);
+        defer g.gpa.free(fill);
+        @memset(fill, 0);
+        for (g.edges.items) |e| {
+            g.adj.items[g.adj_start.items[e[0]] + fill[e[0]]] = e[1];
+            fill[e[0]] += 1;
+            g.adj.items[g.adj_start.items[e[1]] + fill[e[1]]] = e[0];
+            fill[e[1]] += 1;
+        }
+        // positions: remembered, else near a placed neighbour, else on a sunflower spiral
+        var placed = try g.gpa.alloc(bool, g.nodes.items.len);
+        defer g.gpa.free(placed);
+        @memset(placed, false);
+        var fresh = false;
+        for (g.nodes.items, 0..) |*n, i| {
+            if (g.memory.get(g.keyOf(st, n))) |p| {
+                n.x = p[0];
+                n.y = p[1];
+                placed[i] = true;
+            }
+        }
+        for (g.nodes.items, 0..) |*n, i| {
+            if (placed[i]) continue;
+            fresh = true;
+            var near: ?u32 = null;
+            for (g.neighbours(@intCast(i))) |nb| if (placed[nb]) {
+                near = nb;
+                break;
+            };
+            const fi: f32 = @floatFromInt(i);
+            if (near) |nb| {
+                const ang = fi * 2.39996;
+                n.x = g.nodes.items[nb].x + @cos(ang) * 30;
+                n.y = g.nodes.items[nb].y + @sin(ang) * 30;
+            } else {
+                const rad = 10 * @sqrt(0.5 + fi);
+                const ang = fi * 2.39996; // the golden angle
+                n.x = rad * @cos(ang);
+                n.y = rad * @sin(ang);
+            }
+            placed[i] = true;
+        }
+        g.alpha = if (fresh) 1 else @max(g.alpha, 0.3);
+    }
+
+    fn colorOf(m: *const store.Meta) theme.Ink {
+        // the first tag decides the colour, so topics read as regions
+        const nl = std.mem.indexOfScalar(u8, m.tags, '\n') orelse return .ink;
+        const palette = [_]theme.Ink{ .blue, .green, .orange, .purple, .red, .yellow };
+        const h = std.hash.Wyhash.hash(0, m.tags[0..nl]);
+        return palette[h % palette.len];
+    }
+
+    pub fn neighbours(g: *const Graph, i: u32) []const u32 {
+        if (i + 1 >= g.adj_start.items.len) return &.{};
+        return g.adj.items[g.adj_start.items[i]..g.adj_start.items[i + 1]];
+    }
+
+    /// Marks the nodes within two links of `center` (local graph).
+    pub fn markNear(g: *Graph, center: ?u32) void {
+        for (g.nodes.items) |*n| n.near = !g.local;
+        if (!g.local) return;
+        const c0 = center orelse return;
+        g.nodes.items[c0].near = true;
+        for (g.neighbours(c0)) |a| {
+            g.nodes.items[a].near = true;
+            for (g.neighbours(a)) |b| g.nodes.items[b].near = true;
+        }
+    }
+
+    /// One tick of the simulation; returns true while it is still moving.
+    pub fn step(g: *Graph) bool {
+        if (g.alpha < 0.004) return false;
+        const n = g.nodes.items.len;
+        if (n == 0) return false;
+        const nodes = g.nodes.items;
+        const a = g.alpha;
+        // repulsion: every pair for small graphs, a coarse grid beyond
+        const rep: f32 = 900;
+        if (n <= 1200) {
+            for (0..n) |i| {
+                if (!nodes[i].near) continue;
+                for (i + 1..n) |j| {
+                    if (!nodes[j].near) continue;
+                    var dx = nodes[j].x - nodes[i].x;
+                    var dy = nodes[j].y - nodes[i].y;
+                    var d2 = dx * dx + dy * dy;
+                    if (d2 < 0.01) {
+                        dx = 0.1 * @as(f32, @floatFromInt(i % 7)) - 0.3;
+                        dy = 0.1;
+                        d2 = 0.02;
+                    }
+                    if (d2 > 160_000) continue;
+                    const f = rep * a / d2;
+                    nodes[i].vx -= dx * f;
+                    nodes[i].vy -= dy * f;
+                    nodes[j].vx += dx * f;
+                    nodes[j].vy += dy * f;
+                }
+            }
+        } else g.repelGrid(rep * a);
+        // springs
+        for (g.edges.items) |e| {
+            const p = &nodes[e[0]];
+            const q = &nodes[e[1]];
+            if (!p.near or !q.near) continue;
+            const dx = q.x - p.x;
+            const dy = q.y - p.y;
+            const d = @max(@sqrt(dx * dx + dy * dy), 0.01);
+            const want: f32 = 46 + (p.radius() + q.radius());
+            const f = (d - want) / d * 0.08 * a;
+            // the busier node moves less
+            const wp = @as(f32, @floatFromInt(q.deg)) / @as(f32, @floatFromInt(p.deg + q.deg));
+            p.vx += dx * f * wp;
+            p.vy += dy * f * wp;
+            q.vx -= dx * f * (1 - wp);
+            q.vy -= dy * f * (1 - wp);
+        }
+        // a gentle pull to the middle keeps islands in view
+        var moving: f32 = 0;
+        for (nodes) |*nd| {
+            if (!nd.near) continue;
+            nd.vx -= nd.x * 0.012 * a;
+            nd.vy -= nd.y * 0.012 * a;
+            nd.vx *= 0.6;
+            nd.vy *= 0.6;
+            if (nd.fixed) {
+                nd.vx = 0;
+                nd.vy = 0;
+                continue;
+            }
+            nd.x += nd.vx;
+            nd.y += nd.vy;
+            moving += @abs(nd.vx) + @abs(nd.vy);
+        }
+        g.alpha *= 0.975;
+        return true;
+    }
+
+    fn repelGrid(g: *Graph, k: f32) void {
+        const cell: f32 = 120;
+        const nodes = g.nodes.items;
+        var map: std.AutoHashMapUnmanaged(u64, std.ArrayList(u32)) = .empty;
+        defer {
+            var it = map.valueIterator();
+            while (it.next()) |v| v.deinit(g.gpa);
+            map.deinit(g.gpa);
+        }
+        const keyOfCell = struct {
+            fn f(cx: i32, cy: i32) u64 {
+                return (@as(u64, @as(u32, @bitCast(cx))) << 32) | @as(u32, @bitCast(cy));
+            }
+        }.f;
+        for (nodes, 0..) |nd, i| {
+            if (!nd.near) continue;
+            const cx: i32 = @intFromFloat(@floor(nd.x / cell));
+            const cy: i32 = @intFromFloat(@floor(nd.y / cell));
+            const gop = map.getOrPut(g.gpa, keyOfCell(cx, cy)) catch return;
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            gop.value_ptr.append(g.gpa, @intCast(i)) catch {};
+        }
+        for (nodes, 0..) |*nd, i| {
+            if (!nd.near) continue;
+            const cx: i32 = @intFromFloat(@floor(nd.x / cell));
+            const cy: i32 = @intFromFloat(@floor(nd.y / cell));
+            var ox: i32 = -1;
+            while (ox <= 1) : (ox += 1) {
+                var oy: i32 = -1;
+                while (oy <= 1) : (oy += 1) {
+                    const list = map.get(keyOfCell(cx + ox, cy + oy)) orelse continue;
+                    for (list.items) |j| {
+                        if (j == i) continue;
+                        const dx = nodes[j].x - nd.x;
+                        const dy = nodes[j].y - nd.y;
+                        const d2 = @max(dx * dx + dy * dy, 0.02);
+                        const f = k / d2;
+                        nd.vx -= dx * f;
+                        nd.vy -= dy * f;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Frames every visible node; `t` < 1 glides there (used while the layout settles).
+    pub fn fitSmooth(g: *Graph, w: f32, h: f32, t: f32) void {
+        const cx = g.cam_x;
+        const cy = g.cam_y;
+        const z = g.zoom;
+        g.fit(w, h);
+        g.cam_x = cx + (g.cam_x - cx) * t;
+        g.cam_y = cy + (g.cam_y - cy) * t;
+        g.zoom = z + (g.zoom - z) * t;
+    }
+
+    /// Frames every visible node.
+    pub fn fit(g: *Graph, w: f32, h: f32) void {
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        var x1: f32 = -std.math.inf(f32);
+        var y1: f32 = -std.math.inf(f32);
+        for (g.nodes.items) |nd| {
+            if (!nd.near) continue;
+            x0 = @min(x0, nd.x);
+            y0 = @min(y0, nd.y);
+            x1 = @max(x1, nd.x);
+            y1 = @max(y1, nd.y);
+        }
+        if (x0 > x1) return;
+        g.cam_x = (x0 + x1) / 2;
+        g.cam_y = (y0 + y1) / 2;
+        const z = @min(w / @max(x1 - x0 + 160, 1), h / @max(y1 - y0 + 160, 1));
+        g.zoom = std.math.clamp(z, 0.15, 2.5);
+    }
+};
+
+test "graph builds edges from links" {
+    const gpa = std.testing.allocator;
+    var st: store.Store = .{ .gpa = gpa, .root = &.{} };
+    defer st.notes.deinit(gpa);
+    try st.notes.append(gpa, .{ .dir = @constCast("a"), .folder = &.{}, .title = @constCast("A"), .preview = &.{}, .search = &.{}, .modified = 0, .created = 0, .links = @constCast("b\tsee b\n") });
+    try st.notes.append(gpa, .{ .dir = @constCast("b"), .folder = &.{}, .title = @constCast("B"), .preview = &.{}, .search = &.{}, .modified = 0, .created = 0 });
+    var g: Graph = .{ .gpa = gpa };
+    defer g.deinit();
+    const titles = [_][]const u8{ "a", "b" };
+    try g.build(&st, &titles);
+    try std.testing.expectEqual(@as(usize, 1), g.edges.items.len);
+    try std.testing.expectEqual(@as(u32, 1), g.nodes.items[0].deg);
+    var k: u32 = 0;
+    while (g.step()) : (k += 1) if (k > 2000) break;
+    try std.testing.expect(k < 2000);
+    const dx = g.nodes.items[0].x - g.nodes.items[1].x;
+    const dy = g.nodes.items[0].y - g.nodes.items[1].y;
+    try std.testing.expect(@sqrt(dx * dx + dy * dy) > 10);
+}

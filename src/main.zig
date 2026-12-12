@@ -19,6 +19,12 @@ pub const store = @import("store.zig");
 pub const page = @import("page.zig");
 pub const app = @import("app.zig");
 pub const wl = @import("wl.zig");
+pub const saver = @import("saver.zig");
+pub const tags = @import("tags.zig");
+pub const fuzzy = @import("fuzzy.zig");
+pub const graph = @import("graph.zig");
+pub const chart = @import("chart.zig");
+pub const shapes = @import("shapes.zig");
 
 fn usage() noreturn {
     std.debug.print("usage: lekha [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
@@ -196,14 +202,16 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                         k += 1;
                     } else try buf.append(gpa, rest[k]);
                 }
-                a.paste(buf.items);
+                a.paste(buf.items, false);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "cut")) {
+                a.key(c.XKB_KEY_x, "", .{ .ctrl = true });
             } else if (std.mem.eql(u8, cmd, "copy")) {
                 a.key(c.XKB_KEY_c, "", .{ .ctrl = true });
             } else if (std.mem.eql(u8, cmd, "pasteclip")) {
                 const t = a.takeClipboard() orelse fail(ln_no, "clipboard empty", "");
                 defer gpa.free(t);
-                a.paste(t);
+                a.paste(t, false);
                 settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "size") and nn >= 2) {
                 w = @intFromFloat(nums[0]);
@@ -231,6 +239,53 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
                 const n = times.items.len;
                 std.debug.print("bench: {d} blocks, {d} strokes, {d} frames: median {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms\n", .{ a.d.blocks.items.len, a.d.strokes.items.len, n, times.items[n / 2], times.items[n * 95 / 100], times.items[n - 1] });
+            } else if (std.mem.eql(u8, cmd, "gennotes") and nn >= 1) {
+                // gennotes N: N notes, each linking to three others and carrying a tag (graph benchmarks)
+                const count: u32 = @intFromFloat(nums[0]);
+                var k: u32 = 0;
+                var title_buf: [64]u8 = undefined;
+                var body: std.ArrayList(u8) = .empty;
+                defer body.deinit(gpa);
+                while (k < count) : (k += 1) {
+                    a.newNote();
+                    const t = try std.fmt.bufPrint(&title_buf, "Note {d}", .{k});
+                    a.d.begin(a.sel, .other);
+                    try a.d.replace(0, 0, 0, t, 0);
+                    body.clearRetainingCapacity();
+                    try body.print(gpa, "see #topic{d} ", .{k % 12});
+                    var links: [3][2]u32 = undefined;
+                    for (0..3) |j| {
+                        const target = (k * 7 + @as(u32, @intCast(j)) * 131 + 1) % @max(count, 1);
+                        const from: u32 = @intCast(body.items.len);
+                        try body.print(gpa, "note {d}", .{target});
+                        links[j] = .{ from, @intCast(body.items.len) };
+                        try body.appendSlice(gpa, " and ");
+                    }
+                    _ = try a.d.insertBlock(1, .{}, body.items);
+                    for (links) |l| try a.d.restyle(1, l[0], l[1], 1 << 6, true);
+                    a.d.commit(a.sel);
+                    a.saveNow();
+                }
+                a.refilterPub();
+            } else if (std.mem.eql(u8, cmd, "benchgraph") and nn >= 1) {
+                // benchgraph N: N frames of the graph view (from a cold layout), hovering the middle
+                a.run(.graph);
+                a.pointerMove(@as(f32, @floatFromInt(w)) * 0.6, @as(f32, @floatFromInt(h)) * 0.5);
+                const frames: u32 = @intFromFloat(nums[0]);
+                var times: std.ArrayList(f64) = .empty;
+                defer times.deinit(gpa);
+                var k: u32 = 0;
+                const t_all = nowNs();
+                while (k < frames) : (k += 1) {
+                    const t0 = nowNs();
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                    c.glFinish();
+                    try times.append(gpa, @as(f64, @floatFromInt(nowNs() - t0)) / 1e6);
+                }
+                const total = @as(f64, @floatFromInt(nowNs() - t_all)) / 1e6;
+                std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
+                const n = times.items.len;
+                std.debug.print("benchgraph: {d} nodes, {d} edges, {d} frames in {d:.0} ms: median {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms\n", .{ a.gv.?.nodes.items.len, a.gv.?.edges.items.len, n, total, times.items[n / 2], times.items[n * 95 / 100], times.items[n - 1] });
             } else if (std.mem.eql(u8, cmd, "benchtype") and nn >= 1) {
                 // benchtype N: N keystrokes, each with its frame; prints keystroke-to-pixels times
                 const count: u32 = @intFromFloat(nums[0]);
@@ -257,7 +312,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 while (k < blocks) : (k += 1) {
                     try buf.print(gpa, "Paragraph {d}: the quick brown fox jumps over the lazy dog, then writes notes about café prices, ünïcode and emoji 🦊 for a while longer.\n", .{k});
                 }
-                a.paste(buf.items);
+                a.paste(buf.items, false);
                 k = 0;
                 while (k < strokes) : (k += 1) {
                     const y = 80 + @as(f32, @floatFromInt(k % 400)) * 1.5;
@@ -286,6 +341,26 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const got = if (bi < a.d.blocks.items.len) a.d.blocks.items[bi].text.items else "<none>";
                 if (!std.mem.eql(u8, got, want)) {
                     std.log.err("script line {d}: block {d} is \"{s}\", expected \"{s}\"", .{ ln_no, bi, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectchart")) {
+                // expectchart <block> <type>: the chart type the block draws as
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = it.rest();
+                const ch = if (bi < a.d.blocks.items.len) a.page.chartOf(&a.d.blocks.items[bi]) else null;
+                const got = if (ch) |x| @tagName(x.kind) else "<no chart>";
+                if (!std.mem.eql(u8, got, want)) {
+                    std.log.err("script line {d}: block {d} draws as {s}, expected {s}", .{ ln_no, bi, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectstart")) {
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = it.rest();
+                const got = if (bi < a.d.blocks.items.len) a.d.blocks.items[bi].text.items else "<none>";
+                if (!std.mem.startsWith(u8, got, want)) {
+                    std.log.err("script line {d}: block {d} is \"{s}\", expected it to start with \"{s}\"", .{ ln_no, bi, got[0..@min(got.len, 80)], want });
                     std.process.exit(1);
                 }
             } else if (std.mem.eql(u8, cmd, "expectkind")) {
