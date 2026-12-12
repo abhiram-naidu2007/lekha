@@ -47,7 +47,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Cursor = enum { default, text, pointer, crosshair, move };
+pub const Cursor = enum { default, text, pointer, crosshair, move, row_resize };
 
 pub const Button = enum { left, right, middle };
 
@@ -155,6 +155,7 @@ pub const Cmd = enum {
     color_grey,
     color_none,
     export_pdf,
+    insert_space,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -263,6 +264,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .color_grey, .name = "Text colour: grey", .keys = "" },
     .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
     .{ .cmd = .export_pdf, .name = "Export note as PDF", .keys = "" },
+    .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -350,7 +352,7 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space };
 
 const DgDrag = struct { block: u32 = 0, node: u16 = 0, x0: f32 = 0, y0: f32 = 0, nx: f32 = 0, ny: f32 = 0, dx: f32 = 0, dy: f32 = 0, k: f32 = 1, moved: bool = false };
 
@@ -462,6 +464,9 @@ pub const App = struct {
     ink_dirty: bool = false,
     ctx: ?Ctx = null,
     zoom: f32 = 1,
+    space_armed: bool = false,
+    space_y0: f32 = 0,
+    space_dy: f32 = 0,
     fmt_pal: bool = false,
     pinch_base: f32 = 1,
     pinch_last: f32 = 1,
@@ -2826,6 +2831,7 @@ pub const App = struct {
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
         if (a.rewind != null) a.drawRewindStroke(view);
         a.drawLasso(o);
+        a.drawSpace(o);
         if (a.tool == .text and a.d.blocks.items[a.sel.head.block].attrs.kind == .image) {
             const rc = a.pg().imageRect(&a.d, a.sel.head.block);
             const k = a.u(2.5);
@@ -4001,6 +4007,10 @@ pub const App = struct {
             .color_grey => a.setTextColor(7),
             .color_none => a.setTextColor(0),
             .export_pdf => a.exportPdf(),
+            .insert_space => {
+                a.space_armed = true;
+                a.say("Drag down from where the room should go. With an ink tool, the left margin does this too");
+            },
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
@@ -5618,6 +5628,7 @@ pub const App = struct {
         if (a.paletteRect().contains(a.mx, a.my) or (a.brush_card and a.brushCardRect().contains(a.mx, a.my))) return .pointer;
         if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
         if (a.my < a.headerH()) return .default;
+        if (a.drag == .space or a.space_armed or @constCast(a).inGutter(a.mx, a.my)) return .row_resize;
         return switch (a.tool) {
             .text => .text,
             .pen, .marker, .eraser => .crosshair,
@@ -5669,8 +5680,106 @@ pub const App = struct {
                 const p = a.toPage(x, y);
                 a.lassoMove(p[0], p[1]);
             },
+            .space => {
+                const p = a.toPage(x, y);
+                a.space_dy = p[1] - a.space_y0;
+            },
             else => {},
         }
+    }
+
+    fn inGutter(a: *App, x: f32, y: f32) bool {
+        if (a.tool == .text or a.graph_on or a.rewind != null or a.drag != .none) return false;
+        const cv = a.canvasRect();
+        if (y < cv.y + a.headerH() or y > cv.y + cv.h or a.paletteRect().contains(x, y)) return false;
+        const o = a.pageOrigin();
+        return x >= cv.x + a.u(2) and x < @min(cv.x + a.u(26), o[0] - a.u(24));
+    }
+
+    fn insertSpace(a: *App, y0: f32, dy: f32) void {
+        if (@abs(dy) < 4) return;
+        const pv = a.pg();
+        const n = a.d.blocks.items.len;
+        const tops = pv.tops.items;
+        var bi: usize = n;
+        if (y0 < tops[n]) {
+            bi = 1;
+            var best: f32 = std.math.inf(f32);
+            for (1..n + 1) |i| {
+                const dd = @abs(tops[i] - y0);
+                if (dd < best) {
+                    best = dd;
+                    bi = i;
+                }
+            }
+        }
+        var moved: std.ArrayList(usize) = .empty;
+        defer moved.deinit(a.gpa);
+        for (a.d.strokes.items, 0..) |*s, i| {
+            const o = pv.strokeOrigin(&a.d, s);
+            if (o[1] + s.bounds.y < y0 - 1) continue;
+            const sb = pv.index.get(s.block) orelse continue;
+            if (sb < bi) moved.append(a.gpa, i) catch return;
+        }
+        var shift: f32 = dy;
+        if (dy < 0 and bi < n) {
+            var k = bi;
+            while (k > 1) {
+                const b = &a.d.blocks.items[k - 1];
+                if (b.len() != 0 or b.attrs.kind != .p or tops[k - 1] < y0 + dy - 2) break;
+                k -= 1;
+            }
+            if (k == bi) return a.say("Only empty lines can be taken away here");
+        }
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        if (dy > 0 and bi < n) {
+            const ty = layout.typo(.p, a.pageScale());
+            const blank_h = ty.size * ty.line + ty.after;
+            const cnt: usize = @intFromFloat(@max(1, @round(dy / @max(blank_h, 1))));
+            const old_top = tops[bi];
+            for (0..cnt) |_| _ = a.d.insertBlock(@intCast(bi), .{}, "") catch break;
+            shift = a.pg().tops.items[bi + cnt] - old_top;
+            if (a.sel.head.block >= bi) a.sel.head.block += @intCast(cnt);
+            if (a.sel.anchor.block >= bi) a.sel.anchor.block += @intCast(cnt);
+        } else if (dy < 0 and bi < n) {
+            var k = bi;
+            while (k > 1) {
+                const b = &a.d.blocks.items[k - 1];
+                if (b.len() != 0 or b.attrs.kind != .p or tops[k - 1] < y0 + dy - 2) break;
+                k -= 1;
+            }
+            const cnt = bi - k;
+            shift = -(tops[bi] - tops[k]);
+            for (0..cnt) |_| {
+                const t2 = a.pg().tops.items;
+                a.d.removeBlock(@intCast(k), a.d.blocks.items[k - 1].id, t2[k] - t2[k - 1]) catch break;
+            }
+            a.sel = doc.Sel.caret(.{ .block = @intCast(k - 1), .off = a.d.blocks.items[k - 1].len() });
+        }
+        for (moved.items) |i| {
+            const s = a.d.strokes.items[i];
+            a.d.pinStroke(i, s.block, s.x, s.y + shift);
+        }
+        a.changed();
+    }
+
+    fn drawSpace(a: *App, o: [2]f32) void {
+        if (a.drag != .space) return;
+        const r = a.r;
+        const th = &a.th;
+        const cv = a.canvasRect();
+        const y = o[1] + a.space_y0;
+        const dy = a.space_dy;
+        const band: Rect = .{ .x = cv.x, .y = if (dy >= 0) y else y + dy, .w = cv.w, .h = @abs(dy) };
+        r.rectR(band, (if (dy >= 0) th.ink(.accent) else th.ink(.red)).alpha(0.08), 0);
+        r.rect(cv.x, @round(y) - 1, cv.w, 2, th.ink(.accent).alpha(0.8), 0);
+        r.rect(cv.x, @round(y + dy) - 1, cv.w, 2, th.ink(.accent).alpha(0.35), 0);
+        var mb: [40]u8 = undefined;
+        const label = if (dy >= 0) "Make room" else "Take room away";
+        const msg = std.fmt.bufPrint(&mb, "{s}", .{label}) catch "";
+        const f = a.fonts.fileForWeight(.sans, .semibold);
+        _ = a.text(msg, cv.x + a.u(12), @round(y + dy) + (if (dy >= 0) -a.u(6) else a.u(16)), f, a.u(11), th.ink(.accent), null);
     }
 
     pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
@@ -5761,6 +5870,13 @@ pub const App = struct {
         if (y < a.headerH()) return;
         if (a.thumbPress(x, y)) return;
         const p = a.toPage(x, y);
+        if (a.space_armed or a.inGutter(x, y)) {
+            a.space_armed = false;
+            a.drag = .space;
+            a.space_y0 = p[1];
+            a.space_dy = 0;
+            return;
+        }
         if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
         if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
             if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
@@ -6397,6 +6513,10 @@ pub const App = struct {
             },
             .lasso => a.finishLasso(),
             .move_ink => a.finishMoveInk(),
+            .space => {
+                a.drag = .none;
+                return a.insertSpace(a.space_y0, a.space_dy);
+            },
             .dg_node => {
                 a.drag = .none;
                 return a.diagramRelease();
@@ -6462,7 +6582,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
-            .select, .lasso, .move_ink => a.pointerMove(x, y),
+            .select, .lasso, .move_ink, .space => a.pointerMove(x, y),
             else => {},
         }
     }

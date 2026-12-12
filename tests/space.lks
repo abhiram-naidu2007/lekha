@@ -1,0 +1,17 @@
+# Insert space: drag down in the left margin with an ink tool to make room; text and ink below move together. Drag up to take empty room away. One undo step each.
+type Space\n
+type First paragraph.
+key Return
+type Second paragraph.
+key alt+p
+pen 400 200 450 230 500 200
+expectblocks 3
+drag 262 122 262 182
+expectblocks 5
+drag 262 190 262 120
+expectblocks 3
+key ctrl+z
+expectblocks 5
+key ctrl+z
+expectblocks 3
+expectstrokes 1

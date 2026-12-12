@@ -320,6 +320,7 @@ fn setCursor(w: *Win) void {
         .pointer => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
         .crosshair => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR,
         .move => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE,
+        .row_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ROW_RESIZE,
     };
     if (shape == w.cursor_shape or w.pointer_serial == 0) return;
     w.cursor_shape = shape;
