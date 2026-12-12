@@ -9,6 +9,7 @@ const layout = @import("layout.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 const pdf_mod = @import("pdf.zig");
+const math = @import("math.zig");
 const tags = @import("tags.zig");
 const chart = @import("chart.zig");
 const images = @import("images.zig");
@@ -63,6 +64,8 @@ pub const Page = struct {
     /// the chart block holding the caret shows its data; every other chart folds it away
     open_chart: u64 = 0,
     laid_open: u64 = 0,
+    caret_id: u64 = 0,
+    laid_caret: u64 = 0,
     key_gen: u32 = std.math.maxInt(u32),
     /// inline calculations: the answer of each line that has one, by block id
     calcs: std.AutoHashMapUnmanaged(u64, calc.Result) = .empty,
@@ -103,7 +106,7 @@ pub const Page = struct {
     /// geometry query after an edit must come after this.
     pub fn sync(p: *Page, eng: *layout.Engine, d: *doc.Doc, width: f32, scale: f32) void {
         const vg = if (p.vault) |v| v.gen else 0;
-        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1 and p.laid_open == p.open_chart) return;
+        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1 and p.laid_open == p.open_chart and p.laid_caret == p.caret_id) return;
         p.update(eng, d, width, scale);
     }
 
@@ -201,6 +204,7 @@ pub const Page = struct {
         p.scale = scale;
         p.doc_version = d.version;
         p.laid_open = p.open_chart;
+        p.laid_caret = p.caret_id;
         p.key_gen = eng.fonts.generation;
         p.vault_gen = if (p.vault) |v| v.gen else 0;
         p.tops.clearRetainingCapacity();
@@ -229,7 +233,7 @@ pub const Page = struct {
             }
             if (b.attrs.kind == .image) lead = p.imageSize(b)[1] + 6 * scale * layout.pt_px;
             const fold = b.attrs.kind == .chart and b.id != p.open_chart and b.len() > 0;
-            eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead, fold) catch {};
+            eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead, fold, b.id != p.caret_id) catch {};
             p.tops.append(p.gpa, y) catch {};
             p.index.putAssumeCapacity(b.id, @intCast(bi));
             y += gop.value_ptr.height;
@@ -570,6 +574,13 @@ pub const Page = struct {
                 }
                 g = e;
             }
+        }
+        for (l.maths.items) |im| {
+            for (l.lines.items) |ln| if (im.glyph >= ln.g0 and im.glyph < ln.g1) {
+                const gx = x + l.text_x - ln.x0 + l.glyphs.items[im.glyph].x;
+                math.draw(r, fonts, &im.f, gx, y + ln.baseline, im.size, fg, th.ink(.red));
+                break;
+            };
         }
         // an inline calculation's answer, after the line (see calc.zig)
         if (p.calcs.get(b.id)) |res| if (res.show and l.lines.items.len > 0) {

@@ -1814,6 +1814,7 @@ pub const App = struct {
         a.zoom = 1;
         a.syncInk();
         const cw = a.u(640);
+        a.page.caret_id = 0;
         a.page.sync(&a.eng, &a.d, cw, a.scale);
         defer {
             a.zoom = saved_zoom;
@@ -2057,6 +2058,7 @@ pub const App = struct {
 
     fn pg(a: *App) *page_mod.Page {
         a.page.open_chart = a.openChart();
+        a.page.caret_id = if (a.rewind == null and a.sel.head.block < a.d.blocks.items.len) a.d.blocks.items[a.sel.head.block].id else 0;
         a.syncInk();
         a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
         return &a.page;
@@ -2757,6 +2759,7 @@ pub const App = struct {
 
         a.page.vault = &a.vault;
         a.page.open_chart = a.openChart();
+        a.page.caret_id = if (a.rewind == null and a.sel.head.block < a.d.blocks.items.len) a.d.blocks.items[a.sel.head.block].id else 0;
         a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
         a.page.extra_h = a.backHeight();
         // smooth scrolling toward the target

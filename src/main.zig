@@ -787,6 +787,12 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     const got = if (a.note != null and a.note.? == ni) a.d.title() else a.st.notes.items[ni].title;
                     if (!std.mem.eql(u8, want, "-") and !std.mem.eql(u8, got, want)) fail(ln_no, "list has", got);
                 }
+            } else if (std.mem.eql(u8, cmd, "expectmaths") and nn >= 2) {
+                const bi: usize = @intFromFloat(nums[0]);
+                const want: usize = @intFromFloat(nums[1]);
+                if (bi >= a.d.blocks.items.len) fail(ln_no, "no block", rest);
+                const got = a.page.lay(&a.d.blocks.items[bi]).maths.items.len;
+                if (got != want) fail(ln_no, "inline maths differ", rest);
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {

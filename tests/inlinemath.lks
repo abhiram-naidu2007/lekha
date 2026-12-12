@@ -1,0 +1,12 @@
+# Inline maths: $...$ in a sentence is typeset when the caret is elsewhere; prices like $5 are left alone
+type Inline\n
+type Euler showed $e^{i\pi} + 1 = 0$ and $\frac{1}{2}ab$.
+key Return
+type Prices like $5 and $10 stay.
+key Return
+type caret here
+expectmaths 1 2
+expectmaths 2 0
+key ctrl+Home
+key Down
+expectmaths 1 0

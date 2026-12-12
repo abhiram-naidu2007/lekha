@@ -4,6 +4,7 @@
 //! the block, the width or the atlas generation changes.
 const std = @import("std");
 const font = @import("font.zig");
+const math = @import("math.zig");
 const doc = @import("doc.zig");
 const table = @import("table.zig");
 
@@ -86,8 +87,15 @@ pub const Layout = struct {
     grid: table.Grid = .{},
     height: f32 = 0,
     typo: Typo = undefined,
+    live: bool = false,
+    maths: std.ArrayList(Inline) = .empty,
+    math_arena: ?std.heap.ArenaAllocator = null,
+
+    pub const Inline = struct { start: u32, end: u32, glyph: u32 = 0, f: math.Formula, size: f32 };
 
     pub fn deinit(l: *Layout, gpa: std.mem.Allocator) void {
+        l.maths.deinit(gpa);
+        if (l.math_arena) |*ar| ar.deinit();
         l.glyphs.deinit(gpa);
         l.lines.deinit(gpa);
         l.carets.deinit(gpa);
@@ -258,9 +266,13 @@ pub const Engine = struct {
     scratch: std.ArrayList(u32) = .empty,
 
     /// Lays out `b` for a content width; reuses the cache when nothing changed.
-    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32, fold: bool) !void {
-        if (l.block_version == b.version and l.width == width and l.lscale == scale and l.gen == e.fonts.generation and l.title == title and l.lead == lead and l.fold == fold) return;
+    pub fn layout(e: *Engine, l: *Layout, b: *const doc.Block, width: f32, scale: f32, title: bool, lead: f32, fold: bool, live_in: bool) !void {
+        const live = live_in and hasInlineMath(b);
+        if (l.block_version == b.version and l.width == width and l.lscale == scale and l.gen == e.fonts.generation and l.title == title and l.lead == lead and l.fold == fold and l.live == live) return;
         l.lscale = scale;
+        l.live = live;
+        l.maths.clearRetainingCapacity();
+        if (l.math_arena) |*ar| _ = ar.reset(.retain_capacity);
         defer if (fold) {
             // room under the chart for its type chip
             l.height = l.typo.before + lead + 18 * pt_px * scale + l.typo.after;
@@ -289,13 +301,35 @@ pub const Engine = struct {
         const avail = @max(width - l.text_x - (if (b.attrs.kind == .code or b.attrs.kind == .chart) 10 * pt_px * scale else 0), 40);
         const text = b.text.items;
 
+        if (live) {
+            if (l.math_arena == null) l.math_arena = std.heap.ArenaAllocator.init(gpa);
+            const al = l.math_arena.?.allocator();
+            var it: MathIter = .{ .text = text, .styles = b.styles.items };
+            while (it.next()) |sp| {
+                const f = (math.layout(al, e.fonts, text[sp[0] + 1 .. sp[1] - 1], false) catch null) orelse continue;
+                try l.maths.append(gpa, .{ .start = sp[0], .end = sp[1], .f = f, .size = t.size * 1.08 });
+            }
+        }
         // shape style runs (a run changes where the font file changes)
         var x: f32 = 0;
         var i: usize = 0;
+        var mi: usize = 0;
         while (i < text.len) {
+            if (mi < l.maths.items.len and l.maths.items[mi].start == i) {
+                const im = &l.maths.items[mi];
+                const k = im.size / math.ref_px;
+                im.glyph = @intCast(l.glyphs.items.len);
+                const w = im.f.w * k + 2 * scale;
+                try l.glyphs.append(gpa, .{ .face = 0, .gid = 0, .x = x + scale, .y = 0, .adv = w, .cluster = @intCast(i) });
+                x += w;
+                i = im.end;
+                mi += 1;
+                continue;
+            }
             const f0 = e.fonts.fileFor(t.family, font.Style.from(b.styles.items[i]), t.heading);
             var j = i + 1;
-            while (j < text.len and e.fonts.fileFor(t.family, font.Style.from(b.styles.items[j]), t.heading) == f0) j += 1;
+            const stop: usize = if (mi < l.maths.items.len) l.maths.items[mi].start else text.len;
+            while (j < stop and e.fonts.fileFor(t.family, font.Style.from(b.styles.items[j]), t.heading) == f0) j += 1;
             // never split a UTF-8 sequence between runs
             while (j < text.len and (text[j] & 0xC0) == 0x80) j += 1;
             const before = l.glyphs.items.len;
@@ -351,8 +385,15 @@ pub const Engine = struct {
                     break;
                 }
             }
-            try l.lines.append(gpa, .{ .y = y, .h = lh, .baseline = y + base_off, .g0 = g0, .g1 = cut_glyph, .x0 = x0, .byte0 = byte0, .byte1 = cut_byte });
-            y += lh;
+            var top_extra: f32 = 0;
+            var bot_extra: f32 = 0;
+            for (l.maths.items) |im| if (im.glyph >= g0 and im.glyph < cut_glyph) {
+                const k = im.size / math.ref_px;
+                top_extra = @max(top_extra, im.f.h * k + 2 * scale - base_off);
+                bot_extra = @max(bot_extra, im.f.d * k + 2 * scale - (lh - base_off));
+            };
+            try l.lines.append(gpa, .{ .y = y, .h = lh + top_extra + bot_extra, .baseline = y + top_extra + base_off, .g0 = g0, .g1 = cut_glyph, .x0 = x0, .byte0 = byte0, .byte1 = cut_byte });
+            y += lh + top_extra + bot_extra;
             if (cut_glyph >= ng) {
                 // a trailing newline opens an empty last line
                 if (text.len > 0 and text[text.len - 1] == '\n' and cut_byte == text.len and byte0 != cut_byte) {
@@ -516,5 +557,53 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         e.scratch.deinit(e.gpa);
+    }
+};
+
+pub fn hasInlineMath(b: *const doc.Block) bool {
+    switch (b.attrs.kind) {
+        .code, .chart, .table, .image => return false,
+        else => {},
+    }
+    var it: MathIter = .{ .text = b.text.items, .styles = b.styles.items };
+    return it.next() != null;
+}
+
+pub const MathIter = struct {
+    text: []const u8,
+    styles: []const doc.St,
+    i: usize = 0,
+
+    pub fn next(m: *MathIter) ?[2]u32 {
+        const t = m.text;
+        while (m.i < t.len) {
+            const s = std.mem.indexOfScalarPos(u8, t, m.i, '$') orelse {
+                m.i = t.len;
+                return null;
+            };
+            m.i = s + 1;
+            if (s > 0 and t[s - 1] == '\\') continue;
+            if (s + 1 < t.len and t[s + 1] == '$') {
+                m.i = s + 2;
+                continue;
+            }
+            if (s + 1 >= t.len or t[s + 1] == ' ' or t[s + 1] == '\n') continue;
+            if (m.styles.len > s and m.styles[s] & (1 << 4) != 0) continue;
+            var e = s + 1;
+            var found: ?usize = null;
+            while (e < t.len) : (e += 1) {
+                if (t[e] == '\n') break;
+                if (t[e] == '$' and t[e - 1] != '\\') {
+                    if (t[e - 1] == ' ') break;
+                    if (e + 1 < t.len and std.ascii.isDigit(t[e + 1])) break;
+                    found = e;
+                    break;
+                }
+            }
+            const close = found orelse continue;
+            m.i = close + 1;
+            return .{ @intCast(s), @intCast(close + 1) };
+        }
+        return null;
     }
 };
