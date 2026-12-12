@@ -18,11 +18,12 @@ const tags_mod = @import("tags.zig");
 const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
 const shapes = @import("shapes.zig");
+const images_mod = @import("images.zig");
 
 const Color = theme.Color;
 const Rect = gl.Rect;
 
-pub const Tool = enum { text, pen, marker, eraser };
+pub const Tool = enum { text, pen, marker, eraser, lasso };
 
 pub const Mods = packed struct(u8) {
     shift: bool = false,
@@ -32,7 +33,7 @@ pub const Mods = packed struct(u8) {
     _pad: u4 = 0,
 };
 
-pub const Cursor = enum { default, text, pointer, crosshair };
+pub const Cursor = enum { default, text, pointer, crosshair, move };
 
 pub const Button = enum { left, right, middle };
 
@@ -69,8 +70,11 @@ pub const Cmd = enum {
     toggle_sidebar,
     new_folder,
     find,
+    find_note,
+    replace,
     tool_text,
     tool_pen,
+    tool_lasso,
     tool_marker,
     tool_eraser,
     h1,
@@ -95,6 +99,10 @@ pub const Cmd = enum {
     redo,
     select_all,
     insert_date,
+    daily,
+    daily_prev,
+    daily_next,
+    from_template,
     insert_time,
     copy_markdown,
     graph,
@@ -108,13 +116,16 @@ pub const Cmd = enum {
 
 const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .new_note, .name = "New note", .keys = "Ctrl N" },
-    .{ .cmd = .find, .name = "Search all notes", .keys = "Ctrl F" },
+    .{ .cmd = .find_note, .name = "Find in this note", .keys = "Ctrl F" },
+    .{ .cmd = .replace, .name = "Find and replace", .keys = "Ctrl H" },
+    .{ .cmd = .find, .name = "Search all notes", .keys = "Ctrl Shift F" },
     .{ .cmd = .pin_note, .name = "Pin or unpin note", .keys = "" },
     .{ .cmd = .delete_note, .name = "Move note to trash", .keys = "Ctrl Shift Del" },
     .{ .cmd = .toggle_sidebar, .name = "Show or hide notes list", .keys = "Ctrl \\" },
     .{ .cmd = .new_folder, .name = "New folder", .keys = "" },
     .{ .cmd = .tool_text, .name = "Type text", .keys = "Alt T" },
     .{ .cmd = .tool_pen, .name = "Pen", .keys = "Alt P" },
+    .{ .cmd = .tool_lasso, .name = "Lasso: select ink", .keys = "Alt L" },
     .{ .cmd = .tool_marker, .name = "Highlighter", .keys = "Alt H" },
     .{ .cmd = .tool_eraser, .name = "Eraser", .keys = "Alt E" },
     .{ .cmd = .h1, .name = "Heading", .keys = "Ctrl 1" },
@@ -139,6 +150,10 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .redo, .name = "Redo", .keys = "Ctrl Shift Z" },
     .{ .cmd = .select_all, .name = "Select all", .keys = "Ctrl A" },
     .{ .cmd = .insert_date, .name = "Insert today's date", .keys = "" },
+    .{ .cmd = .daily, .name = "Today's note", .keys = "Ctrl Shift D" },
+    .{ .cmd = .daily_prev, .name = "Previous daily note", .keys = "Alt [" },
+    .{ .cmd = .daily_next, .name = "Next daily note", .keys = "Alt ]" },
+    .{ .cmd = .from_template, .name = "New note from template", .keys = "Ctrl Shift N" },
     .{ .cmd = .insert_time, .name = "Insert the time", .keys = "" },
     .{ .cmd = .copy_markdown, .name = "Copy note as Markdown", .keys = "" },
     .{ .cmd = .graph, .name = "Open graph view", .keys = "Ctrl G" },
@@ -152,7 +167,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
 
 /// The quick switcher (Ctrl+O: notes) and command palette (Ctrl+P, or ">" in the switcher).
 const Quick = struct {
-    const Mode = enum { notes, commands, link };
+    const Mode = enum { notes, commands, link, template };
     const Item = struct {
         /// note index, command index, or create (notes mode, a note titled like the query)
         what: union(enum) { note: usize, cmd: usize, create },
@@ -168,11 +183,71 @@ const Quick = struct {
 };
 
 const Back = struct { note: usize, ctx: []u8 };
+
+/// Strokes by page cell, so the eraser and the lasso look at the few strokes near the pen
+/// instead of all of them. Rebuilt when the ink or the text (which carries the ink) changes.
+const InkGrid = struct {
+    const cell: f32 = 96;
+    arena: std.heap.ArenaAllocator,
+    cells: std.AutoHashMapUnmanaged(u64, std.ArrayList(u32)) = .empty,
+    /// strokes too big for cells (checked everywhere)
+    big: std.ArrayList(u32) = .empty,
+    /// the last answer of near()
+    out: std.ArrayList(u32) = .empty,
+    ink_v: u64 = std.math.maxInt(u64),
+    v: u64 = std.math.maxInt(u64),
+    width: f32 = -1,
+
+    fn key(cx: i32, cy: i32) u64 {
+        return (@as(u64, @as(u32, @bitCast(cx))) << 32) | @as(u32, @bitCast(cy));
+    }
+
+    fn cellOf(x: f32) i32 {
+        return @intFromFloat(@floor(std.math.clamp(x, -1e8, 1e8) / cell));
+    }
+
+    /// Stroke indices near a page point, lowest first.
+    fn near(g: *InkGrid, x: f32, y: f32) []const u32 {
+        const l: []const u32 = if (g.cells.getPtr(key(cellOf(x), cellOf(y)))) |p| p.items else &.{};
+        if (g.big.items.len == 0) return l;
+        // merge the two sorted lists
+        g.out.clearRetainingCapacity();
+        const ar = g.arena.allocator();
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < l.len or j < g.big.items.len) {
+            const take_l = j >= g.big.items.len or (i < l.len and l[i] < g.big.items[j]);
+            g.out.append(ar, if (take_l) l[i] else g.big.items[j]) catch break;
+            if (take_l) i += 1 else j += 1;
+        }
+        return g.out.items;
+    }
+};
+
+const Find = struct {
+    query: Field = .{},
+    repl: Field = .{},
+    replace: bool = false,
+    /// typing goes to the bar (a click in the page gives the keyboard back to the note)
+    focus: bool = true,
+    in_repl: bool = false,
+    hits: std.ArrayList([2]u32) = .empty,
+    cur: usize = 0,
+    /// what the hits were found in
+    version: u64 = std.math.maxInt(u64),
+    qlen: usize = std.math.maxInt(usize),
+
+    fn deinit(f: *Find, gpa: std.mem.Allocator) void {
+        f.query.text.deinit(gpa);
+        f.repl.text.deinit(gpa);
+        f.hits.deinit(gpa);
+    }
+};
 const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, scroll_list, graph_node, graph_pan };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan };
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -204,6 +279,16 @@ pub const App = struct {
     builder: ink.Builder,
     drag: Drag = .none,
     erased: bool = false,
+    /// lasso: the loop being drawn (page coordinates), the chosen strokes (ids), a move
+    lasso_pts: std.ArrayList([2]f32) = .empty,
+    ink_sel: std.ArrayList(u64) = .empty,
+    ink_move: [2]f32 = .{ 0, 0 },
+    lasso_last: [2]f32 = .{ 0, 0 },
+    /// copied ink (points owned), relative to the copied box's corner
+    ink_clip: std.ArrayList(doc.SavedStroke) = .empty,
+    ink_pastes: i32 = 0,
+    ink_clip_box: ?[2]f32 = null,
+    ink_grid: ?InkGrid = null,
 
     mx: f32 = 0,
     my: f32 = 0,
@@ -230,6 +315,10 @@ pub const App = struct {
     /// the last copy was a whole paragraph (copy with nothing selected)
     clip_whole: bool = false,
     quick: ?Quick = null,
+    /// find (and replace) in the open note
+    find: ?Find = null,
+    /// the open note's pictures, as textures
+    imgs: images_mod.Images,
     /// notes visited, for Alt+Left / Alt+Right (note directories)
     hist: std.ArrayList([]u8) = .empty,
     hist_i: usize = 0,
@@ -272,6 +361,7 @@ pub const App = struct {
             .d = try doc.Doc.initEmpty(gpa),
             .builder = .{ .gpa = gpa },
             .painter = .{ .gpa = gpa },
+            .imgs = .{ .gpa = gpa },
         };
         a.refilter();
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
@@ -290,6 +380,16 @@ pub const App = struct {
         a.line.deinit(a.gpa);
         a.painter.deinit();
         a.closeQuick();
+        if (a.find) |*f| f.deinit(a.gpa);
+        a.imgs.deinit();
+        a.lasso_pts.deinit(a.gpa);
+        a.ink_sel.deinit(a.gpa);
+        a.clearInkClip();
+        a.ink_clip.deinit(a.gpa);
+        if (a.ink_grid) |*g| {
+            g.cells.deinit(a.gpa);
+            g.arena.deinit();
+        }
         for (a.hist.items) |h| a.gpa.free(h);
         a.hist.deinit(a.gpa);
         a.clearBacks();
@@ -490,6 +590,8 @@ pub const App = struct {
         a.vault.tags = a.vault_tags.items;
         a.vault.gen +%= 1;
         a.page.vault = &a.vault;
+        a.page.images = &a.imgs;
+        a.page.dir = if (a.note) |i| a.st.notes.items[i].dir else "";
         a.needs_frame = true;
     }
 
@@ -594,6 +696,7 @@ pub const App = struct {
         a.d = d;
         a.note = index;
         a.page.reset();
+        a.imgs.clear();
         a.scroll = 0;
         a.scroll_target = 0;
         const last: u32 = @intCast(a.d.blocks.items.len - 1);
@@ -614,16 +717,23 @@ pub const App = struct {
 
     pub fn newNote(a: *App) void {
         a.saveNow();
-        var d = doc.Doc.initEmpty(a.gpa) catch return;
-        const idx = a.st.create(a.currentFolder(), &d) catch |e| {
+        const d = doc.Doc.initEmpty(a.gpa) catch return;
+        _ = a.adoptNew(d, a.currentFolder());
+    }
+
+    /// Makes `d` a new note in `folder` and opens it (the document is taken either way).
+    fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
+        var d = d_in;
+        const idx = a.st.create(folder, &d) catch |e| {
             std.log.err("cannot create a note: {s}", .{@errorName(e)});
             d.deinit();
-            return;
+            return false;
         };
         a.d.deinit();
         a.d = d;
         a.note = idx;
         a.page.reset();
+        a.imgs.clear();
         a.scroll = 0;
         a.scroll_target = 0;
         a.sel = .{};
@@ -633,6 +743,169 @@ pub const App = struct {
         a.refilter();
         a.needs_frame = true;
         a.pushHistory();
+        return true;
+    }
+
+    // ------------------------------------------------------------ daily notes and templates
+
+    const templates_folder = "Templates";
+    const daily_folder = "Daily";
+
+    /// strftime of local time `s` seconds since the epoch.
+    fn timeStr(buf: []u8, fmt: [*:0]const u8, s: i64) []u8 {
+        var t: c.time_t = @intCast(s);
+        var tm: c.struct_tm = undefined;
+        _ = c.localtime_r(&t, &tm);
+        const n = c.strftime(buf.ptr, buf.len, fmt, &tm);
+        return buf[0..n];
+    }
+
+    /// {{date}} {{time}} {{weekday}} {{yesterday}} {{tomorrow}}, for the moment `ms`.
+    fn expandTemplate(d: *doc.Doc, ms: i64) void {
+        const s = @divTrunc(ms, 1000);
+        d.begin(.{}, .other);
+        for (d.blocks.items, 0..) |*b, bi| {
+            var at: usize = 0;
+            while (std.mem.indexOfPos(u8, b.text.items, at, "{{")) |open_at| {
+                const close = std.mem.indexOfPos(u8, b.text.items, open_at + 2, "}}") orelse break;
+                const name = std.mem.trim(u8, b.text.items[open_at + 2 .. close], " ");
+                var vb: [64]u8 = undefined;
+                const val: ?[]u8 = if (std.ascii.eqlIgnoreCase(name, "date")) timeStr(&vb, "%Y-%m-%d", s) else if (std.ascii.eqlIgnoreCase(name, "time")) timeStr(&vb, "%H:%M", s) else if (std.ascii.eqlIgnoreCase(name, "weekday")) timeStr(&vb, "%A", s) else if (std.ascii.eqlIgnoreCase(name, "yesterday")) timeStr(&vb, "%Y-%m-%d", s - 86400) else if (std.ascii.eqlIgnoreCase(name, "tomorrow")) timeStr(&vb, "%Y-%m-%d", s + 86400) else null;
+                const v = val orelse {
+                    at = close + 2;
+                    continue;
+                };
+                const st = b.styles.items[open_at];
+                d.replace(@intCast(bi), @intCast(open_at), @intCast(close + 2 - open_at), v, st) catch break;
+                at = open_at + v.len;
+            }
+        }
+        d.commit(.{});
+        d.forgetHistory();
+    }
+
+    /// A new note in `folder` made from the template note `ti` (its pictures copied too), its
+    /// title replaced by `title` when given.
+    fn fromTemplate(a: *App, ti: usize, folder: []const u8, new_title: ?[]const u8, ms: i64) void {
+        a.saveNow();
+        const src_dir = a.gpa.dupe(u8, a.st.notes.items[ti].dir) catch return;
+        defer a.gpa.free(src_dir);
+        var d = a.st.load(src_dir) catch |e| {
+            std.log.err("cannot read the template: {s}", .{@errorName(e)});
+            return;
+        };
+        expandTemplate(&d, ms);
+        if (new_title) |t| {
+            d.begin(.{}, .other);
+            d.replace(0, 0, d.blocks.items[0].len(), t, 0) catch {};
+            d.commit(.{});
+            d.forgetHistory();
+        }
+        // written as soon as it opens (and its directory named after its title)
+        d.saved_version = d.version +% 1;
+        if (!a.adoptNew(d, folder)) return;
+        const dst = a.st.notes.items[a.note.?].dir;
+        for (a.d.blocks.items) |b| if (b.attrs.kind == .image) {
+            var pa: [4096]u8 = undefined;
+            var pb: [4096]u8 = undefined;
+            const from = images_mod.fileName(&pa, src_dir, b.attrs.media) catch continue;
+            const to = images_mod.fileName(&pb, dst, b.attrs.media) catch continue;
+            const data = sys.readFile(a.gpa, from, 256 << 20) catch continue;
+            defer a.gpa.free(data);
+            sys.writeAtomic(to, data) catch {};
+        };
+        // the caret goes to the end of the note, ready to write
+        const last: u32 = @intCast(a.d.blocks.items.len - 1);
+        a.sel = doc.Sel.caret(.{ .block = last, .off = a.blk(last).len() });
+        a.saveNow();
+        a.refreshLinks();
+        a.ensureVisible(a.note.?);
+    }
+
+    fn folderIndex(a: *App, name: []const u8) ?usize {
+        for (a.st.folders.items, 0..) |f, i| if (std.ascii.eqlIgnoreCase(f, name)) return i;
+        return null;
+    }
+
+    fn noteTitled(a: *App, t: []const u8) ?usize {
+        for (a.st.notes.items, 0..) |_, i| if (std.ascii.eqlIgnoreCase(a.noteTitle(i), t)) return i;
+        return null;
+    }
+
+    /// Today's note ("2026-12-12" in Daily), made from Templates/Daily when there is one.
+    fn openDaily(a: *App) void {
+        if (a.graph_on) a.closeGraph();
+        var db: [32]u8 = undefined;
+        const ms = sys.wallMs();
+        const today = timeStr(&db, "%Y-%m-%d", @divTrunc(ms, 1000));
+        if (a.noteTitled(today)) |i| {
+            if (a.note != i) a.open(i);
+            a.ensureVisible(i);
+            return;
+        }
+        if (a.folderIndex(daily_folder) == null) a.st.createFolder(daily_folder) catch return;
+        const folder = a.st.folders.items[a.folderIndex(daily_folder).?];
+        var tpl: ?usize = null;
+        for (a.st.notes.items, 0..) |m, i| if (std.ascii.eqlIgnoreCase(m.folder, templates_folder) and std.ascii.eqlIgnoreCase(a.noteTitle(i), "Daily")) {
+            tpl = i;
+        };
+        if (tpl) |ti| {
+            a.fromTemplate(ti, folder, today, ms);
+        } else {
+            a.saveNow();
+            var d = doc.Doc.initEmpty(a.gpa) catch return;
+            d.blocks.items[0].text.appendSlice(a.gpa, today) catch {};
+            d.blocks.items[0].styles.appendNTimes(a.gpa, 0, today.len) catch {};
+            _ = d.insertBlock(1, .{}, "") catch {};
+            d.forgetHistory();
+            d.saved_version = d.version +% 1;
+            if (!a.adoptNew(d, folder)) return;
+            a.sel = doc.Sel.caret(.{ .block = 1, .off = 0 });
+            a.saveNow();
+        }
+        a.folder = a.folderIndex(daily_folder);
+        a.refilter();
+        a.ensureVisible(a.note.?);
+    }
+
+    /// The nearest daily note before (dir < 0) or after the open one.
+    fn stepDaily(a: *App, dir: i32) void {
+        const cur = a.d.title();
+        if (!isDate(cur)) return;
+        var best: ?usize = null;
+        for (a.st.notes.items, 0..) |_, i| {
+            const t = a.noteTitle(i);
+            if (!isDate(t) or a.note == i) continue;
+            const ord = std.mem.order(u8, t, cur);
+            if ((dir < 0 and ord != .lt) or (dir > 0 and ord != .gt)) continue;
+            if (best) |b| {
+                const o2 = std.mem.order(u8, t, a.noteTitle(b));
+                if ((dir < 0 and o2 == .gt) or (dir > 0 and o2 == .lt)) best = i;
+            } else best = i;
+        }
+        const i = best orelse return;
+        a.open(i);
+        a.ensureVisible(i);
+    }
+
+    fn isDate(t: []const u8) bool {
+        if (t.len != 10 or t[4] != '-' or t[7] != '-') return false;
+        for (t, 0..) |ch, k| if (k != 4 and k != 7 and !std.ascii.isDigit(ch)) return false;
+        return true;
+    }
+
+    /// Picks a template; with none yet, starts one in Templates.
+    fn chooseTemplate(a: *App) void {
+        for (a.st.notes.items) |m| if (std.ascii.eqlIgnoreCase(m.folder, templates_folder)) return a.openQuick(.template);
+        a.saveNow();
+        if (a.folderIndex(templates_folder) == null) a.st.createFolder(templates_folder) catch return;
+        const folder = a.st.folders.items[a.folderIndex(templates_folder).?];
+        var d = doc.Doc.initEmpty(a.gpa) catch return;
+        _ = d.insertBlock(1, .{}, "Write the template here. {{date}}, {{time}}, {{weekday}}, {{yesterday}} and {{tomorrow}} fill in when it is used. A template titled Daily shapes each day's note.") catch {};
+        d.forgetHistory();
+        if (!a.adoptNew(d, folder)) return;
+        a.folder = a.folderIndex(templates_folder);
+        a.refilter();
     }
 
     fn deleteNote(a: *App) void {
@@ -728,6 +1001,7 @@ pub const App = struct {
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
         if (a.sidebar) a.drawSidebar();
         if (!a.graph_on) a.drawPalette();
+        if (!a.graph_on and a.find != null) a.drawFindBar();
         if (a.quick != null) a.drawQuick();
 
         a.fonts.upload(r);
@@ -748,7 +1022,16 @@ pub const App = struct {
             .clip = .{ .x = cv.x, .y = top, .w = cv.w, .h = cv.h - top },
             .mouse = .{ a.mx, a.my },
         };
+        a.drawFindHits(view);
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn());
+        a.drawLasso(o);
+        if (a.tool == .text and a.d.blocks.items[a.sel.head.block].attrs.kind == .image) {
+            const rc = a.pg().imageRect(&a.d, a.sel.head.block);
+            const k = a.u(2.5);
+            r.clip(view.clip);
+            r.border(.{ .x = o[0] + rc.x - k, .y = o[1] + rc.y - k, .w = rc.w + 2 * k, .h = rc.h + 2 * k }, th.bg.alpha(0), th.ink(.accent), a.u(2), a.u(10));
+            r.clip(null);
+        }
 
         // the stroke being drawn right now
         if (a.builder.active and a.builder.points.items.len > 0) {
@@ -1440,6 +1723,11 @@ pub const App = struct {
             .commands => for (commands, 0..) |cm, i| {
                 if (fuzzy.match(query, cm.name)) |m| q.items.append(a.gpa, .{ .what = .{ .cmd = i }, .m = m, .text = cm.name }) catch {};
             },
+            .template => for (a.st.notes.items, 0..) |*m, i| {
+                if (!std.ascii.eqlIgnoreCase(m.folder, templates_folder)) continue;
+                const name = a.noteTitle(i);
+                if (fuzzy.match(query, name)) |fm| q.items.append(a.gpa, .{ .what = .{ .note = i }, .m = fm, .text = name }) catch {};
+            },
             .notes, .link => {
                 for (a.st.notes.items, 0..) |*m, i| {
                     _ = m;
@@ -1543,6 +1831,14 @@ pub const App = struct {
             if (t.len > 0) a.insertLink(t);
             return;
         }
+        if (q.mode == .template) {
+            if (q.items.items.len == 0) return;
+            const ti = q.items.items[q.sel].what.note;
+            a.closeQuick();
+            const here = a.currentFolder();
+            a.fromTemplate(ti, if (std.ascii.eqlIgnoreCase(here, templates_folder)) "" else here, null, sys.wallMs());
+            return;
+        }
         if (q.mode == .notes and (create or q.items.items.len == 0)) {
             const t = a.gpa.dupe(u8, q.query.text.items) catch return;
             defer a.gpa.free(t);
@@ -1637,6 +1933,8 @@ pub const App = struct {
                 a.makeFolder();
                 a.refilter();
             },
+            .find_note => a.openFind(false),
+            .replace => a.openFind(true),
             .find => {
                 a.sidebar = true;
                 a.search_focus = true;
@@ -1644,6 +1942,7 @@ pub const App = struct {
             },
             .tool_text => a.setTool(.text),
             .tool_pen => a.setTool(.pen),
+            .tool_lasso => a.setTool(.lasso),
             .tool_marker => a.setTool(.marker),
             .tool_eraser => a.setTool(.eraser),
             .h1 => a.setKind(.h1),
@@ -1681,13 +1980,22 @@ pub const App = struct {
                 var t: c.time_t = @intCast(@divTrunc(sys.wallMs(), 1000));
                 var tm: c.struct_tm = undefined;
                 _ = c.localtime_r(&t, &tm);
-                const n = c.strftime(&buf, buf.len, if (cmd == .insert_date) "%Y-%m-%d" else "%H:%M", &tm);
+                const n = c.strftime(buf[1..].ptr, buf.len - 1, if (cmd == .insert_date) "%Y-%m-%d" else "%H:%M", &tm);
                 a.setTool(.text);
-                a.insertText(buf[0..n]);
+                // a space between it and a word just before
+                const h = a.sel.start();
+                const bt = a.blk(h.block).text.items;
+                const glued = h.off > 0 and !std.ascii.isWhitespace(bt[h.off - 1]) and std.mem.indexOfScalar(u8, "([{\"'", bt[h.off - 1]) == null;
+                buf[0] = ' ';
+                a.insertText(if (glued) buf[0 .. n + 1] else buf[1 .. n + 1]);
             },
             .graph => if (a.graph_on and !a.gv.?.local) a.closeGraph() else a.openGraph(false),
             .local_graph => if (a.graph_on and a.gv.?.local) a.closeGraph() else a.openGraph(true),
             .tidy_ink => a.tidyLastStroke(),
+            .daily => a.openDaily(),
+            .daily_prev => a.stepDaily(-1),
+            .daily_next => a.stepDaily(1),
+            .from_template => a.chooseTemplate(),
             .chart => a.makeChart(null),
             .chart_days => a.makeChart("calendar notes"),
             .chart_tags => a.makeChart("bar tags"),
@@ -1752,9 +2060,12 @@ pub const App = struct {
                     in_code = true;
                 },
                 .chart => try out.appendSlice(a.gpa, "```chart\n"),
+                .image => try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
             }
             if (k == .code) {
                 try out.appendSlice(a.gpa, b.text.items);
+            } else if (k == .image) {
+                // written above, with its caption
             } else if (k == .chart) {
                 try out.appendSlice(a.gpa, std.mem.trimEnd(u8, b.text.items, "\n"));
                 try out.appendSlice(a.gpa, "\n```");
@@ -1824,13 +2135,14 @@ pub const App = struct {
         a.icon(switch (q.mode) {
             .commands => .compose,
             .notes => .search,
-            .link => .notes,
+            .link, .template => .notes,
         }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
         if (q.query.text.items.len == 0) {
             const hint = switch (q.mode) {
                 .commands => "Run a command…",
                 .notes => "Open a note, or type a new title…",
                 .link => "Link to a note…",
+                .template => "Choose a template…",
             };
             _ = a.text(hint, qx, qb, f_reg, qs, th.dim, pr.w - a.u(60));
         } else _ = a.text(q.query.text.items, qx, qb, f_reg, qs, th.fg, pr.w - a.u(60));
@@ -1881,6 +2193,7 @@ pub const App = struct {
         .{ .tool = .pen, .icon = .pen },
         .{ .tool = .marker, .icon = .marker },
         .{ .tool = .eraser, .icon = .eraser },
+        .{ .tool = .lasso, .icon = .lasso },
     };
     const pal_colors = [_]theme.Ink{ .ink, .red, .orange, .yellow, .green, .blue, .purple };
 
@@ -1934,6 +2247,7 @@ pub const App = struct {
         return switch (a.tool) {
             .text => .text,
             .pen, .marker, .eraser => .crosshair,
+            .lasso => if (a.drag == .move_ink or @constCast(a).overInkSel(a.mx, a.my)) .move else .crosshair,
         };
     }
 
@@ -1963,6 +2277,10 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], null);
             },
             .erase => a.eraseAt(x, y),
+            .lasso, .move_ink => {
+                const p = a.toPage(x, y);
+                a.lassoMove(p[0], p[1]);
+            },
             else => {},
         }
     }
@@ -1990,6 +2308,8 @@ pub const App = struct {
         a.clicked.x = x;
         a.clicked.y = y;
 
+        if (a.findClick(x, y)) return;
+        if (a.find) |*f| f.focus = false;
         // palette
         const pr = a.paletteRect();
         if (pr.contains(x, y) and !a.graph_on) {
@@ -2037,6 +2357,7 @@ pub const App = struct {
                 a.drag = .erase;
                 a.eraseAt(x, y);
             },
+            .lasso => a.lassoPress(p[0], p[1]),
         }
     }
 
@@ -2053,6 +2374,7 @@ pub const App = struct {
         bx += a.u(13);
         for (pal_colors) |ic| {
             if (x >= bx and x < bx + a.u(22)) {
+                if (a.tool == .lasso and a.ink_sel.items.len > 0) return a.recolorInk(ic);
                 if (a.tool == .marker) a.marker_color = ic else {
                     a.color = ic;
                     if (a.tool != .pen) a.setTool(.pen);
@@ -2064,6 +2386,7 @@ pub const App = struct {
     }
 
     pub fn setTool(a: *App, t: Tool) void {
+        if (t != .lasso) a.ink_sel.clearRetainingCapacity();
         a.tool = t;
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
@@ -2353,12 +2676,21 @@ pub const App = struct {
         a.changed();
     }
 
+    /// Benchmarks: the eraser's search at a page point, erasing nothing.
+    pub fn benchErase(a: *App, px: f32, py: f32) void {
+        std.mem.doNotOptimizeAway(a.strokeAtPage(px, py));
+    }
+
     fn eraseAt(a: *App, x: f32, y: f32) void {
         const p = a.toPage(x, y);
         const rad = a.u(7);
-        var i: usize = a.d.strokes.items.len;
-        while (i > 0) {
-            i -= 1;
+        // highest index first: a deletion leaves the lower indices valid
+        const near = a.inkGrid().near(p[0], p[1]);
+        var k: usize = near.len;
+        while (k > 0) {
+            k -= 1;
+            const i = near[k];
+            if (i >= a.d.strokes.items.len) continue;
             const s = &a.d.strokes.items[i];
             const o = a.pg().strokeOrigin(&a.d, s);
             const lx = p[0] - o[0];
@@ -2381,6 +2713,8 @@ pub const App = struct {
                 if (a.erased) a.changed();
                 a.erased = false;
             },
+            .lasso => a.finishLasso(),
+            .move_ink => a.finishMoveInk(),
             else => {},
         }
         a.drag = .none;
@@ -2414,7 +2748,7 @@ pub const App = struct {
                 a.drag = .erase;
                 a.eraseAt(x, y);
             },
-            .pen => a.startInk(p[0], p[1], pressure, if (a.tool == .marker) .marker else .pen),
+            .pen => if (a.tool == .lasso) a.lassoPress(p[0], p[1]) else a.startInk(p[0], p[1], pressure, if (a.tool == .marker) .marker else .pen),
         }
         a.needs_frame = true;
     }
@@ -2429,7 +2763,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
-            .select => a.pointerMove(x, y),
+            .select, .lasso, .move_ink => a.pointerMove(x, y),
             else => {},
         }
     }
@@ -2454,18 +2788,18 @@ pub const App = struct {
             }
         }
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_G or sym == c.XKB_KEY_g)) return a.run(.local_graph);
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_F or sym == c.XKB_KEY_f)) return a.run(.find);
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.run(.daily);
+        if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_N or sym == c.XKB_KEY_n)) return a.run(.from_template);
+        if (a.find != null and a.find.?.focus) return a.findKey(sym, utf8, m);
         if (a.search_focus) return a.searchKey(sym, utf8, m);
         if (a.graph_on) return a.graphKey(sym, m);
 
         if (m.ctrl and !m.alt) {
             switch (sym) {
                 c.XKB_KEY_n => return a.newNote(),
-                c.XKB_KEY_f => {
-                    a.search_focus = true;
-                    a.sidebar = true;
-                    a.search.caret = a.search.text.items.len;
-                    return;
-                },
+                c.XKB_KEY_f => return a.openFind(false),
+                c.XKB_KEY_h => return a.openFind(true),
                 c.XKB_KEY_backslash => {
                     a.sidebar = !a.sidebar;
                     return;
@@ -2483,9 +2817,14 @@ pub const App = struct {
                 c.XKB_KEY_p => return a.setTool(.pen),
                 c.XKB_KEY_h => return a.setTool(.marker),
                 c.XKB_KEY_e => return a.setTool(.eraser),
+                c.XKB_KEY_l => return a.setTool(.lasso),
+                c.XKB_KEY_bracketleft => return a.stepDaily(-1),
+                c.XKB_KEY_bracketright => return a.stepDaily(1),
                 else => {},
             }
         }
+        if (a.tool == .lasso and !(a.find != null and a.find.?.focus) and a.lassoKey(sym, m)) return;
+        if (sym == c.XKB_KEY_Escape and a.find != null) return a.closeFind();
         if (sym == c.XKB_KEY_Escape) {
             if (a.tool != .text) a.setTool(.text) else if (!a.sel.empty()) {
                 a.sel = doc.Sel.caret(a.sel.head);
@@ -2545,6 +2884,752 @@ pub const App = struct {
         }
         a.saveNow();
         a.refilter();
+    }
+
+    // ------------------------------------------------------------ lasso
+
+    fn strokeBox(a: *App, i: usize) Rect {
+        const s = &a.d.strokes.items[i];
+        const o = a.pg().strokeOrigin(&a.d, s);
+        return .{ .x = o[0] + s.bounds.x, .y = o[1] + s.bounds.y, .w = s.bounds.w, .h = s.bounds.h };
+    }
+
+    /// The box around the chosen strokes (page coordinates); drops ids that are gone.
+    fn inkSelBox(a: *App) ?Rect {
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        var x1: f32 = -std.math.inf(f32);
+        var y1: f32 = -std.math.inf(f32);
+        var k: usize = 0;
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            a.ink_sel.items[k] = id;
+            k += 1;
+            const b = a.strokeBox(i);
+            x0 = @min(x0, b.x);
+            y0 = @min(y0, b.y);
+            x1 = @max(x1, b.x + b.w);
+            y1 = @max(y1, b.y + b.h);
+        }
+        a.ink_sel.shrinkRetainingCapacity(k);
+        if (k == 0) return null;
+        const pad = a.u(6);
+        return .{ .x = x0 - pad, .y = y0 - pad, .w = x1 - x0 + 2 * pad, .h = y1 - y0 + 2 * pad };
+    }
+
+    fn overInkSel(a: *App, x: f32, y: f32) bool {
+        if (a.tool != .lasso or a.ink_sel.items.len == 0 or y < a.headerH() or x < a.sidebarW()) return false;
+        const b = a.inkSelBox() orelse return false;
+        const p = a.toPage(x, y);
+        return b.contains(p[0], p[1]);
+    }
+
+    /// The grid of strokes, current with the ink and the text.
+    fn inkGrid(a: *App) *InkGrid {
+        if (a.ink_grid == null) a.ink_grid = .{ .arena = .init(a.gpa) };
+        const g = &a.ink_grid.?;
+        if (g.ink_v == a.d.ink_version and g.v == a.d.version and g.width == a.pg().width) return g;
+        g.ink_v = a.d.ink_version;
+        g.v = a.d.version;
+        g.width = a.pg().width;
+        g.cells.clearRetainingCapacity();
+        g.big = .empty;
+        g.out = .empty;
+        _ = g.arena.reset(.retain_capacity);
+        const ar = g.arena.allocator();
+        // wide enough for the eraser's reach around a marker stroke
+        const pad = a.u(8) + 12;
+        for (a.d.strokes.items, 0..) |*s, i| {
+            const o = a.pg().strokeOrigin(&a.d, s);
+            const extra = pad + (if (s.tool == .marker) s.width * 3.2 else s.width * 0.6);
+            const cx0 = InkGrid.cellOf(o[0] + s.bounds.x - extra);
+            const cx1 = InkGrid.cellOf(o[0] + s.bounds.x + s.bounds.w + extra);
+            const cy0 = InkGrid.cellOf(o[1] + s.bounds.y - extra);
+            const cy1 = InkGrid.cellOf(o[1] + s.bounds.y + s.bounds.h + extra);
+            // a giant stroke (a page-long line) goes on the list checked everywhere
+            if (@as(i64, cx1 - cx0 + 1) * @as(i64, cy1 - cy0 + 1) > 256) {
+                g.big.append(ar, @intCast(i)) catch {};
+                continue;
+            }
+            var cy = cy0;
+            while (cy <= cy1) : (cy += 1) {
+                var cx = cx0;
+                while (cx <= cx1) : (cx += 1) {
+                    const gop = g.cells.getOrPut(a.gpa, InkGrid.key(cx, cy)) catch continue;
+                    if (!gop.found_existing) gop.value_ptr.* = .empty;
+                    gop.value_ptr.append(ar, @intCast(i)) catch {};
+                }
+            }
+        }
+        return g;
+    }
+
+    /// The topmost stroke under a page point.
+    fn strokeAtPage(a: *App, px: f32, py: f32) ?usize {
+        const rad = a.u(5);
+        const near = a.inkGrid().near(px, py);
+        var k: usize = near.len;
+        while (k > 0) {
+            k -= 1;
+            const i = near[k];
+            const s = &a.d.strokes.items[i];
+            const o = a.pg().strokeOrigin(&a.d, s);
+            const lx = px - o[0];
+            const ly = py - o[1];
+            if (lx < s.bounds.x - rad or ly < s.bounds.y - rad or lx > s.bounds.x + s.bounds.w + rad or ly > s.bounds.y + s.bounds.h + rad) continue;
+            const reach = if (s.tool == .marker) s.width * 3.2 else s.width * 0.6;
+            if (ink.hits(s.points, reach, lx, ly, rad)) return i;
+        }
+        return null;
+    }
+
+    /// Press with the lasso: grab the chosen ink, grab a stroke, or start a loop.
+    fn lassoPress(a: *App, px: f32, py: f32) void {
+        a.lasso_last = .{ px, py };
+        a.ink_move = .{ 0, 0 };
+        if (a.inkSelBox()) |b| if (b.contains(px, py)) {
+            a.drag = .move_ink;
+            return;
+        };
+        if (a.strokeAtPage(px, py)) |i| {
+            a.ink_sel.clearRetainingCapacity();
+            a.ink_sel.append(a.gpa, a.d.strokes.items[i].id) catch return;
+            a.drag = .move_ink;
+            return;
+        }
+        a.ink_sel.clearRetainingCapacity();
+        a.lasso_pts.clearRetainingCapacity();
+        a.lasso_pts.append(a.gpa, .{ px, py }) catch return;
+        a.drag = .lasso;
+    }
+
+    fn lassoMove(a: *App, px: f32, py: f32) void {
+        switch (a.drag) {
+            .lasso => {
+                const l = a.lasso_pts.items[a.lasso_pts.items.len - 1];
+                if (@abs(px - l[0]) + @abs(py - l[1]) >= 2) a.lasso_pts.append(a.gpa, .{ px, py }) catch {};
+            },
+            .move_ink => {
+                // live: the strokes slide in place; finishMoveInk records the move
+                const dx = px - a.lasso_last[0];
+                const dy = py - a.lasso_last[1];
+                a.lasso_last = .{ px, py };
+                a.ink_move[0] += dx;
+                a.ink_move[1] += dy;
+                for (a.ink_sel.items) |id| {
+                    const i = a.d.strokeIndex(id) orelse continue;
+                    a.d.strokes.items[i].x += dx;
+                    a.d.strokes.items[i].y += dy;
+                }
+                a.d.ink_version += 1;
+            },
+            else => {},
+        }
+        a.needs_frame = true;
+    }
+
+    fn inside(poly: []const [2]f32, x: f32, y: f32) bool {
+        var in = false;
+        var j = poly.len - 1;
+        for (poly, 0..) |p, i| {
+            const q = poly[j];
+            if ((p[1] > y) != (q[1] > y) and x < (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]) + p[0]) in = !in;
+            j = i;
+        }
+        return in;
+    }
+
+    /// Chooses the strokes the loop holds: most of their points inside.
+    fn finishLasso(a: *App) void {
+        defer a.lasso_pts.clearRetainingCapacity();
+        const poly = a.lasso_pts.items;
+        if (poly.len < 3) return;
+        for (a.d.strokes.items, 0..) |*s, i| {
+            const o = a.pg().strokeOrigin(&a.d, s);
+            const step = @max(1, s.points.len / 64);
+            var n: usize = 0;
+            var in: usize = 0;
+            var k: usize = 0;
+            while (k < s.points.len) : (k += step) {
+                n += 1;
+                if (inside(poly, o[0] + s.points[k].x, o[1] + s.points[k].y)) in += 1;
+            }
+            if (n > 0 and in * 2 > n) a.ink_sel.append(a.gpa, a.d.strokes.items[i].id) catch return;
+        }
+    }
+
+    /// Moves the chosen strokes by (dx, dy), each re-pinned to the block under its new top.
+    fn moveInkBy(a: *App, dx: f32, dy: f32) void {
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            const s = &a.d.strokes.items[i];
+            const o = a.pg().strokeOrigin(&a.d, s);
+            const nx = o[0] + dx;
+            const ny = o[1] + dy;
+            const bi = a.pg().blockAt(@max(0, ny + s.bounds.y));
+            a.d.pinStroke(i, a.d.blocks.items[bi].id, nx, ny - a.pg().tops.items[bi]);
+        }
+    }
+
+    fn finishMoveInk(a: *App) void {
+        const m = a.ink_move;
+        if (@abs(m[0]) + @abs(m[1]) < 0.5) return;
+        // undo the live slide, then record it as one step
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            a.d.strokes.items[i].x -= m[0];
+            a.d.strokes.items[i].y -= m[1];
+        }
+        a.d.begin(a.sel, .other);
+        a.moveInkBy(m[0], m[1]);
+        a.d.commit(a.sel);
+        a.ink_move = .{ 0, 0 };
+        a.changed();
+    }
+
+    fn deleteInkSel(a: *App) void {
+        a.d.begin(a.sel, .other);
+        for (a.ink_sel.items) |id| if (a.d.strokeIndex(id)) |i| a.d.deleteStroke(i) catch {};
+        a.d.commit(a.sel);
+        a.ink_sel.clearRetainingCapacity();
+        a.changed();
+    }
+
+    fn recolorInk(a: *App, ic: theme.Ink) void {
+        a.d.begin(a.sel, .other);
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            if (a.d.strokes.items[i].color == ic) continue;
+            var sv = a.d.savedOf(i);
+            sv.color = ic;
+            sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+            defer a.gpa.free(sv.points);
+            a.d.deleteStroke(i) catch continue;
+            a.d.addStroke(sv) catch {};
+        }
+        a.d.commit(a.sel);
+        if (a.ink_sel.items.len > 0) a.color = ic;
+        a.changed();
+    }
+
+    fn clearInkClip(a: *App) void {
+        for (a.ink_clip.items) |s| a.gpa.free(s.points);
+        a.ink_clip.clearRetainingCapacity();
+    }
+
+    /// Copies the chosen strokes, kept as page offsets from the selection's corner.
+    fn copyInk(a: *App) void {
+        const b = a.inkSelBox() orelse return;
+        a.clearInkClip();
+        a.ink_pastes = 0;
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            var sv = a.d.savedOf(i);
+            const o = a.pg().strokeOrigin(&a.d, &a.d.strokes.items[i]);
+            sv.x = o[0] - b.x;
+            sv.y = o[1] - b.y;
+            sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+            a.ink_clip.append(a.gpa, sv) catch a.gpa.free(sv.points);
+        }
+    }
+
+    /// Pastes copied ink (each paste a little further down and right); the copy becomes the
+    /// chosen ink. False when there is no ink to paste or the lasso is not out.
+    pub fn pasteInk(a: *App) bool {
+        if (a.tool != .lasso or a.ink_clip.items.len == 0 or a.graph_on) return false;
+        a.ink_pastes += 1;
+        const off = a.u(18) * @as(f32, @floatFromInt(a.ink_pastes));
+        var base: [2]f32 = .{ off, off };
+        if (a.ink_clip_box) |b| base = .{ b[0] + off, b[1] + off };
+        a.d.begin(a.sel, .other);
+        a.ink_sel.clearRetainingCapacity();
+        for (a.ink_clip.items) |sv| {
+            const ox = base[0] + sv.x;
+            const oy = base[1] + sv.y;
+            var miny: f32 = std.math.inf(f32);
+            for (sv.points) |p| miny = @min(miny, p.y);
+            const bi = a.pg().blockAt(@max(0, oy + miny));
+            var n = sv;
+            n.id = sys.newId();
+            n.block = a.d.blocks.items[bi].id;
+            n.x = ox;
+            n.y = oy - a.pg().tops.items[bi];
+            a.d.addStroke(n) catch continue;
+            a.ink_sel.append(a.gpa, n.id) catch {};
+        }
+        a.d.commit(a.sel);
+        a.changed();
+        return true;
+    }
+
+    /// Keys while the lasso is out. True when the key was taken.
+    fn lassoKey(a: *App, sym: u32, m: Mods) bool {
+        if (m.ctrl and !m.shift and (sym == c.XKB_KEY_a or sym == c.XKB_KEY_A)) {
+            a.ink_sel.clearRetainingCapacity();
+            for (a.d.strokes.items) |s| a.ink_sel.append(a.gpa, s.id) catch {};
+            return true;
+        }
+        if (m.ctrl and (sym == c.XKB_KEY_v or sym == c.XKB_KEY_V)) return a.pasteInk();
+        if (a.inkSelBox() == null) return false;
+        const big: f32 = if (m.shift) 10 else 1;
+        switch (sym) {
+            c.XKB_KEY_Escape => a.ink_sel.clearRetainingCapacity(),
+            c.XKB_KEY_BackSpace, c.XKB_KEY_Delete => a.deleteInkSel(),
+            c.XKB_KEY_Left, c.XKB_KEY_Right, c.XKB_KEY_Up, c.XKB_KEY_Down => {
+                if (m.ctrl or m.alt) return false;
+                const st = a.u(big);
+                const d: [2]f32 = switch (sym) {
+                    c.XKB_KEY_Left => .{ -st, 0 },
+                    c.XKB_KEY_Right => .{ st, 0 },
+                    c.XKB_KEY_Up => .{ 0, -st },
+                    else => .{ 0, st },
+                };
+                a.d.begin(a.sel, .other);
+                a.moveInkBy(d[0], d[1]);
+                a.d.commit(a.sel);
+                a.changed();
+            },
+            else => {
+                if (!m.ctrl or m.alt) return false;
+                switch (sym) {
+                    c.XKB_KEY_c, c.XKB_KEY_C => {
+                        a.copyInk();
+                        a.ink_clip_box = if (a.inkSelBox()) |b| .{ b.x, b.y } else null;
+                    },
+                    c.XKB_KEY_x, c.XKB_KEY_X => {
+                        a.copyInk();
+                        a.ink_clip_box = if (a.inkSelBox()) |b| .{ b.x, b.y } else null;
+                        // the first paste puts it back where it was
+                        a.ink_pastes = -1;
+                        a.deleteInkSel();
+                    },
+                    c.XKB_KEY_d, c.XKB_KEY_D => {
+                        // duplicate: copy and paste in one go
+                        a.copyInk();
+                        a.ink_clip_box = if (a.inkSelBox()) |b| .{ b.x, b.y } else null;
+                        _ = a.pasteInk();
+                    },
+                    else => return false,
+                }
+            },
+        }
+        a.needs_frame = true;
+        return true;
+    }
+
+    fn drawLasso(a: *App, o: [2]f32) void {
+        if (a.tool != .lasso) return;
+        const r = a.r;
+        const th = &a.th;
+        const acc = th.ink(.accent);
+        const cv = a.canvasRect();
+        r.clip(.{ .x = cv.x, .y = cv.y + a.headerH(), .w = cv.w, .h = cv.h - a.headerH() });
+        defer r.clip(null);
+        const dot = a.u(1.6);
+        if (a.drag == .lasso and a.lasso_pts.items.len > 1) {
+            // a dotted loop, closing back to its start
+            const pts = a.lasso_pts.items;
+            const gap = a.u(5);
+            var carry: f32 = 0;
+            var i: usize = 0;
+            while (i < pts.len) : (i += 1) {
+                const p = pts[i];
+                const q = if (i + 1 < pts.len) pts[i + 1] else pts[0];
+                const len = @sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]));
+                var t = carry;
+                while (t < len) : (t += gap) {
+                    const f = t / len;
+                    r.rect(o[0] + p[0] + (q[0] - p[0]) * f - dot / 2, o[1] + p[1] + (q[1] - p[1]) * f - dot / 2, dot, dot, if (i + 1 < pts.len) acc else acc.alpha(0.4), dot / 2);
+                }
+                carry = t - len;
+            }
+        }
+        if (a.inkSelBox()) |b| {
+            const sb: Rect = .{ .x = o[0] + b.x, .y = o[1] + b.y, .w = b.w, .h = b.h };
+            r.border(sb, acc.alpha(0.06), acc.alpha(0.75), 1.2, a.u(6));
+            // corner knobs
+            const k = a.u(6);
+            for ([_][2]f32{ .{ sb.x, sb.y }, .{ sb.x + sb.w, sb.y }, .{ sb.x, sb.y + sb.h }, .{ sb.x + sb.w, sb.y + sb.h } }) |cp| {
+                r.border(.{ .x = cp[0] - k / 2, .y = cp[1] - k / 2, .w = k, .h = k }, th.bg, acc, 1.2, k / 2);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ pictures
+
+    /// A PNG from the clipboard or a drop: saved next to the note, shown at the caret.
+    pub fn pasteImage(a: *App, data: []const u8) void {
+        if (data.len < 8 or !std.mem.eql(u8, data[0..8], images_mod.png_magic)) return;
+        if (a.graph_on) a.closeGraph();
+        if (a.note == null) a.newNote();
+        // a picture cannot be the title: start the note's body first
+        if (a.sel.head.block == 0) {
+            a.d.begin(a.sel, .other);
+            if (a.d.blocks.items.len == 1) _ = a.d.insertBlock(1, .{}, "") catch return;
+            a.d.commit(a.sel);
+            a.sel = doc.Sel.caret(.{ .block = 1, .off = 0 });
+        }
+        a.saveNow();
+        const i = a.note orelse return;
+        const id = sys.newId();
+        var pb: [4096]u8 = undefined;
+        const path = images_mod.fileName(&pb, a.st.notes.items[i].dir, id) catch return;
+        sys.writeAtomic(path, data) catch |e| {
+            std.log.err("cannot save the picture: {s}", .{@errorName(e)});
+            return;
+        };
+        a.setTool(.text);
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        var pos = a.sel.head;
+        if (!a.sel.empty()) pos = a.deleteSel() catch return;
+        const b = a.blk(pos.block);
+        const at: u32 = if (b.len() == 0 and b.attrs.kind == .p) pos.block else pos.block + 1;
+        if (at == pos.block) {
+            a.d.setAttrs(at, .{ .kind = .image, .media = id });
+        } else {
+            _ = a.d.insertBlock(at, .{ .kind = .image, .media = id }, "") catch return;
+        }
+        // keep writing below the picture
+        if (at + 1 >= a.d.blocks.items.len or a.blk(at + 1).len() > 0 or a.blk(at + 1).attrs.kind != .p) {
+            _ = a.d.insertBlock(at + 1, .{}, "") catch return;
+        }
+        a.sel = doc.Sel.caret(.{ .block = at + 1, .off = 0 });
+        a.changed();
+        a.revealCaret();
+    }
+
+    /// Files dropped on the window (a text/uri-list): pictures go in, other files as their path.
+    pub fn dropFiles(a: *App, uris: []const u8, x: f32, y: f32) void {
+        if (x > a.sidebarW() and y > a.headerH() and !a.graph_on) {
+            const p = a.toPage(x, y);
+            a.sel = doc.Sel.caret(a.pg().hit(&a.d, p[0], p[1]));
+        }
+        var it = std.mem.tokenizeAny(u8, uris, "\r\n");
+        while (it.next()) |line| {
+            if (line.len == 0 or line[0] == '#') continue;
+            if (!std.mem.startsWith(u8, line, "file://")) continue;
+            var path_buf: [4096]u8 = undefined;
+            var n: usize = 0;
+            var k: usize = 7;
+            // skip a host part ("file://host/path")
+            if (k < line.len and line[k] != '/') k = std.mem.indexOfScalarPos(u8, line, k, '/') orelse continue;
+            while (k < line.len and n < path_buf.len) : (k += 1) {
+                if (line[k] == '%' and k + 2 < line.len) {
+                    path_buf[n] = std.fmt.parseInt(u8, line[k + 1 .. k + 3], 16) catch '%';
+                    k += 2;
+                } else path_buf[n] = line[k];
+                n += 1;
+            }
+            const path = path_buf[0..n];
+            const data = sys.readFile(a.gpa, path, 128 << 20) catch continue;
+            defer a.gpa.free(data);
+            if (data.len >= 8 and std.mem.eql(u8, data[0..8], images_mod.png_magic)) {
+                a.pasteImage(data);
+            } else {
+                a.paste(path, true);
+                a.paste(" ", true);
+            }
+        }
+        a.needs_frame = true;
+    }
+
+    // ------------------------------------------------------------ find and replace
+
+    fn openFind(a: *App, replace: bool) void {
+        if (a.graph_on) a.closeGraph();
+        a.closeQuick();
+        a.search_focus = false;
+        if (a.find == null) a.find = .{};
+        const f = &a.find.?;
+        f.focus = true;
+        if (replace) f.replace = true;
+        f.in_repl = replace and f.query.text.items.len > 0 and a.sel.empty();
+        // a selection on one line becomes the query
+        if (!a.sel.empty() and a.sel.start().block == a.sel.end().block) {
+            const s0 = a.sel.start();
+            const t = a.blk(s0.block).text.items[s0.off..a.sel.end().off];
+            if (t.len <= 200 and std.mem.indexOfScalar(u8, t, '\n') == null) {
+                f.query.clear();
+                f.query.insert(a.gpa, t);
+                f.in_repl = replace;
+            }
+        }
+        a.findRefresh(true);
+        a.needs_frame = true;
+    }
+
+    fn closeFind(a: *App) void {
+        if (a.find) |*f| f.deinit(a.gpa);
+        a.find = null;
+        a.needs_frame = true;
+    }
+
+    /// Smart case: lower-case queries ignore case.
+    fn findAll(a: *App, f: *Find) void {
+        f.hits.clearRetainingCapacity();
+        f.version = a.d.version;
+        const q = f.query.text.items;
+        f.qlen = q.len;
+        if (q.len == 0) return;
+        var exact = false;
+        for (q) |ch| if (std.ascii.isUpper(ch)) {
+            exact = true;
+        };
+        for (a.d.blocks.items, 0..) |*b, bi| {
+            const t = b.text.items;
+            if (t.len < q.len) continue;
+            var i: usize = 0;
+            while (i + q.len <= t.len) {
+                const hit = if (exact) std.mem.eql(u8, t[i .. i + q.len], q) else std.ascii.eqlIgnoreCase(t[i .. i + q.len], q);
+                if (hit) {
+                    f.hits.append(a.gpa, .{ @intCast(bi), @intCast(i) }) catch return;
+                    if (f.hits.items.len >= 50_000) return;
+                    i += q.len;
+                } else i += 1;
+            }
+        }
+    }
+
+    /// Re-finds; `jump` moves to the first hit at or after the caret.
+    fn findRefresh(a: *App, jump: bool) void {
+        const f = &(a.find orelse return);
+        a.findAll(f);
+        if (f.hits.items.len == 0) return;
+        if (jump) {
+            const at = a.sel.start();
+            f.cur = 0;
+            for (f.hits.items, 0..) |h, i| if (h[0] > at.block or (h[0] == at.block and h[1] >= at.off)) {
+                f.cur = i;
+                break;
+            };
+            a.findSelect();
+        }
+        f.cur = @min(f.cur, f.hits.items.len - 1);
+    }
+
+    fn findSelect(a: *App) void {
+        const f = &(a.find orelse return);
+        if (f.hits.items.len == 0) return;
+        const h = f.hits.items[f.cur];
+        a.sel = .{ .anchor = .{ .block = h[0], .off = h[1] }, .head = .{ .block = h[0], .off = h[1] + @as(u32, @intCast(f.qlen)) } };
+        a.goal_x = null;
+        a.pending_style = null;
+        a.revealCaret();
+    }
+
+    fn findStep(a: *App, dir: i32) void {
+        const f = &(a.find orelse return);
+        if (f.version != a.d.version or f.qlen != f.query.text.items.len) a.findAll(f);
+        const n = f.hits.items.len;
+        if (n == 0) return;
+        f.cur = @intCast(@mod(@as(i64, @intCast(@min(f.cur, n - 1))) + dir, @as(i64, @intCast(n))));
+        a.findSelect();
+    }
+
+    /// Replaces the current hit and moves to the next one.
+    fn replaceOne(a: *App) void {
+        const f = &(a.find orelse return);
+        if (f.version != a.d.version) a.findAll(f);
+        if (f.hits.items.len == 0) return;
+        const h = f.hits.items[@min(f.cur, f.hits.items.len - 1)];
+        const pos: doc.Pos = .{ .block = h[0], .off = h[1] };
+        a.d.begin(a.sel, .other);
+        const st = a.styleAt(.{ .block = h[0], .off = h[1] + 1 });
+        a.d.replace(h[0], h[1], @intCast(f.qlen), f.repl.text.items, st) catch {};
+        a.sel = doc.Sel.caret(.{ .block = pos.block, .off = pos.off + @as(u32, @intCast(f.repl.text.items.len)) });
+        a.d.commit(a.sel);
+        a.changed();
+        a.findRefresh(true);
+    }
+
+    /// Every hit at once, as one undo step.
+    fn replaceAll(a: *App) void {
+        const f = &(a.find orelse return);
+        a.findAll(f);
+        if (f.hits.items.len == 0) return;
+        a.d.begin(a.sel, .other);
+        var i = f.hits.items.len;
+        while (i > 0) {
+            i -= 1;
+            const h = f.hits.items[i];
+            const st = a.styleAt(.{ .block = h[0], .off = h[1] + 1 });
+            a.d.replace(h[0], h[1], @intCast(f.qlen), f.repl.text.items, st) catch {};
+        }
+        a.sel = doc.Sel.caret(.{ .block = a.sel.head.block, .off = @min(a.sel.head.off, a.blk(a.sel.head.block).len()) });
+        a.d.commit(a.sel);
+        a.changed();
+        a.findAll(f);
+    }
+
+    fn findKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
+        const f = &a.find.?;
+        const fld = if (f.in_repl) &f.repl else &f.query;
+        switch (sym) {
+            c.XKB_KEY_Escape => {
+                a.closeFind();
+                return;
+            },
+            c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => {
+                if (f.in_repl) {
+                    if (m.ctrl or m.alt) a.replaceAll() else a.replaceOne();
+                } else a.findStep(if (m.shift) -1 else 1);
+                return;
+            },
+            c.XKB_KEY_Up => return a.findStep(-1),
+            c.XKB_KEY_Down => return a.findStep(1),
+            c.XKB_KEY_Tab, c.XKB_KEY_ISO_Left_Tab => {
+                if (f.replace) f.in_repl = !f.in_repl;
+                return;
+            },
+            c.XKB_KEY_BackSpace => {
+                if (m.ctrl) fld.clear() else fld.backspace();
+            },
+            c.XKB_KEY_Left => if (fld.caret > 0) {
+                fld.caret -= 1;
+                while (fld.caret > 0 and (fld.text.items[fld.caret] & 0xC0) == 0x80) fld.caret -= 1;
+                return;
+            },
+            c.XKB_KEY_Right => if (fld.caret < fld.text.items.len) {
+                fld.caret += 1;
+                while (fld.caret < fld.text.items.len and (fld.text.items[fld.caret] & 0xC0) == 0x80) fld.caret += 1;
+                return;
+            },
+            else => {
+                if (m.ctrl and (sym == c.XKB_KEY_h or sym == c.XKB_KEY_H)) {
+                    f.replace = !f.replace;
+                    f.in_repl = f.replace;
+                    return;
+                }
+                if (m.ctrl and (sym == c.XKB_KEY_f or sym == c.XKB_KEY_F)) {
+                    f.in_repl = false;
+                    return;
+                }
+                if (m.ctrl and (sym == c.XKB_KEY_g or sym == c.XKB_KEY_G)) return a.findStep(if (m.shift) -1 else 1);
+                if (m.ctrl) {
+                    // other shortcuts (save, undo...) still reach the note
+                    f.focus = false;
+                    a.key(sym, utf8, m);
+                    if (a.find) |*f2| f2.focus = true;
+                    return;
+                }
+                if (utf8.len == 0 or utf8[0] < 0x20) return;
+                fld.insert(a.gpa, utf8);
+            },
+        }
+        if (!f.in_repl) a.findRefresh(true);
+    }
+
+    fn findBarRect(a: *App) Rect {
+        const cv = a.canvasRect();
+        const w = @min(a.u(330), cv.w - a.u(24));
+        const rows: f32 = if (a.find.?.replace) 2 else 1;
+        return .{ .x = cv.x + cv.w - w - a.u(14), .y = cv.y + a.headerH() + a.u(6), .w = w, .h = a.u(10) + rows * a.u(28) };
+    }
+
+    /// Buttons: [prev, next, close, replace, all]
+    fn findButtons(a: *App) [5]Rect {
+        const br = a.findBarRect();
+        const b = a.u(24);
+        const y0 = br.y + a.u(5) + (a.u(28) - b) / 2;
+        const y1 = y0 + a.u(28);
+        const xr = br.x + br.w - a.u(6);
+        return .{
+            .{ .x = xr - 3 * b, .y = y0, .w = b, .h = b },
+            .{ .x = xr - 2 * b, .y = y0, .w = b, .h = b },
+            .{ .x = xr - b, .y = y0, .w = b, .h = b },
+            .{ .x = xr - a.u(104), .y = y1, .w = a.u(62), .h = b },
+            .{ .x = xr - a.u(40), .y = y1, .w = a.u(40), .h = b },
+        };
+    }
+
+    fn findClick(a: *App, x: f32, y: f32) bool {
+        const f = &(a.find orelse return false);
+        const br = a.findBarRect();
+        if (!br.contains(x, y)) return false;
+        const bs = a.findButtons();
+        f.focus = true;
+        if (bs[0].contains(x, y)) a.findStep(-1) else if (bs[1].contains(x, y)) a.findStep(1) else if (bs[2].contains(x, y)) a.closeFind() else if (f.replace and bs[3].contains(x, y)) a.replaceOne() else if (f.replace and bs[4].contains(x, y)) a.replaceAll() else {
+            f.in_repl = f.replace and y > br.y + a.u(5) + a.u(28);
+        }
+        a.needs_frame = true;
+        return true;
+    }
+
+    fn drawFindHits(a: *App, v: page_mod.Page.View) void {
+        const f = &(a.find orelse return);
+        if (f.version != a.d.version or f.qlen != f.query.text.items.len) a.findAll(f);
+        if (f.hits.items.len == 0) return;
+        const r = a.r;
+        r.clip(v.clip);
+        defer r.clip(null);
+        var rects: std.ArrayList(Rect) = .empty;
+        defer rects.deinit(a.gpa);
+        // only the hits in view
+        for (f.hits.items, 0..) |h, i| {
+            if (a.page.tops.items[h[0] + 1] < v.y0 or a.page.tops.items[h[0]] > v.y1) continue;
+            rects.clearRetainingCapacity();
+            a.pg().rangeRects(&a.d, h[0], h[1], h[1] + @as(u32, @intCast(f.qlen)), &rects, false);
+            const col = if (i == f.cur) a.th.ink(.accent).alpha(0.45) else a.th.yellow.alpha(if (a.th.paper) 0.35 else 0.25);
+            for (rects.items) |rc| r.rect(v.ox + rc.x - 1, v.oy + rc.y + 1, rc.w + 2, rc.h - 2, col, 3);
+        }
+    }
+
+    fn drawFindBar(a: *App) void {
+        const f = &a.find.?;
+        const r = a.r;
+        const th = &a.th;
+        const br = a.findBarRect();
+        r.shadow(br, th.crust.alpha(0.3), a.u(9), a.u(12));
+        r.border(br, th.mantle, th.surface1.alpha(0.9), 1, a.u(9));
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(11.5);
+        const bs = a.findButtons();
+        const rows = [_]struct { fld: *Field, hint: []const u8, on: bool }{
+            .{ .fld = &f.query, .hint = "Find in note", .on = !f.in_repl },
+            .{ .fld = &f.repl, .hint = "Replace with", .on = f.in_repl },
+        };
+        const nrows: usize = if (f.replace) 2 else 1;
+        for (rows[0..nrows], 0..) |row, i| {
+            const y = br.y + a.u(5) + @as(f32, @floatFromInt(i)) * a.u(28);
+            const field_w = if (i == 0) bs[0].x - br.x - a.u(84) else bs[3].x - br.x - a.u(14);
+            const fr: Rect = .{ .x = br.x + a.u(6), .y = y + a.u(2), .w = field_w, .h = a.u(24) };
+            r.border(fr, th.bg, if (row.on and f.focus) th.ink(.accent).alpha(0.7) else th.surface1.alpha(0.6), 1, a.u(6));
+            const tx = fr.x + a.u(8);
+            const base = fr.y + fr.h / 2 + sz * 0.36;
+            if (row.fld.text.items.len == 0) {
+                _ = a.text(row.hint, tx, base, f_reg, sz, th.dim, fr.w - a.u(12));
+            } else _ = a.text(row.fld.text.items, tx, base, f_reg, sz, th.fg, fr.w - a.u(12));
+            if (row.on and f.focus) {
+                const cw = @min(a.textW(row.fld.text.items[0..row.fld.caret], f_reg, sz), fr.w - a.u(14));
+                r.rect(tx + cw, fr.y + a.u(5), 1.5, fr.h - a.u(10), th.fg, 0);
+            }
+            if (i == 0) {
+                var cb: [32]u8 = undefined;
+                const n = f.hits.items.len;
+                const label = if (f.query.text.items.len == 0) "" else if (n == 0) "No matches" else std.fmt.bufPrint(&cb, "{d} of {d}", .{ @min(f.cur + 1, n), n }) catch "";
+                const lw = a.textW(label, f_reg, a.u(10.5));
+                _ = a.text(label, bs[0].x - a.u(6) - lw, base, f_reg, a.u(10.5), if (n == 0) th.red else th.dim, null);
+            }
+        }
+        // prev, next, close: chevrons and a cross, drawn as ink
+        const glyphs = [_][]const u8{ "‹", "›", "×" };
+        for (glyphs, 0..) |g, i| {
+            const rc = bs[i];
+            if (a.hover(rc)) r.rectR(rc, th.surface.alpha(0.9), a.u(6));
+            const gw = a.textW(g, f_med, a.u(15));
+            _ = a.text(g, rc.x + (rc.w - gw) / 2, rc.y + rc.h / 2 + a.u(5), f_med, a.u(15), th.subtext, null);
+        }
+        if (f.replace) {
+            const names = [_][]const u8{ "Replace", "All" };
+            for (names, 0..) |nm, k| {
+                const rc = bs[3 + k];
+                r.rectR(rc, if (a.hover(rc)) th.surface1 else th.surface.alpha(0.9), a.u(6));
+                const w = a.textW(nm, f_med, a.u(10.5));
+                _ = a.text(nm, rc.x + (rc.w - w) / 2, rc.y + rc.h / 2 + a.u(10.5) * 0.36, f_med, a.u(10.5), th.fg, null);
+            }
+        }
     }
 
     fn blk(a: *App, i: u32) *doc.Block {
@@ -2721,7 +3806,7 @@ pub const App = struct {
         }
         var next = b.attrs;
         next.checked = false;
-        if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or literal) next = .{};
+        if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or next.kind == .image or literal) next = .{};
         // Enter at the very start of a non-empty block pushes it down instead
         if (pos.off == 0 and b.len() > 0) {
             _ = a.d.insertBlock(pos.block, if (b.attrs.kind.isList()) next else .{}, "") catch return;
@@ -2746,6 +3831,20 @@ pub const App = struct {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
         if (pos.off == 0) {
+            // after a picture: an empty line goes away, else the caret steps onto the picture
+            if (b.attrs.kind == .p and b.attrs.indent == 0 and pos.block > 0 and a.blk(pos.block - 1).attrs.kind == .image) {
+                const prev = pos.block - 1;
+                if (b.len() == 0) a.d.removeBlock(pos.block, a.blk(prev).id, a.pg().tops.items[pos.block] - a.pg().tops.items[prev]) catch return;
+                a.sel = doc.Sel.caret(.{ .block = prev, .off = a.blk(prev).len() });
+                a.changed();
+                return;
+            }
+            // the picture goes; its caption stays as plain text (undo brings the picture back)
+            if (b.attrs.kind == .image) {
+                a.d.setAttrs(pos.block, .{});
+                a.changed();
+                return;
+            }
             // at a block start: drop the block's type first, then join with the block above
             if (b.attrs.kind != .p or b.attrs.indent > 0) {
                 var at = b.attrs;
@@ -3206,6 +4305,13 @@ pub const App = struct {
     /// Pastes text. Text that lekha copied itself comes back with its block types and styles;
     /// anything else arrives as plain text, one block per line (no foreign fonts, ever).
     pub fn paste(a: *App, t: []const u8, plain: bool) void {
+        if (a.find) |*f| if (f.focus) {
+            for (t) |ch| if (ch == '\n') return;
+            (if (f.in_repl) &f.repl else &f.query).insert(a.gpa, t);
+            a.findRefresh(true);
+            a.needs_frame = true;
+            return;
+        };
         if (a.quick) |*q| {
             for (t) |ch| if (ch == '\n') return;
             q.query.insert(a.gpa, t);

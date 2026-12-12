@@ -1,0 +1,42 @@
+# Templates and daily notes
+type Plans\nstuff
+# no templates yet: one is started in Templates
+key ctrl+shift+n
+expectstart 1 Write the template
+key ctrl+a
+type Meeting {{date}}\nOn {{weekday}}, after {{yesterday}}\n{{unknown}} stays
+save
+key ctrl+shift+n
+key Return
+expectstart 0 Meeting 20
+expecttoday 0
+expectstart 1 On
+expect 2 {{unknown}} stays
+expectblocks 3
+# undo cannot take the template text apart
+key ctrl+z
+expectstart 0 Meeting 20
+# today's note: made once, then opened
+key ctrl+shift+d
+expecttoday 0
+expectblocks 2
+type log
+key ctrl+o
+type Plans
+key Return
+expect 0 Plans
+key ctrl+shift+d
+expecttoday 0
+expect 1 log
+key ctrl+n
+type T\nDue
+key ctrl+p
+type Insert today
+key Return
+expectstart 1 Due 20
+key ctrl+End
+type \n
+key ctrl+p
+type Insert today
+key Return
+expectstart 2 20

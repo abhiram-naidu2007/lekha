@@ -34,6 +34,7 @@ pub fn typo(kind: doc.Kind, scale: f32) Typo {
         .h3 => .{ .size = 15 * s, .line = 1.3, .family = .sans, .heading = true, .before = 8 * s, .after = 2 * s },
         .code => .{ .size = 12 * s, .line = 1.5, .family = .mono },
         .chart => .{ .size = 11 * s, .line = 1.45, .family = .mono, .before = 4 * s, .after = 4 * s },
+        .image => .{ .size = 11 * s, .line = 1.4, .family = .sans, .before = 6 * s, .after = 6 * s },
         else => .{ .size = 13 * s, .line = 1.45, .family = .sans },
     };
 }

@@ -1,0 +1,37 @@
+# Find and replace in the note
+type Shopping\nbuy milk and Milk powder\nno MILK today\nbread\n
+key ctrl+f
+type milk
+key Return
+key Escape
+type X
+expect 1 buy milk and X powder
+key ctrl+z
+key ctrl+h
+type oat milk
+key Return
+expect 1 buy milk and oat milk powder
+key ctrl+z
+key Escape
+key End
+key ctrl+h
+key ctrl+BackSpace
+type milk
+key Tab
+key ctrl+BackSpace
+type oat milk
+key Return
+expect 2 no oat milk today
+key ctrl+z
+key ctrl+Return
+expect 1 buy oat milk and oat milk powder
+expect 2 no oat milk today
+key ctrl+z
+expect 2 no MILK today
+key Escape
+key ctrl+f
+key ctrl+BackSpace
+type MILK
+key Escape
+type !
+expect 2 no ! today

@@ -33,6 +33,10 @@ pub const Meta = struct {
     links: []u8 = &.{},
     open_tasks: u32 = 0,
     done_tasks: u32 = 0,
+    /// note.json as last read or written by us (the index trusts a matching file)
+    stamp: sys.Stamp = .{},
+    /// written this session: stamp the file again before the index records it
+    restamp: bool = false,
 
     fn free(m: *Meta, gpa: std.mem.Allocator) void {
         gpa.free(m.dir);
@@ -72,6 +76,13 @@ pub const Store = struct {
     folders: std.ArrayList([]u8) = .empty,
     /// background writer; null writes synchronously (tests, headless runs)
     saver: ?*saver_mod.Saver = null,
+    /// the list changed since the index was written
+    index_dirty: bool = false,
+    /// the index read at start, by note directory (relative to the root)
+    cache: std.StringHashMapUnmanaged(Meta) = .empty,
+    cache_data: []u8 = &.{},
+    /// notes read in full by the last scan (the rest came from the index)
+    parsed: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator, root_override: ?[]const u8) !Store {
         const root = if (root_override) |r| try gpa.dupe(u8, r) else if (sys.getenv("LEKHA_DIR")) |r| try gpa.dupe(u8, r) else blk: {
@@ -85,6 +96,10 @@ pub const Store = struct {
     }
 
     pub fn deinit(s: *Store) void {
+        if (s.index_dirty) {
+            if (s.saver) |sv| sv.flush();
+            s.writeIndex() catch |e| std.log.warn("cannot write the notes index: {s}", .{@errorName(e)});
+        }
         s.clear();
         s.notes.deinit(s.gpa);
         s.folders.deinit(s.gpa);
@@ -100,8 +115,149 @@ pub const Store = struct {
 
     pub fn scan(s: *Store) !void {
         s.clear();
+        s.readIndex();
+        defer s.dropIndex();
         try s.walk("", 0);
         s.sort();
+        // notes read in full this time are cached for the next start
+        if (s.index_dirty) s.writeIndex() catch |e| std.log.warn("cannot write the notes index: {s}", .{@errorName(e)});
+    }
+
+    // ------------------------------------------------------------ index
+    //
+    // .lekha-index in the root keeps every note's list data (title, preview, search text, tags,
+    // links, tasks), so a start reads one file and stats each note.json instead of parsing every
+    // note. A note whose file changed (time or size) is read again. Any doubt: no index.
+
+    const index_magic = "LKIX0001";
+
+    fn indexPath(s: *Store, buf: []u8) ![]u8 {
+        return std.fmt.bufPrint(buf, "{s}/.lekha-index", .{s.root});
+    }
+
+    fn readIndex(s: *Store) void {
+        var pb: [4096]u8 = undefined;
+        const p = s.indexPath(&pb) catch return;
+        const data = sys.readFile(s.gpa, p, 1 << 30) catch return;
+        s.cache_data = data;
+        s.parseIndex() catch {
+            s.dropIndex();
+            s.index_dirty = true;
+        };
+    }
+
+    fn parseIndex(s: *Store) !void {
+        var r: Reader = .{ .data = s.cache_data };
+        if (!std.mem.eql(u8, try r.bytes(index_magic.len), index_magic)) return error.Format;
+        const n = try r.int(u32);
+        try s.cache.ensureTotalCapacity(s.gpa, n);
+        for (0..n) |_| {
+            var m: Meta = .{ .dir = &.{}, .folder = &.{}, .title = &.{}, .preview = &.{}, .search = &.{}, .modified = 0, .created = 0 };
+            m.stamp.mtime_ns = try r.int(i64);
+            m.stamp.size = try r.int(u64);
+            m.modified = try r.int(i64);
+            m.created = try r.int(i64);
+            m.pinned = (try r.int(u8)) != 0;
+            m.strokes = try r.int(u32);
+            m.open_tasks = try r.int(u32);
+            m.done_tasks = try r.int(u32);
+            const rel = try r.str();
+            m.folder = @constCast(try r.str());
+            m.title = @constCast(try r.str());
+            m.preview = @constCast(try r.str());
+            m.search = @constCast(try r.str());
+            m.tags = @constCast(try r.str());
+            m.links = @constCast(try r.str());
+            s.cache.putAssumeCapacity(rel, m);
+        }
+        if (r.i != r.data.len) return error.Format;
+    }
+
+    fn dropIndex(s: *Store) void {
+        s.cache.deinit(s.gpa);
+        s.cache = .empty;
+        s.gpa.free(s.cache_data);
+        s.cache_data = &.{};
+    }
+
+    const Reader = struct {
+        data: []const u8,
+        i: usize = 0,
+        fn bytes(r: *Reader, n: usize) ![]const u8 {
+            if (n > r.data.len - r.i) return error.Format;
+            defer r.i += n;
+            return r.data[r.i .. r.i + n];
+        }
+        fn int(r: *Reader, T: type) !T {
+            return std.mem.readInt(T, (try r.bytes(@sizeOf(T)))[0..@sizeOf(T)], .little);
+        }
+        fn str(r: *Reader) ![]const u8 {
+            return r.bytes(try r.int(u32));
+        }
+    };
+
+    fn writeIndex(s: *Store) !void {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(s.gpa);
+        const W = struct {
+            fn int(o: *std.ArrayList(u8), gpa: std.mem.Allocator, T: type, v: T) !void {
+                var b: [@sizeOf(T)]u8 = undefined;
+                std.mem.writeInt(T, &b, v, .little);
+                try o.appendSlice(gpa, &b);
+            }
+            fn str(o: *std.ArrayList(u8), gpa: std.mem.Allocator, t: []const u8) !void {
+                try int(o, gpa, u32, @intCast(t.len));
+                try o.appendSlice(gpa, t);
+            }
+        };
+        try out.appendSlice(s.gpa, index_magic);
+        try W.int(&out, s.gpa, u32, @intCast(s.notes.items.len));
+        var pb: [4096]u8 = undefined;
+        for (s.notes.items) |*m| {
+            if (m.restamp or m.stamp.size == 0) {
+                const p = std.fmt.bufPrint(&pb, "{s}/note.json", .{m.dir}) catch continue;
+                m.stamp = sys.stamp(p) orelse .{};
+                m.restamp = false;
+            }
+            try W.int(&out, s.gpa, i64, m.stamp.mtime_ns);
+            try W.int(&out, s.gpa, u64, m.stamp.size);
+            try W.int(&out, s.gpa, i64, m.modified);
+            try W.int(&out, s.gpa, i64, m.created);
+            try W.int(&out, s.gpa, u8, @intFromBool(m.pinned));
+            try W.int(&out, s.gpa, u32, m.strokes);
+            try W.int(&out, s.gpa, u32, m.open_tasks);
+            try W.int(&out, s.gpa, u32, m.done_tasks);
+            try W.str(&out, s.gpa, if (m.dir.len > s.root.len) m.dir[s.root.len + 1 ..] else "");
+            try W.str(&out, s.gpa, m.folder);
+            try W.str(&out, s.gpa, m.title);
+            try W.str(&out, s.gpa, m.preview);
+            try W.str(&out, s.gpa, m.search);
+            try W.str(&out, s.gpa, m.tags);
+            try W.str(&out, s.gpa, m.links);
+        }
+        const p = try s.indexPath(&pb);
+        try sys.writeAtomic(p, out.items);
+        s.index_dirty = false;
+    }
+
+    /// The cached list data for a note, when its file is unchanged.
+    fn fromIndex(s: *Store, rel: []const u8, dir: []u8, folder: []const u8) ?Meta {
+        const c_m = s.cache.get(rel) orelse return null;
+        var pb: [4096]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/note.json", .{dir}) catch return null;
+        const st = sys.stamp(p) orelse return null;
+        if (st.mtime_ns != c_m.stamp.mtime_ns or st.size != c_m.stamp.size) return null;
+        if (!std.mem.eql(u8, c_m.folder, folder)) return null;
+        const g = s.gpa;
+        var m = c_m;
+        m.dir = dir;
+        m.folder = g.dupe(u8, c_m.folder) catch return null;
+        m.title = g.dupe(u8, c_m.title) catch return null;
+        m.preview = g.dupe(u8, c_m.preview) catch return null;
+        m.search = g.dupe(u8, c_m.search) catch return null;
+        m.tags = g.dupe(u8, c_m.tags) catch return null;
+        m.links = g.dupe(u8, c_m.links) catch return null;
+        return m;
     }
 
     fn walk(s: *Store, rel: []const u8, depth: u32) !void {
@@ -116,6 +272,12 @@ pub const Store = struct {
             if (std.mem.endsWith(u8, e.name, ".lekha")) {
                 defer s.gpa.free(sub);
                 const dir = try s.join(sub);
+                if (s.fromIndex(sub, dir, rel)) |m| {
+                    try s.notes.append(s.gpa, m);
+                    continue;
+                }
+                s.index_dirty = true;
+                s.parsed += 1;
                 if (s.readMeta(dir, rel)) |m| {
                     try s.notes.append(s.gpa, m);
                 } else |_| s.gpa.free(dir);
@@ -146,12 +308,19 @@ pub const Store = struct {
 
     /// Reads just what the note list needs. `dir` is taken over by the returned Meta.
     fn readMeta(s: *Store, dir: []u8, folder: []const u8) !Meta {
-        var d = try s.load(dir);
+        const p = try std.fmt.allocPrint(s.gpa, "{s}/note.json", .{dir});
+        defer s.gpa.free(p);
+        const st = sys.stamp(p) orelse return error.NotFound;
+        const data = try sys.readFile(s.gpa, p, 64 << 20);
+        defer s.gpa.free(data);
+        var info: Header = .{};
+        var d = try parseFull(s.gpa, data, &info);
         defer d.deinit();
-        var m: Meta = .{ .dir = dir, .folder = try s.gpa.dupe(u8, folder), .title = &.{}, .preview = &.{}, .search = &.{}, .modified = 0, .created = 0 };
+        var m: Meta = .{ .dir = dir, .folder = try s.gpa.dupe(u8, folder), .title = &.{}, .preview = &.{}, .search = &.{}, .modified = 0, .created = 0, .stamp = st };
         errdefer s.gpa.free(m.folder);
         try s.fill(&m, &d);
-        const info = try s.readHeader(dir);
+        // a file changed between the stamp and the read is read again next time
+        if (data.len != st.size) m.stamp = .{};
         m.modified = info.modified;
         m.created = info.created;
         m.pinned = info.pinned;
@@ -234,22 +403,15 @@ pub const Store = struct {
 
     const Header = struct { modified: i64 = 0, created: i64 = 0, pinned: bool = false };
 
-    fn readHeader(s: *Store, dir: []const u8) !Header {
-        const p = try std.fmt.allocPrint(s.gpa, "{s}/note.json", .{dir});
-        defer s.gpa.free(p);
-        const data = try sys.readFile(s.gpa, p, 64 << 20);
-        defer s.gpa.free(data);
-        const v = try std.json.parseFromSlice(std.json.Value, s.gpa, data, .{});
-        defer v.deinit();
+    fn readHeader(obj: std.json.ObjectMap) Header {
         var h: Header = .{};
-        if (v.value != .object) return h;
-        if (v.value.object.get("modified")) |x| if (x == .integer) {
+        if (obj.get("modified")) |x| if (x == .integer) {
             h.modified = x.integer;
         };
-        if (v.value.object.get("created")) |x| if (x == .integer) {
+        if (obj.get("created")) |x| if (x == .integer) {
             h.created = x.integer;
         };
-        if (v.value.object.get("pinned")) |x| if (x == .bool) {
+        if (obj.get("pinned")) |x| if (x == .bool) {
             h.pinned = x.bool;
         };
         return h;
@@ -266,12 +428,18 @@ pub const Store = struct {
     }
 
     pub fn parse(gpa: std.mem.Allocator, data: []const u8) !doc.Doc {
+        return parseFull(gpa, data, null);
+    }
+
+    /// The document and (when asked) the header fields, in one pass over the JSON.
+    pub fn parseFull(gpa: std.mem.Allocator, data: []const u8, header: ?*Header) !doc.Doc {
         const v = try std.json.parseFromSlice(std.json.Value, gpa, data, .{});
         defer v.deinit();
         var d = doc.Doc.init(gpa);
         errdefer d.deinit();
         if (v.value != .object) return error.Format;
         const obj = v.value.object;
+        if (header) |h| h.* = readHeader(obj);
         if (obj.get("blocks")) |bs| if (bs == .array) for (bs.array.items) |bv| {
             if (bv != .object) continue;
             const bo = bv.object;
@@ -285,6 +453,7 @@ pub const Store = struct {
             if (bo.get("checked")) |k| if (k == .bool) {
                 b.attrs.checked = k.bool;
             };
+            if (b.attrs.kind == .image) b.attrs.media = hexId(bo.get("media")) orelse 0;
             const text = if (bo.get("text")) |t| (if (t == .string) t.string else "") else "";
             // only valid UTF-8 enters the document
             if (std.unicode.utf8ValidateSlice(text)) try b.text.appendSlice(gpa, text);
@@ -359,6 +528,7 @@ pub const Store = struct {
             try w.fmt("\"id\": \"{x:0>16}\", \"kind\": \"{s}\"", .{ b.id, @tagName(b.attrs.kind) });
             if (b.attrs.indent > 0) try w.fmt(", \"indent\": {d}", .{b.attrs.indent});
             if (b.attrs.kind == .check) try w.fmt(", \"checked\": {s}", .{if (b.attrs.checked) "true" else "false"});
+            if (b.attrs.kind == .image) try w.fmt(", \"media\": \"{x:0>16}\"", .{b.attrs.media});
             try w.raw(", \"text\": ");
             try w.string(b.text.items);
             // style runs [start, end, bits]
@@ -449,6 +619,8 @@ pub const Store = struct {
         }
         d.saved_version = d.version;
         m.modified = now;
+        m.restamp = true;
+        s.index_dirty = true;
         if (m.created == 0) m.created = now;
         try s.fill(m, d);
         return index;
@@ -496,7 +668,9 @@ pub const Store = struct {
             m.free(s.gpa);
             return e;
         };
+        m.restamp = true;
         try s.notes.insert(s.gpa, 0, m);
+        s.index_dirty = true;
         return 0;
     }
 
@@ -514,6 +688,7 @@ pub const Store = struct {
         try sys.rename(m.dir, dest);
         var gone = s.notes.orderedRemove(index);
         gone.free(s.gpa);
+        s.index_dirty = true;
     }
 
     pub fn createFolder(s: *Store, name: []const u8) !void {
@@ -620,6 +795,60 @@ pub const Store = struct {
         return false;
     }
 };
+
+test "the index serves unchanged notes and rereads changed ones" {
+    const gpa = std.testing.allocator;
+    var rb: [128]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/lekha-index-test-{x}", .{sys.newId()});
+    defer {
+        var zb: [160]u8 = undefined;
+        const cmd = std.fmt.bufPrintSentinel(&zb, "rm -rf '{s}'", .{root}, 0) catch unreachable;
+        _ = @import("c").system(cmd.ptr);
+    }
+    {
+        var s = try Store.init(gpa, root);
+        defer s.deinit();
+        var d = try doc.Doc.initEmpty(gpa);
+        defer d.deinit();
+        try d.replace(0, 0, 0, "Alpha", 0);
+        _ = try d.insertBlock(1, .{}, "body #tag");
+        const i = try s.create("", &d);
+        _ = try s.save(i, &d);
+    }
+    {
+        var s = try Store.init(gpa, root);
+        defer s.deinit();
+        try std.testing.expectEqual(@as(u32, 0), s.parsed);
+        try std.testing.expectEqualStrings("Alpha", s.notes.items[0].title);
+        try std.testing.expectEqualStrings("#tag\n", s.notes.items[0].tags);
+        try std.testing.expect(std.mem.endsWith(u8, s.notes.items[0].dir, "/Alpha.lekha"));
+    }
+    // changed behind our back: read again
+    {
+        var pb: [256]u8 = undefined;
+        const p = try std.fmt.bufPrint(&pb, "{s}/Alpha.lekha/note.json", .{root});
+        try sys.writeAtomic(p, "{\"lekha\": 1, \"modified\": 5, \"blocks\": [{\"kind\": \"p\", \"text\": \"Beta!\"}]}");
+        var s = try Store.init(gpa, root);
+        defer s.deinit();
+        try std.testing.expectEqual(@as(u32, 1), s.parsed);
+        try std.testing.expectEqualStrings("Beta!", s.notes.items[0].title);
+    }
+    // a broken index is ignored
+    {
+        var pb: [256]u8 = undefined;
+        const p = try std.fmt.bufPrint(&pb, "{s}/.lekha-index", .{root});
+        try sys.writeAtomic(p, "LKIX0001\xff\xff");
+        var s = try Store.init(gpa, root);
+        defer s.deinit();
+        try std.testing.expectEqual(@as(u32, 1), s.parsed);
+        try std.testing.expectEqualStrings("Beta!", s.notes.items[0].title);
+    }
+    {
+        var s = try Store.init(gpa, root);
+        defer s.deinit();
+        try std.testing.expectEqual(@as(u32, 0), s.parsed);
+    }
+}
 
 test "search operators" {
     var m: Meta = .{ .dir = &.{}, .folder = @constCast("Work/Lab"), .title = @constCast("Field trip"), .preview = &.{}, .search = @constCast("field trip\nbus at 9 #travel/school"), .modified = 0, .created = 0, .tags = @constCast("#travel/school\n"), .open_tasks = 1 };

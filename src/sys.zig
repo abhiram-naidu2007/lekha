@@ -140,6 +140,16 @@ pub fn isDir(path: []const u8) bool {
     return (st.st_mode & c.S_IFMT) == c.S_IFDIR;
 }
 
+pub const Stamp = struct { mtime_ns: i64 = 0, size: u64 = 0 };
+
+/// A file's change time and size (what tells a cached copy is still good).
+pub fn stamp(path: []const u8) ?Stamp {
+    var pz: PathZ = .{};
+    var st: c.struct_stat = undefined;
+    if (c.stat(pz.of(path) catch return null, &st) != 0) return null;
+    return .{ .mtime_ns = @as(i64, st.st_mtim.tv_sec) * std.time.ns_per_s + st.st_mtim.tv_nsec, .size = @intCast(st.st_size) };
+}
+
 pub fn exists(path: []const u8) bool {
     var pz: PathZ = .{};
     return c.access(pz.of(path) catch return false, c.F_OK) == 0;

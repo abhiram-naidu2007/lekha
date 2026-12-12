@@ -10,6 +10,7 @@
 //! uploaded once when the stroke ends and drawn by the GPU at any zoom without re-rendering.
 const std = @import("std");
 const doc = @import("doc.zig");
+const sys = @import("sys.zig");
 
 pub const Builder = struct {
     gpa: std.mem.Allocator,
@@ -18,6 +19,9 @@ pub const Builder = struct {
     origin: [2]f32 = .{ 0, 0 },
     last_raw: [2]f32 = .{ 0, 0 },
     smooth: [2]f32 = .{ 0, 0 },
+    /// 1-euro filter state: the smoothed speed and the last event time
+    speed: f32 = 0,
+    last_ns: i64 = 0,
     pressure: f32 = 0.5,
     has_pressure: bool = false,
     width: f32 = 2.2,
@@ -29,6 +33,8 @@ pub const Builder = struct {
         b.origin = .{ x, y };
         b.last_raw = .{ x, y };
         b.smooth = .{ x, y };
+        b.speed = 0;
+        b.last_ns = sys.nowNs();
         b.has_pressure = p != null;
         b.pressure = p orelse 0.5;
         b.width = width;
@@ -44,8 +50,15 @@ pub const Builder = struct {
         const dist = @sqrt(dx * dx + dy * dy);
         if (dist < 0.5) return;
         b.last_raw = .{ x, y };
-        // streamline: pens move 60 % of the way, the mouse 45 % (it shakes more)
-        const t: f32 = if (b.has_pressure) 0.6 else 0.45;
+        // 1-euro filter (Casiez et al.): slow hands get heavy smoothing (no jitter), fast
+        // ones almost none (no lag). Events that arrive together count as 4 ms apart.
+        const now = sys.nowNs();
+        const dt = std.math.clamp(@as(f32, @floatFromInt(now - b.last_ns)) / 1e9, 0.004, 0.05);
+        b.last_ns = now;
+        b.speed += (dist / dt - b.speed) * alpha(1.0, dt);
+        const min_hz: f32 = if (b.has_pressure) 3.0 else 2.0;
+        const beta: f32 = if (b.has_pressure) 0.03 else 0.02;
+        const t = alpha(min_hz + beta * b.speed, dt);
         b.smooth[0] += (x - b.smooth[0]) * t;
         b.smooth[1] += (y - b.smooth[1]) * t;
         if (p) |pr| {
@@ -76,6 +89,34 @@ pub const Builder = struct {
         b.points.deinit(b.gpa);
     }
 };
+
+/// Smoothing factor of a low-pass filter with cutoff `hz` for a step of `dt` seconds.
+fn alpha(hz: f32, dt: f32) f32 {
+    const tau = 1.0 / (2.0 * std.math.pi * hz);
+    return 1.0 / (1.0 + tau / dt);
+}
+
+test "1-euro smoothing: steady at rest, close behind a fast pen" {
+    // slow: a jittery pen held near one spot stays near its average
+    var b: Builder = .{ .gpa = std.testing.allocator };
+    defer b.deinit();
+    b.start(100, 100, 0.5, 2, .pen);
+    var k: usize = 0;
+    while (k < 40) : (k += 1) {
+        b.last_ns -= 8 * std.time.ns_per_ms;
+        const j: f32 = if (k % 2 == 0) 1.5 else -1.5;
+        b.add(100 + j, 100 - j, 0.5);
+    }
+    try std.testing.expect(@abs(b.smooth[0] - 100) < 0.6);
+    // fast: a quick straight sweep stays within a few pixels of the pen
+    b.start(0, 0, 0.5, 2, .pen);
+    k = 0;
+    while (k < 30) : (k += 1) {
+        b.last_ns -= 8 * std.time.ns_per_ms;
+        b.add(@as(f32, @floatFromInt(k + 1)) * 20, 0, 0.5);
+    }
+    try std.testing.expect(30 * 20 - b.smooth[0] < 12);
+}
 
 /// Pressure to width factor: a soft curve with a floor, so light touches still leave a line.
 fn curve(p: f32) f32 {

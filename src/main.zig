@@ -25,6 +25,7 @@ pub const fuzzy = @import("fuzzy.zig");
 pub const graph = @import("graph.zig");
 pub const chart = @import("chart.zig");
 pub const shapes = @import("shapes.zig");
+pub const images = @import("images.zig");
 
 fn usage() noreturn {
     std.debug.print("usage: lekha [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
@@ -197,6 +198,31 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 _ = a.tick(sys.nowMs());
                 a.penUp();
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "pastepng") and nn >= 2) {
+                // pastepng W H: a generated picture, as if pasted from the clipboard
+                const pw: u32 = @intFromFloat(nums[0]);
+                const ph: u32 = @intFromFloat(nums[1]);
+                const px = try gpa.alloc(u8, pw * ph * 4);
+                defer gpa.free(px);
+                for (0..ph) |yy| for (0..pw) |xx| {
+                    const i = (yy * pw + xx) * 4;
+                    px[i] = @intCast(xx * 255 / pw);
+                    px[i + 1] = @intCast(yy * 255 / ph);
+                    px[i + 2] = 180;
+                    px[i + 3] = 255;
+                };
+                var img: c.png_image = std.mem.zeroes(c.png_image);
+                img.version = c.PNG_IMAGE_VERSION;
+                img.width = pw;
+                img.height = ph;
+                img.format = c.PNG_FORMAT_RGBA;
+                var size: c.png_alloc_size_t = 0;
+                if (c.png_image_write_to_memory(&img, null, &size, 0, px.ptr, 0, null) == 0) fail(ln_no, "png size", "");
+                const mem = try gpa.alloc(u8, size);
+                defer gpa.free(mem);
+                if (c.png_image_write_to_memory(&img, mem.ptr, &size, 0, px.ptr, 0, null) == 0) fail(ln_no, "png write", "");
+                a.pasteImage(mem[0..size]);
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "scroll") and nn >= 1) {
                 a.scrollBy(0, nums[0], false);
                 settle(a, w, h, scale);
@@ -275,6 +301,26 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     a.saveNow();
                 }
                 a.refilterPub();
+            } else if (std.mem.eql(u8, cmd, "benchink") and nn >= 2) {
+                // benchink N DX: N scattered pen strokes, then eraser probes over them (shifted DX: misses)
+                const count: u32 = @intFromFloat(nums[0]);
+                var pts: [24]doc.Point = undefined;
+                var rng = std.Random.DefaultPrng.init(7);
+                const rnd = rng.random();
+                a.d.begin(a.sel, .other);
+                for (0..count) |_| {
+                    const ox = rnd.float(f32) * 700;
+                    const oy = rnd.float(f32) * 6000;
+                    for (&pts, 0..) |*q, k| q.* = .{ .x = @as(f32, @floatFromInt(k)) * 3, .y = rnd.float(f32) * 20, .p = 0.6 };
+                    try a.d.addStroke(.{ .id = sys.newId(), .block = a.d.blocks.items[0].id, .x = ox, .y = oy, .tool = .pen, .color = .ink, .width = 2.2, .points = &pts });
+                }
+                a.d.commit(a.sel);
+                settle(a, w, h, scale);
+                const probes: u32 = 2000;
+                const t0 = nowNs();
+                for (0..probes) |k| a.benchErase(@as(f32, @floatFromInt(k % 700)) + nums[1], @as(f32, @floatFromInt((k * 37) % 6000)));
+                const per = @as(f64, @floatFromInt(nowNs() - t0)) / 1e3 / probes;
+                std.debug.print("benchink: {d} strokes, eraser probe {d:.1} us\n", .{ a.d.strokes.items.len, per });
             } else if (std.mem.eql(u8, cmd, "benchgraph") and nn >= 1) {
                 // benchgraph N: N frames of the graph view (from a cold layout), hovering the middle
                 a.run(.graph);
@@ -390,6 +436,34 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const want: usize = @intFromFloat(nums[0]);
                 if (a.d.strokes.items.len != want) {
                     std.log.err("script line {d}: {d} strokes, expected {d}", .{ ln_no, a.d.strokes.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expecttoday") and nn >= 1) {
+                // expecttoday B: block B holds today's date (YYYY-MM-DD)
+                const bi: usize = @intFromFloat(nums[0]);
+                var t: c.time_t = @intCast(@divTrunc(sys.wallMs(), 1000));
+                var tm: c.struct_tm = undefined;
+                _ = c.localtime_r(&t, &tm);
+                var buf: [16]u8 = undefined;
+                const n = c.strftime(&buf, buf.len, "%Y-%m-%d", &tm);
+                if (bi >= a.d.blocks.items.len or std.mem.indexOf(u8, a.d.blocks.items[bi].text.items, buf[0..n]) == null) {
+                    std.log.err("script line {d}: block {d} lacks today's date {s}", .{ ln_no, bi, buf[0..n] });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectinksel") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.ink_sel.items.len != want) {
+                    std.log.err("script line {d}: {d} strokes chosen, expected {d}", .{ ln_no, a.ink_sel.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectcolor") and nn >= 1) {
+                // expectcolor I: stroke I has palette colour index (ink red orange yellow green blue purple)
+                const i: usize = @intFromFloat(nums[0]);
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                _ = it.next();
+                const want = it.next() orelse "";
+                if (i >= a.d.strokes.items.len or !std.mem.eql(u8, @tagName(a.d.strokes.items[i].color), want)) {
+                    std.log.err("script line {d}: stroke {d} colour is not {s}", .{ ln_no, i, want });
                     std.process.exit(1);
                 }
             } else fail(ln_no, "unknown command", cmd);

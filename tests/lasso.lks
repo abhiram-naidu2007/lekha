@@ -1,0 +1,49 @@
+# Lasso: choose ink, move, nudge, recolor, copy, paste, duplicate, cut, delete, undo
+type Sketch\n
+pen 450 300 500 290 550 310
+pen 450 450 500 440 550 460
+expectstrokes 2
+key alt+l
+# a loop around the first stroke only
+drag 420 260 600 260 600 350 420 350 420 262
+expectinksel 1
+# drag it down by 200
+drag 500 290 500 390 500 490
+expectinksel 1
+# a loop where it was finds nothing now
+drag 420 260 600 260 600 350 420 350 420 262
+expectinksel 0
+# a loop where it went finds both
+drag 420 420 600 420 600 540 420 540 420 422
+expectinksel 2
+key ctrl+z
+drag 420 260 600 260 600 350 420 350 420 262
+expectinksel 1
+# copy and paste: a new stroke, chosen
+key ctrl+c
+key ctrl+v
+expectstrokes 3
+expectinksel 1
+key ctrl+d
+expectstrokes 4
+key Delete
+expectstrokes 3
+key ctrl+a
+expectinksel 3
+key ctrl+x
+expectstrokes 0
+key ctrl+v
+expectstrokes 3
+key ctrl+z
+key ctrl+z
+expectstrokes 3
+# tap a stroke to choose it; Escape lets go
+click 500 441
+expectinksel 1
+# a colour recolors the chosen ink
+click 869 740
+expectinksel 1
+expectcolor 2 blue
+key Escape
+expectinksel 0
+key Escape

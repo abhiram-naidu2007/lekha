@@ -10,6 +10,7 @@ const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 const tags = @import("tags.zig");
 const chart = @import("chart.zig");
+const images = @import("images.zig");
 
 pub const Page = struct {
     gpa: std.mem.Allocator,
@@ -33,6 +34,9 @@ pub const Page = struct {
     /// notebook data for "calendar notes" and friends (owned by the app)
     vault: ?*const chart.Vault = null,
     vault_gen: u32 = 0,
+    /// pictures of the open note (owned by the app), and the note's directory
+    images: ?*images.Images = null,
+    dir: []const u8 = "",
 
     pub fn deinit(p: *Page) void {
         var it = p.layouts.valueIterator();
@@ -62,6 +66,23 @@ pub const Page = struct {
         const vg = if (p.vault) |v| v.gen else 0;
         if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1) return;
         p.update(eng, d, width, scale);
+    }
+
+    /// How big a picture shows: its own pixels, never wider than the column.
+    pub fn imageSize(p: *Page, b: *const doc.Block) [2]f32 {
+        const s = p.scale * layout.pt_px;
+        const ims = p.images orelse return .{ p.width, 60 * s };
+        const img = ims.get(p.dir, b.attrs.media);
+        if (img.failed or img.w == 0) return .{ p.width, 60 * s };
+        const w = @min(@as(f32, @floatFromInt(img.w)), p.width);
+        return .{ w, w * @as(f32, @floatFromInt(img.h)) / @as(f32, @floatFromInt(img.w)) };
+    }
+
+    /// The picture's box in page coordinates.
+    pub fn imageRect(p: *Page, d: *const doc.Doc, bi: u32) gl.Rect {
+        const b = &d.blocks.items[bi];
+        const sz = p.imageSize(b);
+        return .{ .x = 0, .y = p.tops.items[bi] + p.lay(b).typo.before, .w = sz[0], .h = sz[1] };
     }
 
     /// Width of a chart inside a chart block.
@@ -140,6 +161,7 @@ pub const Page = struct {
                 }
                 lead = ch.height(p.chartW(b), scale * layout.pt_px) + 14 * scale * layout.pt_px;
             }
+            if (b.attrs.kind == .image) lead = p.imageSize(b)[1] + 6 * scale * layout.pt_px;
             eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead) catch {};
             p.tops.append(p.gpa, y) catch {};
             p.index.putAssumeCapacity(b.id, @intCast(bi));
@@ -343,6 +365,20 @@ pub const Page = struct {
             },
             .quote => r.rect(x + indent + 2 * s, y + first.y + 2, 3 * p.scale, l.height - t.before - t.after - 4, th.ink(.accent).alpha(0.7), 1.5 * p.scale),
             .code => r.rect(x + indent, y + t.before - 4 * s, p.width - indent, l.height - t.before - t.after + 8 * s, th.surface.alpha(0.85), 6 * s),
+            .image => {
+                const ims = p.images orelse return;
+                const img = ims.get(p.dir, b.attrs.media);
+                const rc = p.imageRect(d, bi);
+                const sr: gl.Rect = .{ .x = x + rc.x, .y = v.oy + rc.y, .w = rc.w, .h = rc.h };
+                if (img.failed or img.tex == 0) {
+                    r.border(sr, th.surface.alpha(0.6), th.surface1, 1, 8 * s);
+                    var line: font.Line = .{};
+                    defer line.deinit(p.gpa);
+                    line.set(fonts, "Picture missing", fonts.fileFor(.sans, .{}, false), 11 * s);
+                    fonts.draw(r, line.glyphs.items, sr.x + (sr.w - line.width) / 2, sr.y + sr.h / 2 + 4 * s, th.dim);
+                } else r.imageQuad(sr, img.tex, 8 * s, 1);
+                fg = th.subtext;
+            },
             .chart => {
                 // a card: the chart on top, its data below on a tinted band
                 const card: gl.Rect = .{ .x = x + indent, .y = y + t.before - 2 * s, .w = p.width - indent, .h = l.height - t.before - t.after + 6 * s };

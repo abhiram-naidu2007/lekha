@@ -31,6 +31,8 @@ pub const Kind = enum(u8) {
     code,
     /// data that draws itself as a chart (see chart.zig)
     chart,
+    /// a picture (attrs.media names the file); the text is its caption
+    image,
 
     pub fn isList(k: Kind) bool {
         return k == .bullet or k == .number or k == .check;
@@ -44,6 +46,8 @@ pub const Attrs = struct {
     kind: Kind = .p,
     indent: u8 = 0,
     checked: bool = false,
+    /// image blocks: the picture's file id ("<id>.png" in the note's directory)
+    media: u64 = 0,
 };
 
 pub const Block = struct {
@@ -194,6 +198,14 @@ pub const Doc = struct {
         for (d.redo.items) |*t| freeTxn(d.gpa, t);
         d.undo.deinit(d.gpa);
         d.redo.deinit(d.gpa);
+    }
+
+    /// Drops undo and redo (a document just made from a template starts clean).
+    pub fn forgetHistory(d: *Doc) void {
+        for (d.undo.items) |*t| freeTxn(d.gpa, t);
+        for (d.redo.items) |*t| freeTxn(d.gpa, t);
+        d.undo.clearRetainingCapacity();
+        d.redo.clearRetainingCapacity();
     }
 
     pub fn dirty(d: *const Doc) bool {
@@ -452,6 +464,18 @@ pub const Doc = struct {
         var copy = s;
         copy.points = try d.gpa.dupe(Point, s.points);
         d.apply(.{ .add_stroke = .{ .stroke = copy } });
+    }
+
+    /// Moves stroke `i` (pinned to `block`, origin (x, y) relative to it).
+    pub fn pinStroke(d: *Doc, i: usize, block: u64, x: f32, y: f32) void {
+        const s = d.strokes.items[i];
+        d.apply(.{ .pin = .{ .id = s.id, .old_block = s.block, .old_x = s.x, .old_y = s.y, .new_block = block, .new_x = x, .new_y = y } });
+    }
+
+    /// A stroke as data (its points borrowed).
+    pub fn savedOf(d: *const Doc, i: usize) SavedStroke {
+        const s = d.strokes.items[i];
+        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points };
     }
 
     pub fn deleteStroke(d: *Doc, i: usize) !void {

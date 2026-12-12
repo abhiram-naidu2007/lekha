@@ -58,6 +58,8 @@ const Offer = struct {
     proxy: *c.struct_wl_data_offer,
     utf8: bool = false,
     plain: bool = false,
+    png: bool = false,
+    uris: bool = false,
 };
 
 pub const Win = struct {
@@ -90,6 +92,8 @@ pub const Win = struct {
     source_text: ?[]u8 = null,
     selection: ?*Offer = null,
     dnd: ?*Offer = null,
+    dnd_x: f32 = 0,
+    dnd_y: f32 = 0,
 
     xkb: ?*c.struct_xkb_context = null,
     keymap: ?*c.struct_xkb_keymap = null,
@@ -302,6 +306,7 @@ fn setCursor(w: *Win) void {
         .text => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT,
         .pointer => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
         .crosshair => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR,
+        .move => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE,
     };
     if (shape == w.cursor_shape or w.pointer_serial == 0) return;
     w.cursor_shape = shape;
@@ -473,6 +478,8 @@ fn press(w: *Win, code: u32, fresh: bool) void {
     const m = w.mods;
     // clipboard keys belong to the window system
     if ((m.ctrl and (sym == c.XKB_KEY_v or sym == c.XKB_KEY_V)) or (m.shift and sym == c.XKB_KEY_Insert)) {
+        // copied ink pastes as ink while the lasso is out
+        if (w.a.pasteInk()) return;
         // Ctrl+Shift+V: plain text, whatever was copied
         paste(w, m.ctrl and m.shift);
         return;
@@ -567,6 +574,8 @@ const DataOffer = struct {
         const mime = std.mem.span(mime_c);
         if (std.mem.eql(u8, mime, "text/plain;charset=utf-8")) o.utf8 = true;
         if (std.mem.eql(u8, mime, "text/plain") or std.mem.eql(u8, mime, "UTF8_STRING")) o.plain = true;
+        if (std.mem.eql(u8, mime, "image/png")) o.png = true;
+        if (std.mem.eql(u8, mime, "text/uri-list")) o.uris = true;
     }
 };
 const offer_listener = listener(c.struct_wl_data_offer_listener, DataOffer);
@@ -587,12 +596,42 @@ const DataDevice = struct {
         o.* = .{ .proxy = id.? };
         _ = c.wl_data_offer_add_listener(id, &offer_listener, o);
     }
-    pub fn enter(data: ?*anyopaque, _: ?*c.struct_wl_data_device, _: u32, _: ?*c.struct_wl_surface, _: c.wl_fixed_t, _: c.wl_fixed_t, id: ?*c.struct_wl_data_offer) callconv(.c) void {
+    pub fn enter(data: ?*anyopaque, _: ?*c.struct_wl_data_device, serial: u32, _: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t, id: ?*c.struct_wl_data_offer) callconv(.c) void {
         const w = win(data);
-        // drag and drop arrives in P2 (images); refuse for now
+        // files (and pictures) may be dropped in; anything else is refused
         dropOffer(w, w.dnd);
         w.dnd = if (id) |p| @ptrCast(@alignCast(c.wl_data_offer_get_user_data(p))) else null;
-        if (id) |p| c.wl_data_offer_accept(p, 0, null);
+        w.dnd_x = fixed(x) * w.scale;
+        w.dnd_y = fixed(y) * w.scale;
+        const p = id orelse return;
+        const o = w.dnd.?;
+        const mime: [*c]const u8 = if (o.uris) "text/uri-list" else if (o.png) "image/png" else null;
+        c.wl_data_offer_accept(p, serial, mime);
+        if (mime != null and c.wl_data_offer_get_version(p) >= 3) c.wl_data_offer_set_actions(p, c.WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, c.WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    }
+    pub fn motion(data: ?*anyopaque, _: ?*c.struct_wl_data_device, _: u32, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
+        const w = win(data);
+        w.dnd_x = fixed(x) * w.scale;
+        w.dnd_y = fixed(y) * w.scale;
+    }
+    pub fn drop(data: ?*anyopaque, _: ?*c.struct_wl_data_device) callconv(.c) void {
+        const w = win(data);
+        const o = w.dnd orelse return;
+        if (o.uris) {
+            if (receive(w, o, "text/uri-list", 1 << 20, 1500)) |list| {
+                defer w.gpa.free(list);
+                w.a.dropFiles(list, w.dnd_x, w.dnd_y);
+            }
+        } else if (o.png) {
+            if (receive(w, o, "image/png", 128 << 20, 4000)) |png| {
+                defer w.gpa.free(png);
+                w.a.pasteImage(png);
+            }
+        }
+        if (c.wl_data_offer_get_version(o.proxy) >= 3) c.wl_data_offer_finish(o.proxy);
+        dropOffer(w, w.dnd);
+        w.dnd = null;
+        w.a.needs_frame = true;
     }
     pub fn leave(data: ?*anyopaque, _: ?*c.struct_wl_data_device) callconv(.c) void {
         const w = win(data);
@@ -654,18 +693,32 @@ fn paste(w: *Win, plain: bool) void {
         return;
     }
     const o = w.selection orelse return;
+    // a picture alone (a screenshot) goes in as a picture; text wins when both are offered
+    if (o.png and !(o.utf8 or o.plain)) {
+        const png = receive(w, o, "image/png", 128 << 20, 4000) orelse return;
+        defer w.gpa.free(png);
+        w.a.pasteImage(png);
+        return;
+    }
     const mime: [*c]const u8 = if (o.utf8) "text/plain;charset=utf-8" else if (o.plain) "text/plain" else return;
+    const t = receive(w, o, mime, 16 << 20, 1500) orelse return;
+    defer w.gpa.free(t);
+    w.a.paste(t, plain);
+}
+
+/// Reads an offer's data in one MIME type (owned by the caller).
+fn receive(w: *Win, o: *Offer, mime: [*c]const u8, max: usize, wait_ms: i64) ?[]u8 {
     var fds: [2]i32 = undefined;
-    if (c.pipe2(&fds, c.O_CLOEXEC) != 0) return;
+    if (c.pipe2(&fds, c.O_CLOEXEC) != 0) return null;
     c.wl_data_offer_receive(o.proxy, mime, fds[1]);
     _ = c.close(fds[1]);
     _ = c.wl_display_flush(w.display);
     defer _ = c.close(fds[0]);
     var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(w.gpa);
-    var buf: [16384]u8 = undefined;
-    const deadline = sys.nowMs() + 1500;
-    while (out.items.len < 16 << 20) {
+    errdefer out.deinit(w.gpa);
+    var buf: [65536]u8 = undefined;
+    const deadline = sys.nowMs() + wait_ms;
+    while (out.items.len < max) {
         var pfd = [_]c.struct_pollfd{.{ .fd = fds[0], .events = c.POLLIN, .revents = 0 }};
         const left = deadline - sys.nowMs();
         if (left <= 0 or c.poll(&pfd, 1, @intCast(left)) <= 0) break;
@@ -673,7 +726,7 @@ fn paste(w: *Win, plain: bool) void {
         if (n <= 0) break;
         out.appendSlice(w.gpa, buf[0..@intCast(n)]) catch break;
     }
-    w.a.paste(out.items, plain);
+    return out.toOwnedSlice(w.gpa) catch null;
 }
 
 // ---------------------------------------------------------------- main loop

@@ -1,0 +1,39 @@
+# Pictures: paste, caption, keep writing below, remove and undo
+type Trip photos\nbefore the picture
+pastepng 900 300
+expectkind 2 image
+expectblocks 4
+type after it
+expect 3 after it
+key Up
+key Home
+type Sunset over the bay
+expectkind 2 image
+expect 2 Sunset over the bay
+save
+# Backspace at the start of the next line steps onto the picture
+key Down
+key Home
+key BackSpace
+expectkind 2 image
+expect 3 after it
+# at the caption's start it removes the picture, keeping the caption
+key Home
+key BackSpace
+expectkind 2 p
+expect 2 Sunset over the bay
+key ctrl+z
+expectkind 2 image
+# an empty line joins back
+key ctrl+End
+type \n
+expectblocks 5
+key BackSpace
+expectblocks 4
+expectkind 2 image
+# a picture pasted into an empty paragraph takes its place
+key ctrl+End
+type \n
+pastepng 40 40
+expectkind 4 image
+expectblocks 6
