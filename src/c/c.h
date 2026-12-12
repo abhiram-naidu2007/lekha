@@ -32,4 +32,5 @@
 #include <locale.h>
 #include <pthread.h>
 #include <dlfcn.h>
+#include <hb-ot.h>
 #include <stdio.h>

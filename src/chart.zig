@@ -17,6 +17,7 @@ const font = @import("font.zig");
 const theme = @import("theme.zig");
 const sys = @import("sys.zig");
 const diagram = @import("diagram.zig");
+const math = @import("math.zig");
 
 const Color = theme.Color;
 
@@ -48,6 +49,7 @@ pub const Type = enum {
     class,
     er,
     state,
+    math,
 
     pub fn label(t: Type) []const u8 {
         return switch (t) {
@@ -78,6 +80,7 @@ pub const Type = enum {
             .class => "Classes",
             .er => "Entities",
             .state => "States",
+            .math => "Maths",
         };
     }
 
@@ -133,6 +136,8 @@ const aliases = [_]struct { word: []const u8, t: Type }{
     .{ .word = "gantt", .t = .gantt },        .{ .word = "class", .t = .class },        .{ .word = "classdiagram", .t = .class },
     .{ .word = "er", .t = .er },              .{ .word = "erdiagram", .t = .er },       .{ .word = "entities", .t = .er },
     .{ .word = "state", .t = .state },        .{ .word = "statediagram", .t = .state }, .{ .word = "statediagram-v2", .t = .state },
+    .{ .word = "math", .t = .math },          .{ .word = "maths", .t = .math },         .{ .word = "latex", .t = .math },
+    .{ .word = "tex", .t = .math },           .{ .word = "katex", .t = .math },         .{ .word = "equation", .t = .math },
 };
 
 /// The type a first-line word names ("gantt", "mindmap", "graph"…), case ignored.
@@ -189,6 +194,9 @@ pub const Chart = struct {
     has_labels: bool = false,
     /// a diagram instead of a data chart (see diagram.zig)
     dg: ?diagram.Diagram = null,
+    /// typeset maths instead of a chart (see math.zig)
+    fx: ?math.Formula = null,
+    fx_src: []const u8 = "",
 
     pub fn init(gpa: std.mem.Allocator) Chart {
         return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -252,6 +260,16 @@ pub const Chart = struct {
                             break;
                         };
                     }
+                }
+                if (ch.spec_len > 0 and ch.spec == .math) {
+                    const nl = std.mem.indexOfScalar(u8, text, '\n');
+                    const tail = std.mem.trim(u8, ln[@min(ln.len, ch.spec_len - (@intFromPtr(ln.ptr) - @intFromPtr(text.ptr)))..], " \t");
+                    const body = if (nl) |k| text[k + 1 ..] else "";
+                    const src = if (tail.len > 0) try std.fmt.allocPrint(al, "{s}\n{s}", .{ tail, body }) else body;
+                    ch.title = "";
+                    ch.fx_src = src;
+                    if (ctx.fonts) |fo| ch.fx = math.layout(al, fo, src, true) catch null;
+                    return;
                 }
                 if (ch.spec_len > 0) {
                     if (ch.spec.diagramKind()) |dk| {
@@ -493,14 +511,26 @@ pub const Chart = struct {
 
     /// The title row: only when there is a title or a legend to show.
     pub fn headH(ch: *const Chart, s: f32) f32 {
-        if (ch.kind == .spark) return 0;
+        if (ch.kind == .spark or ch.kind == .math) return 0;
         if (ch.dg != null) return if (ch.title.len > 0) 24 * s else 4 * s;
         if (ch.title.len > 0 or (ch.names.len > 1 and ch.kind != .heat and ch.kind != .scatter)) return 24 * s;
         return 4 * s;
     }
 
     /// Height of the chart for a content width, in pixels (`s`: pixels per point).
+    pub fn mathSize(ch: *const Chart, width: f32, s: f32) f32 {
+        const want = 15.5 * s;
+        const f = ch.fx orelse return want;
+        if (f.w <= 0) return want;
+        return @min(want, (width - 8 * s) / f.w * math.ref_px);
+    }
+
     pub fn height(ch: *const Chart, width: f32, s: f32) f32 {
+        if (ch.kind == .math) {
+            const f = ch.fx orelse return 40 * s;
+            const k = ch.mathSize(width, s) / math.ref_px;
+            return @max(28 * s, (f.h + f.d) * k + 16 * s);
+        }
         const head = ch.headH(s);
         const rows: f32 = @floatFromInt(@min(ch.rows, 80));
         if (ch.dg) |*dg| return head + dg.height(width, s);
@@ -949,7 +979,7 @@ pub const Painter = struct {
                 x += @min(p.textW(nm, p.file(.regular), 10 * s), 90 * s) + 12 * s;
             };
         }
-        if (hot) {
+        if (hot and ch.kind != .math) {
             const cr = chipRect(ch, area, s);
             const on = p.hovering(cr);
             p.r.border(cr, if (on) th.surface1 else th.bg, th.surface1, 1, 6 * s);
@@ -958,6 +988,16 @@ pub const Painter = struct {
             p.text(name, cr.x + cr.w / 2, cr.y + 13 * s, p.file(.medium), 9.5 * s, if (on) th.fg else th.subtext, 0.5, cr.w);
         }
         const plot: gl.Rect = .{ .x = area.x, .y = area.y + head, .w = area.w, .h = area.h - head };
+        if (ch.kind == .math) {
+            if (ch.fx) |*f| {
+                const sz = ch.mathSize(area.w, s);
+                const k = sz / math.ref_px;
+                const x = area.x + @max(0, (area.w - f.w * k) / 2);
+                const y = area.y + (area.h - (f.h + f.d) * k) / 2 + f.h * k;
+                math.draw(p.r, p.fonts, f, x, y, sz, th.fg, th.ink(.red));
+            } else p.text(if (ch.fx_src.len == 0) "Type maths below in LaTeX, like  e^{i\\pi} + 1 = 0" else "The maths font could not be loaded", plot.x, plot.y + 18 * s, p.file(.regular), 10.5 * s, th.dim, 0, plot.w);
+            return;
+        }
         if (ch.dg) |*dg| {
             diagram.draw(p, dg, plot);
             p.drawTip(clip);
@@ -982,7 +1022,7 @@ pub const Painter = struct {
             .funnel => p.funnel(ch, plot),
             .waterfall => p.waterfall(ch, plot),
             // diagrams are drawn above
-            .flow, .tree, .mind, .seq, .sankey, .timeline, .gantt, .class, .er, .state => {},
+            .flow, .tree, .mind, .seq, .sankey, .timeline, .gantt, .class, .er, .state, .math => {},
         }
         p.drawTip(clip);
     }

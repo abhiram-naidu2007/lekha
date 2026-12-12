@@ -121,6 +121,7 @@ pub const Fonts = struct {
     file_for: std.AutoHashMapUnmanaged(FileKey, u32) = .empty,
     fc_ready: bool = false,
     emoji_file: ?u32 = null,
+    math_file: ?u32 = null,
     /// codepoint -> fallback file (or none)
     fallback: std.AutoHashMapUnmanaged(u32, ?u32) = .empty,
     sized: std.ArrayList(Sized) = .empty,
@@ -572,6 +573,24 @@ pub const Fonts = struct {
             const info = f.files.items[sz.file];
             v.glyphRun(info.path, info.index, sz.size, ids[0..n], xs[0..n], col);
         }
+    }
+
+    pub fn mathFile(f: *Fonts) ?u32 {
+        if (f.math_file) |m| return if (m == std.math.maxInt(u32)) null else m;
+        f.math_file = std.math.maxInt(u32);
+        const data = @embedFile("math_font");
+        var pb: [1024]u8 = undefined;
+        const cache = if (sys.getenv("XDG_CACHE_HOME")) |x| std.fmt.bufPrint(&pb, "{s}/lekha", .{x}) catch return null else std.fmt.bufPrint(&pb, "{s}/.cache/lekha", .{sys.getenv("HOME") orelse "/tmp"}) catch return null;
+        var fb: [1100]u8 = undefined;
+        const path = std.fmt.bufPrint(&fb, "{s}/STIXTwoMath-Regular.otf", .{cache}) catch return null;
+        const st = sys.stamp(path);
+        if (st == null or st.?.size != data.len) {
+            sys.makePath(cache) catch return null;
+            sys.writeAtomic(path, data) catch return null;
+        }
+        const id = f.addFile(path, 0, false) catch return null;
+        f.math_file = id;
+        return id;
     }
 
     pub fn ftLib(f: *Fonts) c.FT_Library {

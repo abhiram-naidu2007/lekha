@@ -54,6 +54,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     mod.addImport("c", tc.createModule());
+    mod.addAnonymousImport("math_font", .{ .root_source_file = b.path("assets/fonts/STIXTwoMath-Regular.otf") });
     mod.addIncludePath(proto_h.dirname());
     for (code) |c| mod.addCSourceFile(.{ .file = c, .flags = &.{"-std=c11"} });
     mod.addCSourceFile(.{ .file = b.path("src/c/icu.c"), .flags = &.{"-std=c11"} });

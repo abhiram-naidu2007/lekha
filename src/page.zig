@@ -182,6 +182,7 @@ pub const Page = struct {
     pub fn chartChip(p: *Page, d: *const doc.Doc, bi: u32, x: f32, y: f32) bool {
         const b = &d.blocks.items[bi];
         const ch = p.charts.getPtr(b.id) orelse return false;
+        if (ch.kind == .math) return false;
         const cr = chart.chipRect(ch, p.chartRect(d, bi), p.scale * layout.pt_px);
         return cr.contains(x, y);
     }
@@ -481,7 +482,8 @@ pub const Page = struct {
             .chart => {
                 // a card: the chart on top, its data below on a tinted band
                 const card: gl.Rect = .{ .x = x + indent, .y = y + t.before - 2 * s, .w = p.width - indent, .h = l.height - t.before - t.after + 6 * s };
-                r.border(card, th.bg, th.surface1.alpha(0.9), 1, 8 * s);
+                const bare = l.fold and if (p.charts.getPtr(b.id)) |ch| ch.kind == .math else false;
+                if (!bare) r.border(card, th.bg, th.surface1.alpha(0.9), 1, 8 * s);
                 // folded: the chart alone; a click on it brings the data back
                 if (l.fold) return;
                 const band_y = y + t.before + l.lead - 4 * s;

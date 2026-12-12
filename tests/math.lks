@@ -1,0 +1,14 @@
+# Maths: $$ starts a block typeset with the bundled STIX Two Math; LaTeX goes in, Markdown export gives $$ back
+type Maths\n
+type $$ x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+expectkind 1 chart
+expectchart 1 math
+key Return
+key Return
+type after
+paste $$\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}$$
+expectkind 3 chart
+expectchart 3 math
+key ctrl+p
+type copy note as markdown
+key Return

@@ -4146,6 +4146,13 @@ pub const App = struct {
     }
 
     /// The note as Markdown (ink is left out: it has no Markdown form).
+    fn mathSource(t: []const u8) ?[]const u8 {
+        var end: usize = 0;
+        while (end < t.len and t[end] != ' ' and t[end] != '\n') end += 1;
+        if (chart_mod.typeOfWord(t[0..end]) != .math) return null;
+        return t[end..];
+    }
+
     fn markdown(a: *App) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(a.gpa);
@@ -4170,7 +4177,7 @@ pub const App = struct {
                     try out.appendSlice(a.gpa, "```\n");
                     in_code = true;
                 },
-                .chart => try out.appendSlice(a.gpa, "```chart\n"),
+                .chart => if (mathSource(b.text.items) == null) try out.appendSlice(a.gpa, "```chart\n"),
                 .image => try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
                 .table => try a.markdownTable(&out, b.text.items),
             }
@@ -4179,8 +4186,14 @@ pub const App = struct {
             } else if (k == .image or k == .table) {
                 // written above
             } else if (k == .chart) {
-                try out.appendSlice(a.gpa, std.mem.trimEnd(u8, b.text.items, "\n"));
-                try out.appendSlice(a.gpa, "\n```");
+                if (mathSource(b.text.items)) |src| {
+                    try out.appendSlice(a.gpa, "$$\n");
+                    try out.appendSlice(a.gpa, std.mem.trim(u8, src, " \n"));
+                    try out.appendSlice(a.gpa, "\n$$");
+                } else {
+                    try out.appendSlice(a.gpa, std.mem.trimEnd(u8, b.text.items, "\n"));
+                    try out.appendSlice(a.gpa, "\n```");
+                }
             } else {
                 // marks open and close where the style bits change
                 const marks = [_]struct { bit: u8, open: []const u8, close: []const u8 }{
@@ -7920,6 +7933,19 @@ pub const App = struct {
             .{ .pre = "> ", .kind = .quote },          .{ .pre = "``` ", .kind = .code },  .{ .pre = "```chart ", .kind = .chart },
             .{ .pre = "```mermaid ", .kind = .chart },
         };
+        if (std.mem.eql(u8, t, "$$ ") and b.attrs.kind != .chart and b.attrs.kind != .code) {
+            a.d.commit(a.sel);
+            a.d.begin(a.sel, .other);
+            a.d.replace(pos.block, 0, 3, "math ", 0) catch return;
+            var at = b.attrs;
+            at.kind = .chart;
+            at.checked = false;
+            a.d.setAttrs(pos.block, at);
+            a.sel = doc.Sel.caret(.{ .block = pos.block, .off = 5 });
+            a.d.commit(a.sel);
+            a.d.begin(a.sel, .other);
+            return;
+        }
         // "```gantt ", "```flow ", "```mind "…: a chart block that keeps its type word
         if (t.len > 4 and std.mem.startsWith(u8, t, "```") and t[t.len - 1] == ' ' and b.attrs.kind != .chart) {
             const w = t[3 .. t.len - 1];
@@ -8887,6 +8913,14 @@ pub const App = struct {
         return null;
     }
 
+    fn mathPaste(t: []const u8) ?[]const u8 {
+        const body = std.mem.trim(u8, t, " \t\r\n");
+        if (body.len < 5) return null;
+        if (std.mem.startsWith(u8, body, "$$") and std.mem.endsWith(u8, body, "$$")) return std.mem.trim(u8, body[2 .. body.len - 2], " \t\r\n");
+        if (std.mem.startsWith(u8, body, "\\[") and std.mem.endsWith(u8, body, "\\]")) return std.mem.trim(u8, body[2 .. body.len - 2], " \t\r\n");
+        return null;
+    }
+
     pub fn paste(a: *App, t: []const u8, plain: bool) void {
         if (a.rewind != null) return;
         if (a.find) |*f| if (f.focus) {
@@ -8925,6 +8959,17 @@ pub const App = struct {
             const b = a.blk(a.sel.head.block);
             if (a.sel.empty() and b.attrs.kind != .code and b.attrs.kind != .chart) {
                 a.makeChart(src);
+                return;
+            }
+        }
+        if (mathPaste(t)) |body| {
+            const b = a.blk(a.sel.head.block);
+            if (a.sel.empty() and b.attrs.kind != .code and b.attrs.kind != .chart) {
+                var mb: std.ArrayList(u8) = .empty;
+                defer mb.deinit(a.gpa);
+                mb.appendSlice(a.gpa, "math ") catch return;
+                mb.appendSlice(a.gpa, body) catch return;
+                a.makeChart(mb.items);
                 return;
             }
         }
