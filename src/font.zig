@@ -96,7 +96,7 @@ const Packer = struct {
         return at;
     }
     fn reset(p: *Packer) void {
-        @memset(p.pixels, 0);
+        if (c.madvise(p.pixels.ptr, p.pixels.len, c.MADV_DONTNEED) != 0) @memset(p.pixels, 0);
         p.x = 1;
         p.y = 1;
         p.row_h = 0;
@@ -137,12 +137,10 @@ pub const Fonts = struct {
         f.* = .{
             .gpa = gpa,
             .lib = lib,
-            .mask = .{ .pixels = try gpa.alloc(u8, n), .bpp = 1 },
-            .rgba = .{ .pixels = try gpa.alloc(u8, n * 4), .bpp = 4 },
+            .mask = .{ .pixels = try std.heap.page_allocator.alloc(u8, n), .bpp = 1 },
+            .rgba = .{ .pixels = try std.heap.page_allocator.alloc(u8, n * 4), .bpp = 4 },
             .buf = c.hb_buffer_create() orelse return error.HarfBuzz,
         };
-        @memset(f.mask.pixels, 0);
-        @memset(f.rgba.pixels, 0);
         _ = c.FcInit();
         try f.findFiles();
         return f;
@@ -477,8 +475,8 @@ pub const Fonts = struct {
         f.glyphs.deinit(f.gpa);
         f.file_for.deinit(f.gpa);
         f.fallback.deinit(f.gpa);
-        f.gpa.free(f.mask.pixels);
-        f.gpa.free(f.rgba.pixels);
+        std.heap.page_allocator.free(f.mask.pixels);
+        std.heap.page_allocator.free(f.rgba.pixels);
         c.hb_buffer_destroy(f.buf);
         _ = c.FT_Done_FreeType(f.lib);
         f.gpa.destroy(f);

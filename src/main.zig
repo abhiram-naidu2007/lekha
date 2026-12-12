@@ -68,6 +68,8 @@ pub fn main(init: std.process.Init) !void {
     try wl.run(gpa);
 }
 
+extern "c" fn malloc_trim(pad: usize) c_int;
+
 fn nextArg(list: []const [:0]const u8, k: *usize) []const u8 {
     k.* += 1;
     if (k.* >= list.len) usage();
@@ -650,6 +652,15 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "expecttablet") and nn >= 2) {
                 if (a.tablet != (nums[0] != 0) or a.sidebar != (nums[1] != 0)) fail(ln_no, "tablet / sidebar state", rest);
+            } else if (std.mem.eql(u8, cmd, "sleepms") and nn >= 1) {
+                _ = c.usleep(@intFromFloat(nums[0] * 1000));
+            } else if (std.mem.eql(u8, cmd, "printmem")) {
+                settle(a, w, h, scale);
+                if (std.mem.indexOf(u8, rest, "trim") != null) _ = malloc_trim(0);
+                const st_data = sys.readFile(gpa, "/proc/self/status", 1 << 16) catch "";
+                defer if (st_data.len > 0) gpa.free(st_data);
+                var it = std.mem.splitScalar(u8, st_data, '\n');
+                while (it.next()) |l| if (std.mem.startsWith(u8, l, "VmRSS") or std.mem.startsWith(u8, l, "RssAnon") or std.mem.startsWith(u8, l, "RssFile") or std.mem.startsWith(u8, l, "VmHWM")) std.debug.print("{s} {s}\n", .{ rest, l });
             } else if (std.mem.eql(u8, cmd, "expectquit")) {
                 if (!a.quit) fail(ln_no, "still running", rest);
             } else if (std.mem.eql(u8, cmd, "expectnotes") and nn >= 1) {

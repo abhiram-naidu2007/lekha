@@ -16,6 +16,8 @@ pub const Error = error{ Egl, Shader, OutOfMemory };
 
 const EGL_PLATFORM_WAYLAND_KHR: c.EGLenum = 0x31D8;
 const EGL_PLATFORM_SURFACELESS_MESA: c.EGLenum = 0x31DD;
+const EGL_PLATFORM_DEVICE_EXT: c.EGLenum = 0x313F;
+const EGL_DRM_RENDER_NODE_FILE_EXT: c.EGLint = 0x3377;
 
 pub const Egl = struct {
     display: c.EGLDisplay,
@@ -26,9 +28,61 @@ pub const Egl = struct {
     samples: c.EGLint = 0,
 
     /// native: the wl_display, or null for an offscreen (surfaceless) context.
+    fn preferMesa() void {
+        if (c.getenv("__EGL_VENDOR_LIBRARY_FILENAMES") != null or c.getenv("__EGL_VENDOR_LIBRARY_DIRS") != null) return;
+        var mesa_gpu = false;
+        var k: u32 = 128;
+        while (k < 136) : (k += 1) {
+            var pb: [64]u8 = undefined;
+            const p = std.fmt.bufPrintSentinel(&pb, "/sys/class/drm/renderD{d}/device/vendor", .{k}, 0) catch continue;
+            const f = c.fopen(p.ptr, "r") orelse continue;
+            defer _ = c.fclose(f);
+            var vb: [16]u8 = undefined;
+            const got = c.fread(&vb, 1, vb.len, f);
+            const v = std.mem.trim(u8, vb[0..got], " \n");
+            if (std.mem.eql(u8, v, "0x8086") or std.mem.eql(u8, v, "0x1002")) mesa_gpu = true;
+        }
+        if (!mesa_gpu) return;
+        const files = [_][:0]const u8{ "/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json" };
+        for (files) |f| if (c.access(f.ptr, c.R_OK) == 0) {
+            _ = c.setenv("__EGL_VENDOR_LIBRARY_FILENAMES", f.ptr, 1);
+            return;
+        };
+    }
+
+    fn bootGpu(node: ?[*:0]const u8) bool {
+        const n = std.mem.span(node orelse return false);
+        const slash = std.mem.lastIndexOfScalar(u8, n, '/') orelse return false;
+        var pb: [128]u8 = undefined;
+        const p = std.fmt.bufPrintSentinel(&pb, "/sys/class/drm{s}/device/boot_vga", .{n[slash..]}, 0) catch return false;
+        const f = c.fopen(p.ptr, "r") orelse return false;
+        defer _ = c.fclose(f);
+        return c.fgetc(f) == '1';
+    }
+
+    fn bootDevice() c.EGLDisplay {
+        const QueryDevices = *const fn (c.EGLint, [*]?*anyopaque, *c.EGLint) callconv(.c) c.EGLBoolean;
+        const QueryString = *const fn (?*anyopaque, c.EGLint) callconv(.c) ?[*:0]const u8;
+        const qd: QueryDevices = @ptrCast(c.eglGetProcAddress("eglQueryDevicesEXT") orelse return c.EGL_NO_DISPLAY);
+        const qs: QueryString = @ptrCast(c.eglGetProcAddress("eglQueryDeviceStringEXT") orelse return c.EGL_NO_DISPLAY);
+        var dev: [8]?*anyopaque = @splat(null);
+        var n: c.EGLint = 0;
+        if (qd(dev.len, &dev, &n) == 0) return c.EGL_NO_DISPLAY;
+        for (dev[0..@intCast(@max(n, 0))]) |d| {
+            if (!bootGpu(qs(d, EGL_DRM_RENDER_NODE_FILE_EXT))) continue;
+            const dpy = c.eglGetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, d, null);
+            if (dpy != c.EGL_NO_DISPLAY and c.eglInitialize(dpy, null, null) != 0) return dpy;
+        }
+        return c.EGL_NO_DISPLAY;
+    }
+
     pub fn init(native: ?*c.struct_wl_display) Error!Egl {
-        const platform = if (native != null) EGL_PLATFORM_WAYLAND_KHR else EGL_PLATFORM_SURFACELESS_MESA;
-        const dpy = c.eglGetPlatformDisplay(platform, if (native) |n| @ptrCast(n) else null, null);
+        preferMesa();
+        var dpy: c.EGLDisplay = if (native == null) bootDevice() else c.EGL_NO_DISPLAY;
+        if (dpy == c.EGL_NO_DISPLAY) {
+            const platform = if (native != null) EGL_PLATFORM_WAYLAND_KHR else EGL_PLATFORM_SURFACELESS_MESA;
+            dpy = c.eglGetPlatformDisplay(platform, if (native) |n| @ptrCast(n) else null, null);
+        }
         if (dpy == c.EGL_NO_DISPLAY) return error.Egl;
         var major: c.EGLint = 0;
         var minor: c.EGLint = 0;
@@ -368,7 +422,6 @@ pub const Renderer = struct {
         c.glGenBuffers(1, &r.stream_vbo);
 
         r.mask_tex = makeTex(c.GL_R8, c.GL_RED);
-        r.rgba_tex = makeTex(c.GL_RGBA8, c.GL_RGBA);
         c.glBindVertexArray(0);
         return r;
     }
@@ -396,6 +449,7 @@ pub const Renderer = struct {
     pub fn uploadAtlas(r: *Renderer, rgba: bool, pixels: []const u8, y0: u32, y1: u32) void {
         if (y1 <= y0) return;
         const bpp: usize = if (rgba) 4 else 1;
+        if (rgba and r.rgba_tex == 0) r.rgba_tex = makeTex(c.GL_RGBA8, c.GL_RGBA);
         c.glBindTexture(c.GL_TEXTURE_2D, if (rgba) r.rgba_tex else r.mask_tex);
         c.glPixelStorei(c.GL_UNPACK_ALIGNMENT, 1);
         const off = @as(usize, y0) * atlas_size * bpp;
