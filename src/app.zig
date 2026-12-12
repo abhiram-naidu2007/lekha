@@ -17,6 +17,7 @@ const fuzzy = @import("fuzzy.zig");
 const tags_mod = @import("tags.zig");
 const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
+const diagram = @import("diagram.zig");
 const calc = @import("calc.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
@@ -132,6 +133,9 @@ pub const Cmd = enum {
     diagram_timeline,
     diagram_gantt,
     diagram_sankey,
+    diagram_class,
+    diagram_er,
+    diagram_state,
     tidy_ink,
     brush_pen,
     brush_ball,
@@ -220,6 +224,9 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_timeline, .name = "Diagram: timeline", .keys = "" },
     .{ .cmd = .diagram_gantt, .name = "Diagram: Gantt plan", .keys = "" },
     .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey flows", .keys = "" },
+    .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
+    .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
+    .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
 };
 
@@ -305,7 +312,9 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node };
+
+const DgDrag = struct { block: u32 = 0, node: u16 = 0, x0: f32 = 0, y0: f32 = 0, nx: f32 = 0, ny: f32 = 0, dx: f32 = 0, dy: f32 = 0, k: f32 = 1, moved: bool = false };
 
 const Side = struct {
     d: doc.Doc,
@@ -383,6 +392,7 @@ pub const App = struct {
     peek_wait: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
+    dgd: DgDrag = .{},
     /// modifier keys held right now (Shift while drawing rules a straight line)
     held: Mods = .{},
     /// Alt+drag on a number: the number, its place in the text and where the drag began
@@ -766,6 +776,97 @@ pub const App = struct {
         if (bi >= a.d.blocks.items.len) return 0;
         const b = &a.d.blocks.items[bi];
         return if (b.attrs.kind == .chart) b.id else 0;
+    }
+
+    fn diagramArea(a: *App, bi: u32) ?struct { ch: *chart_mod.Chart, plot: Rect, s: f32 } {
+        const b = &a.d.blocks.items[bi];
+        const ch = a.pg().chartOf(b) orelse return null;
+        if (ch.dg == null) return null;
+        const s = a.scale * layout.pt_px;
+        const rc = a.pg().chartRect(&a.d, bi);
+        const head = ch.headH(s);
+        return .{ .ch = ch, .plot = .{ .x = rc.x, .y = rc.y + head, .w = rc.w, .h = rc.h - head }, .s = s };
+    }
+
+    pub fn diagramNodePub(a: *App, bi: u32, id: []const u8) ?[2]f32 {
+        if (bi >= a.d.blocks.items.len) return null;
+        const da = a.diagramArea(bi) orelse return null;
+        const dg = &da.ch.dg.?;
+        const k = diagram.scaleOf(dg, da.plot, da.s);
+        const ox = da.plot.x + (da.plot.w - dg.w * k) / 2;
+        const oy = da.plot.y + 4 * da.s;
+        const o = a.pageOrigin();
+        for (dg.nodes) |nd| if (std.mem.eql(u8, nd.id, id)) return .{ o[0] + ox + nd.x * k, o[1] + oy + nd.y * k };
+        return null;
+    }
+
+    fn diagramPress(a: *App, bi: u32, p: [2]f32, mods: Mods) bool {
+        const da = a.diagramArea(bi) orelse return false;
+        const dg = &da.ch.dg.?;
+        const ni = diagram.nodeAt(dg, da.plot, da.s, p[0], p[1]) orelse return false;
+        const nd = dg.nodes[ni];
+        if (mods.ctrl or a.held.ctrl) {
+            const name = a.gpa.dupe(u8, if (nd.label.len > 0) nd.label else nd.id) catch return true;
+            defer a.gpa.free(name);
+            a.openSide(name);
+            return true;
+        }
+        if (!diagram.pinnable(dg.kind)) return false;
+        a.dgd = .{ .block = bi, .node = @intCast(ni), .x0 = a.mx, .y0 = a.my, .nx = nd.x, .ny = nd.y, .dx = nd.pin_dx, .dy = nd.pin_dy, .k = diagram.scaleOf(dg, da.plot, da.s) };
+        a.drag = .dg_node;
+        return true;
+    }
+
+    fn diagramMove(a: *App, x: f32, y: f32) void {
+        const g = &a.dgd;
+        if (!g.moved and @abs(x - g.x0) + @abs(y - g.y0) < 5) return;
+        g.moved = true;
+        const da = a.diagramArea(g.block) orelse return;
+        const dg = &da.ch.dg.?;
+        if (g.node >= dg.nodes.len) return;
+        dg.nodes[g.node].x = g.nx + (x - g.x0) / g.k;
+        dg.nodes[g.node].y = g.ny + (y - g.y0) / g.k;
+        dg.nodes[g.node].moved = true;
+    }
+
+    fn diagramRelease(a: *App) void {
+        const g = a.dgd;
+        if (!g.moved) {
+            a.sel = doc.Sel.caret(.{ .block = g.block, .off = a.blk(g.block).len() });
+            a.pending_style = null;
+            a.goal_x = null;
+            a.blink_epoch = sys.nowMs();
+            return;
+        }
+        const da = a.diagramArea(g.block) orelse return;
+        const dg = &da.ch.dg.?;
+        if (g.node >= dg.nodes.len) return;
+        const id = dg.nodes[g.node].id;
+        const dx = @round(g.dx + (a.mx - g.x0) / g.k);
+        const dy = @round(g.dy + (a.my - g.y0) / g.k);
+        var lb: [256]u8 = undefined;
+        const line = std.fmt.bufPrint(&lb, "pin {s} {d} {d}", .{ id, dx, dy }) catch return;
+        const src = a.blk(g.block).text.items;
+        var at: u32 = @intCast(src.len);
+        var del: u32 = 0;
+        var prefix: []const u8 = "\n";
+        var off: usize = 0;
+        while (off <= src.len) {
+            const e = std.mem.indexOfScalarPos(u8, src, off, '\n') orelse src.len;
+            if (diagram.parsePin(std.mem.trim(u8, src[off..e], " \t"))) |pn| if (std.mem.eql(u8, pn.id, id)) {
+                at = @intCast(off);
+                del = @intCast(e - off);
+                prefix = "";
+                break;
+            };
+            off = e + 1;
+        }
+        var buf: [260]u8 = undefined;
+        const ins = std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, line }) catch return;
+        a.d.begin(a.sel, .other);
+        a.d.replace(g.block, at, del, ins, 0) catch {};
+        a.d.commit(a.sel);
+        a.changed();
     }
 
     fn pg(a: *App) *page_mod.Page {
@@ -2478,6 +2579,9 @@ pub const App = struct {
             .diagram_timeline => a.makeChart(diagram_samples[4]),
             .diagram_gantt => a.makeChart(diagram_samples[5]),
             .diagram_sankey => a.makeChart(diagram_samples[6]),
+            .diagram_class => a.makeChart(diagram_samples[7]),
+            .diagram_er => a.makeChart(diagram_samples[8]),
+            .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {
                 const md = a.markdown() catch return;
                 if (a.clipboard_out) |old| a.gpa.free(old);
@@ -2968,6 +3072,9 @@ pub const App = struct {
         "timeline\n2024: Idea\n2025: First version : Ten users\n2026: Pen support",
         "gantt Project\nResearch 1w\nDesign 2w\nBuild 3w\nLaunch milestone",
         "sankey Budget\nIncome -> Rent: 1200\nIncome -> Food: 500\nIncome -> Savings: 800\nSavings -> Index fund: 600\nSavings -> Cash: 200",
+        "class Shapes\nShape <|-- Circle\nShape <|-- Square\nShape : +area() float\nShape : +name str\nCircle : +radius float\nSquare : +side float",
+        "er Shop\nCUSTOMER ||--o{ ORDER : places\nORDER ||--|{ LINE_ITEM : contains\nCUSTOMER {\n  int id PK\n  string name\n}\nORDER {\n  int id PK\n  date placed\n}",
+        "state Door\n[*] --> Closed\nClosed --> Open : open\nOpen --> Closed : close\nClosed --> Locked : lock\nLocked --> Closed : unlock",
     };
 
     const insert_items = [_]InsertItem{
@@ -2992,6 +3099,9 @@ pub const App = struct {
         .{ .cmd = .diagram_timeline, .name = "Diagram: timeline", .hint = "" },
         .{ .cmd = .diagram_gantt, .name = "Diagram: Gantt plan", .hint = "" },
         .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey", .hint = "" },
+        .{ .cmd = .diagram_class, .name = "Diagram: classes", .hint = "A <|-- B" },
+        .{ .cmd = .diagram_er, .name = "Diagram: database tables", .hint = "A ||--o{ B" },
+        .{ .cmd = .diagram_state, .name = "Diagram: states", .hint = "[*] --> A" },
         .{ .cmd = .link_note, .name = "Link to a note", .hint = "[[" },
         .{ .cmd = .insert_date, .name = "Today's date", .hint = "" },
         .{ .cmd = .insert_time, .name = "The time", .hint = "" },
@@ -4068,6 +4178,7 @@ pub const App = struct {
             },
             .erase => a.eraseAt(x, y),
             .scrub => a.scrubMove(x),
+            .dg_node => a.diagramMove(x, y),
             .lasso, .move_ink => {
                 const p = a.toPage(x, y);
                 a.lassoMove(p[0], p[1]);
@@ -4148,6 +4259,7 @@ pub const App = struct {
         if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
         if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
             if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
+            if (a.diagramPress(bi, p, mods)) return;
             // a click on the chart itself puts the caret at the end of its data
             a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
             a.pending_style = null;
@@ -4748,6 +4860,10 @@ pub const App = struct {
             },
             .lasso => a.finishLasso(),
             .move_ink => a.finishMoveInk(),
+            .dg_node => {
+                a.drag = .none;
+                return a.diagramRelease();
+            },
             else => {},
         }
         a.drag = .none;
@@ -6792,7 +6908,7 @@ pub const App = struct {
             body = std.mem.trim(u8, body, " \t\r\n");
         } else if (std.mem.indexOfScalar(u8, body, '\n') == null) return null;
         const first = std.mem.trim(u8, body[0 .. std.mem.indexOfScalar(u8, body, '\n') orelse body.len], " \t\r");
-        const words = [_][]const u8{ "graph ", "flowchart ", "flowchart", "sequenceDiagram", "mindmap", "gantt", "timeline", "sankey-beta" };
+        const words = [_][]const u8{ "graph ", "flowchart ", "flowchart", "sequenceDiagram", "mindmap", "gantt", "timeline", "sankey-beta", "classDiagram", "erDiagram", "stateDiagram" };
         for (words) |w| if (std.mem.startsWith(u8, first, w)) {
             if (std.mem.indexOfScalar(u8, body, '\r') != null) return null;
             return body;

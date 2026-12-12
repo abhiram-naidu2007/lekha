@@ -1,0 +1,18 @@
+# Drag a diagram box: it stays there, written as a pin line; a click still edits; Ctrl click opens the note
+type Plan\n
+type ```flow Steps\nIdea -> Draft -> Publish\n\n
+type after
+move 600 600
+expectchart 1 flow
+dragdg 1 Draft 120 10
+expecthas 1 pin Draft 
+dragdg 1 Draft 0 40
+expecthas 1 pin Draft 
+key ctrl+z
+expecthas 1 pin Draft 
+clickdg 1 Idea
+expectfold 1 0
+hold ctrl
+clickdg 1 Publish
+hold none
+expect 0 Publish

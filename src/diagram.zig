@@ -25,9 +25,11 @@ const Color = theme.Color;
 const Allocator = std.mem.Allocator;
 const Pt = [2]f32;
 
-pub const Kind = enum { flow, tree, mind, seq, sankey, timeline, gantt };
+pub const Kind = enum { flow, tree, mind, seq, sankey, timeline, gantt, class, er, state };
 
-pub const Shape = enum(u8) { box, round, diamond, circle, pill, plain };
+pub const Shape = enum(u8) { box, round, diamond, circle, pill, plain, dot, enddot };
+
+pub const Mark = enum(u8) { none, arrow, triangle, diamond, odiamond, one_one, zero_one, one_many, zero_many };
 
 pub const flag_done: u8 = 1;
 pub const flag_crit: u8 = 2;
@@ -57,7 +59,58 @@ pub const Node = struct {
     d0: i32 = 0,
     d1: i32 = 0,
     flags: u8 = 0,
+    moved: bool = false,
+    pin_dx: f32 = 0,
+    pin_dy: f32 = 0,
+    record: bool = false,
+    split: u16 = 0,
+    stereo: []const u8 = "",
 };
+
+const Pin = struct { id: []const u8, dx: f32, dy: f32 };
+
+pub fn parsePin(ln: []const u8) ?Pin {
+    if (!std.mem.startsWith(u8, ln, "pin ")) return null;
+    const rest = trim(ln[4..]);
+    const sp2 = std.mem.lastIndexOfScalar(u8, rest, ' ') orelse return null;
+    const dy = std.fmt.parseFloat(f32, rest[sp2 + 1 ..]) catch return null;
+    const head_part = trim(rest[0..sp2]);
+    const sp1 = std.mem.lastIndexOfScalar(u8, head_part, ' ') orelse return null;
+    const dx = std.fmt.parseFloat(f32, head_part[sp1 + 1 ..]) catch return null;
+    const id = trim(head_part[0..sp1]);
+    if (id.len == 0) return null;
+    return .{ .id = id, .dx = dx, .dy = dy };
+}
+
+pub fn pinnable(k: Kind) bool {
+    return switch (k) {
+        .flow, .tree, .mind, .class, .er, .state => true,
+        else => false,
+    };
+}
+
+pub fn scaleOf(dg: *const Diagram, area: gl.Rect, s: f32) f32 {
+    return fitK(dg, area.w, s) * s;
+}
+
+pub fn nodeAt(dg: *const Diagram, area: gl.Rect, s: f32, x: f32, y: f32) ?usize {
+    switch (dg.kind) {
+        .flow, .tree, .mind, .seq, .class, .er, .state => {},
+        else => return null,
+    }
+    const k = scaleOf(dg, area, s);
+    const ox = area.x + (dg.w * -k + area.w) / 2;
+    const oy = area.y + 4 * s;
+    var i = dg.nodes.len;
+    while (i > 0) {
+        i -= 1;
+        const nd = dg.nodes[i];
+        const rx = ox + (nd.x - nd.w / 2) * k;
+        const ry = oy + (nd.y - nd.h / 2) * k;
+        if (x >= rx and x <= rx + nd.w * k and y >= ry and y <= ry + nd.h * k) return i;
+    }
+    return null;
+}
 
 pub const Edge = struct {
     a: u16,
@@ -74,6 +127,10 @@ pub const Edge = struct {
     /// flow: port offsets at each end; seq: row y; sankey: offsets in the node stacks
     ya: f32 = 0,
     yb: f32 = 0,
+    ma: Mark = .none,
+    mb: Mark = .none,
+    ca: []const u8 = "",
+    cb: []const u8 = "",
 };
 
 pub const Diagram = struct {
@@ -103,6 +160,9 @@ pub const Diagram = struct {
         const list: []const Kind = switch (dg.kind) {
             .timeline => &.{.timeline},
             .gantt => &.{.gantt},
+            .class => &.{.class},
+            .er => &.{.er},
+            .state => &.{.state},
             else => if (dg.outline) &.{ .mind, .tree, .flow } else if (dg.has_values) &.{ .sankey, .flow, .tree, .seq } else &.{ .flow, .tree, .mind, .seq, .sankey },
         };
         for (list) |k| {
@@ -116,7 +176,7 @@ pub const Diagram = struct {
     pub fn height(dg: *const Diagram, width: f32, s: f32) f32 {
         if (dg.nodes.len == 0) return 60 * s;
         return switch (dg.kind) {
-            .flow, .tree, .mind, .seq => dg.h * s * fitK(dg, width, s) + 8 * s,
+            .flow, .tree, .mind, .seq, .class, .er, .state => dg.h * s * fitK(dg, width, s) + 8 * s,
             .sankey => sankey_h * s + 16 * s,
             .timeline => timelineH(dg, width, s),
             .gantt => (26 + @as(f32, @floatFromInt(dg.nodes.len + dg.groups.len)) * gantt_row + 10) * s,
@@ -229,7 +289,33 @@ fn sizeNode(al: Allocator, m: *Measure, n: *Node, max_w: f32) !void {
             n.w = d;
             n.h = d;
         },
+        .dot => {
+            n.w = 16;
+            n.h = 16;
+        },
+        .enddot => {
+            n.w = 20;
+            n.h = 20;
+        },
     }
+}
+
+const rec_row: f32 = 15;
+const rec_size: f32 = 9.5;
+
+fn recordHead(nd: Node) f32 {
+    return if (nd.stereo.len > 0) 34 else 24;
+}
+
+fn sizeRecord(m: *Measure, n: *Node) void {
+    n.lines = &.{};
+    var w = m.width(n.label, label_size) * 1.08 + 26;
+    if (n.stereo.len > 0) w = @max(w, m.width(n.stereo, small_size) + 34);
+    for (n.texts) |t| w = @max(w, m.width(t, rec_size) + 22);
+    n.w = std.math.clamp(w, 72, 280);
+    const rows: f32 = @floatFromInt(n.texts.len);
+    const divided = n.split > 0 and n.split < n.texts.len;
+    n.h = recordHead(n.*) + rows * rec_row + (if (n.texts.len > 0) @as(f32, 8) else 0) + (if (divided) @as(f32, 6) else 0);
 }
 
 // ------------------------------------------------------------ parsing
@@ -357,6 +443,8 @@ const Parser = struct {
     title: []const u8 = "",
     across: ?bool = null,
     has_values_seen: bool = false,
+    pins: std.ArrayList(Pin) = .empty,
+    members: std.ArrayList(std.ArrayList([]const u8)) = .empty,
 
     fn node(p: *Parser, tok_in: []const u8) !?u16 {
         var tok = trim(tok_in);
@@ -381,6 +469,42 @@ const Parser = struct {
     fn edge(p: *Parser, e: Edge) !void {
         if (p.edges.items.len >= max_edges) return;
         try p.edges.append(p.al, e);
+    }
+
+    fn memberOf(p: *Parser, ix: u16, text: []const u8) !void {
+        while (p.members.items.len <= ix) try p.members.append(p.al, .empty);
+        try p.members.items[ix].append(p.al, text);
+    }
+
+    fn finishRecords(p: *Parser, kind: Kind) !void {
+        for (p.nodes.items, 0..) |*nd, i| {
+            if (kind != .state) nd.record = true;
+            if (i >= p.members.items.len) continue;
+            const list = p.members.items[i].items;
+            if (list.len == 0) continue;
+            nd.record = true;
+            const out = try p.al.alloc([]const u8, list.len);
+            var n: usize = 0;
+            if (kind == .class) {
+                for (list) |m| {
+                    if (std.mem.indexOfScalar(u8, m, '(') == null) {
+                        out[n] = m;
+                        n += 1;
+                    }
+                }
+                nd.split = @intCast(n);
+                for (list) |m| {
+                    if (std.mem.indexOfScalar(u8, m, '(') != null) {
+                        out[n] = m;
+                        n += 1;
+                    }
+                }
+            } else {
+                @memcpy(out, list);
+                nd.split = @intCast(list.len);
+            }
+            nd.texts = out;
+        }
     }
 
     /// Mermaid and common lines that set something or mean nothing to the drawing.
@@ -619,6 +743,9 @@ pub fn build(al: Allocator, spec: ?Kind, opts: []const u8, body_in: []const u8, 
     switch (kind) {
         .timeline => try parseTimeline(&p, body),
         .gantt => try parseGantt(&p, body, &dg),
+        .class => try parseClass(&p, body),
+        .er => try parseEr(&p, body),
+        .state => try parseState(&p, body),
         else => {
             var lines = std.mem.splitScalar(u8, body, '\n');
             var stack: [64]struct { ind: u32, ix: u16 } = undefined;
@@ -626,6 +753,10 @@ pub fn build(al: Allocator, spec: ?Kind, opts: []const u8, body_in: []const u8, 
             while (lines.next()) |raw| {
                 const ln = trim(raw);
                 if (ln.len == 0 or std.mem.startsWith(u8, ln, "//") or std.mem.startsWith(u8, ln, "%%") or std.mem.startsWith(u8, ln, "::")) continue;
+                if (parsePin(ln)) |pn| {
+                    try p.pins.append(al, pn);
+                    continue;
+                }
                 if (kind == .seq and try p.seqLine(ln)) continue;
                 if (any_arrow) {
                     if (try p.edgeLine(ln, kind)) continue;
@@ -686,6 +817,7 @@ pub fn build(al: Allocator, spec: ?Kind, opts: []const u8, body_in: []const u8, 
             }
         },
     }
+    if (kind == .class or kind == .er or kind == .state) try p.finishRecords(kind);
     dg.kind = kind;
     dg.nodes = p.nodes.items;
     dg.edges = p.edges.items;
@@ -705,6 +837,12 @@ pub fn build(al: Allocator, spec: ?Kind, opts: []const u8, body_in: []const u8, 
         },
         .mind => try layMind(al, &dg, &m),
         .seq => try laySeq(al, &dg, &m),
+        .class, .er, .state => {
+            for (dg.nodes) |*n| {
+                if (n.record) sizeRecord(&m, n) else try sizeNode(al, &m, n, 150);
+            }
+            try layFlow(al, &dg);
+        },
         .sankey => try laySankey(al, &dg, &m),
         .timeline => {
             for (dg.nodes) |n| dg.max_texts = @max(dg.max_texts, n.texts.len);
@@ -714,7 +852,295 @@ pub fn build(al: Allocator, spec: ?Kind, opts: []const u8, body_in: []const u8, 
             for (dg.groups) |g| dg.label_w = @max(dg.label_w, m.width(g, label_size));
         },
     }
+    if (pinnable(kind) and p.pins.items.len > 0) {
+        var any = false;
+        for (p.pins.items) |pn| {
+            const ix = p.ids.get(pn.id) orelse continue;
+            const nd = &dg.nodes[ix];
+            nd.x += pn.dx;
+            nd.y += pn.dy;
+            nd.pin_dx = pn.dx;
+            nd.pin_dy = pn.dy;
+            nd.moved = true;
+            any = true;
+        }
+        if (any) normalize(&dg, 8, if (kind == .flow) 40 else 8);
+    }
     return dg;
+}
+
+fn cleanName(al: Allocator, s_in: []const u8) ![]const u8 {
+    var s = trim(s_in);
+    if (std.mem.endsWith(u8, s, "{")) s = trim(s[0 .. s.len - 1]);
+    if (std.mem.indexOfScalar(u8, s, '~') == null) return s;
+    const out = try al.dupe(u8, s);
+    var open = true;
+    for (out) |*ch| if (ch.* == '~') {
+        ch.* = if (open) '<' else '>';
+        open = !open;
+    };
+    return out;
+}
+
+fn skipLine(ln: []const u8) bool {
+    return ln.len == 0 or std.mem.startsWith(u8, ln, "%%") or std.mem.startsWith(u8, ln, "//");
+}
+
+const ClassOp = struct { s: []const u8, ma: Mark = .none, mb: Mark = .none, dashed: bool = false };
+
+const class_ops = [_]ClassOp{
+    .{ .s = "<|--", .ma = .triangle },             .{ .s = "--|>", .mb = .triangle },
+    .{ .s = "<|..", .ma = .triangle, .dashed = true }, .{ .s = "..|>", .mb = .triangle, .dashed = true },
+    .{ .s = "*--", .ma = .diamond },               .{ .s = "--*", .mb = .diamond },
+    .{ .s = "o--", .ma = .odiamond },              .{ .s = "--o", .mb = .odiamond },
+    .{ .s = "<--", .ma = .arrow },                 .{ .s = "-->", .mb = .arrow },
+    .{ .s = "<..", .ma = .arrow, .dashed = true }, .{ .s = "..>", .mb = .arrow, .dashed = true },
+    .{ .s = "--" },                                .{ .s = "..", .dashed = true },
+};
+
+fn classOpAt(ln: []const u8) ?struct { at: usize, op: ClassOp } {
+    var quote = false;
+    for (0..ln.len) |i| {
+        if (ln[i] == '"') quote = !quote;
+        if (quote) continue;
+        for (class_ops) |op| {
+            if (!std.mem.startsWith(u8, ln[i..], op.s)) continue;
+            if (op.s[0] == 'o' and i > 0 and ln[i - 1] != ' ' and ln[i - 1] != '"') continue;
+            const e = i + op.s.len;
+            if (op.s[op.s.len - 1] == 'o' and e < ln.len and ln[e] != ' ' and ln[e] != '"') continue;
+            return .{ .at = i, .op = op };
+        }
+    }
+    return null;
+}
+
+fn quotedTail(s: []const u8) struct { rest: []const u8, q: []const u8 } {
+    const t = trim(s);
+    if (t.len >= 2 and t[t.len - 1] == '"') if (std.mem.lastIndexOfScalar(u8, t[0 .. t.len - 1], '"')) |k| return .{ .rest = trim(t[0..k]), .q = t[k + 1 .. t.len - 1] };
+    return .{ .rest = t, .q = "" };
+}
+
+fn quotedHead(s: []const u8) struct { rest: []const u8, q: []const u8 } {
+    const t = trim(s);
+    if (t.len >= 2 and t[0] == '"') if (std.mem.indexOfScalarPos(u8, t, 1, '"')) |k| return .{ .rest = trim(t[k + 1 ..]), .q = t[1..k] };
+    return .{ .rest = t, .q = "" };
+}
+
+fn parseClass(p: *Parser, body: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    var open: ?u16 = null;
+    while (lines.next()) |raw| {
+        const ln = trim(raw);
+        if (skipLine(ln)) continue;
+        if (open) |ix| {
+            if (ln[0] == '}') {
+                open = null;
+                continue;
+            }
+            if (std.mem.startsWith(u8, ln, "<<")) {
+                if (std.mem.indexOf(u8, ln, ">>")) |e| p.nodes.items[ix].stereo = trim(ln[2..e]);
+                continue;
+            }
+            try p.memberOf(ix, ln);
+            continue;
+        }
+        if (parsePin(ln)) |pn| {
+            try p.pins.append(p.al, pn);
+            continue;
+        }
+        if (std.mem.startsWith(u8, ln, "<<")) {
+            const e = std.mem.indexOf(u8, ln, ">>") orelse continue;
+            const ix = try p.node(try cleanName(p.al, ln[e + 2 ..])) orelse continue;
+            p.nodes.items[ix].stereo = trim(ln[2..e]);
+            continue;
+        }
+        if (classOpAt(ln)) |hit| {
+            const left = quotedTail(ln[0..hit.at]);
+            var right_all = ln[hit.at + hit.op.s.len ..];
+            var label: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, right_all, ':')) |k| {
+                label = unquote(trim(right_all[k + 1 ..]));
+                right_all = right_all[0..k];
+            }
+            const right = quotedHead(right_all);
+            const a = try p.node(try cleanName(p.al, left.rest)) orelse continue;
+            const b = try p.node(try cleanName(p.al, right.rest)) orelse continue;
+            var e: Edge = .{ .a = a, .b = b, .label = label, .dashed = hit.op.dashed, .head = false, .ma = hit.op.ma, .mb = hit.op.mb, .ca = left.q, .cb = right.q };
+            if (e.ma == .none and (e.mb == .triangle or e.mb == .diamond or e.mb == .odiamond)) {
+                e = .{ .a = b, .b = a, .label = label, .dashed = hit.op.dashed, .head = false, .ma = hit.op.mb, .mb = .none, .ca = right.q, .cb = left.q };
+            }
+            try p.edge(e);
+            continue;
+        }
+        if (std.mem.startsWith(u8, ln, "class ")) {
+            const rest = trim(ln[6..]);
+            const ix = try p.node(try cleanName(p.al, rest)) orelse continue;
+            if (std.mem.endsWith(u8, rest, "{")) open = ix;
+            continue;
+        }
+        if (p.meta(ln)) continue;
+        if (std.mem.indexOfScalar(u8, ln, ':')) |k| {
+            const ix = try p.node(try cleanName(p.al, ln[0..k])) orelse continue;
+            try p.memberOf(ix, trim(ln[k + 1 ..]));
+            continue;
+        }
+        _ = try p.node(try cleanName(p.al, ln));
+    }
+}
+
+fn erCard(s: []const u8, left: bool) ?Mark {
+    const pairs = [_]struct { l: []const u8, r: []const u8, m: Mark }{
+        .{ .l = "|o", .r = "o|", .m = .zero_one },
+        .{ .l = "||", .r = "||", .m = .one_one },
+        .{ .l = "}o", .r = "o{", .m = .zero_many },
+        .{ .l = "}|", .r = "|{", .m = .one_many },
+    };
+    for (pairs) |pr| if (std.mem.eql(u8, s, if (left) pr.l else pr.r)) return pr.m;
+    return null;
+}
+
+fn parseEr(p: *Parser, body: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    var open: ?u16 = null;
+    while (lines.next()) |raw| {
+        const ln = trim(raw);
+        if (skipLine(ln)) continue;
+        if (open) |ix| {
+            if (ln[0] == '}') {
+                open = null;
+                continue;
+            }
+            var parts: [6][]const u8 = undefined;
+            var n: usize = 0;
+            var it = std.mem.tokenizeAny(u8, ln, " \t,");
+            while (it.next()) |tk| {
+                if (tk[0] == '"' or n == parts.len) break;
+                parts[n] = tk;
+                n += 1;
+            }
+            if (n >= 2) {
+                var buf: std.ArrayList(u8) = .empty;
+                try buf.appendSlice(p.al, parts[1]);
+                try buf.appendSlice(p.al, "  ");
+                try buf.appendSlice(p.al, parts[0]);
+                for (parts[2..n]) |k| {
+                    try buf.append(p.al, ' ');
+                    try buf.appendSlice(p.al, k);
+                }
+                try p.memberOf(ix, buf.items);
+            } else try p.memberOf(ix, ln);
+            continue;
+        }
+        if (parsePin(ln)) |pn| {
+            try p.pins.append(p.al, pn);
+            continue;
+        }
+        if (std.mem.endsWith(u8, ln, "{")) {
+            open = try p.node(trim(ln[0 .. ln.len - 1]));
+            continue;
+        }
+        var found = false;
+        var i: usize = 2;
+        while (i + 4 <= ln.len) : (i += 1) {
+            const op = ln[i .. i + 2];
+            if (!std.mem.eql(u8, op, "--") and !std.mem.eql(u8, op, "..")) continue;
+            const ma = erCard(ln[i - 2 .. i], true) orelse continue;
+            const mb = erCard(ln[i + 2 .. i + 4], false) orelse continue;
+            var rest = ln[i + 4 ..];
+            var label: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, rest, ':')) |k| {
+                label = unquote(trim(rest[k + 1 ..]));
+                rest = rest[0..k];
+            }
+            const a = try p.node(trim(ln[0 .. i - 2])) orelse break;
+            const b = try p.node(trim(rest)) orelse break;
+            try p.edge(.{ .a = a, .b = b, .label = label, .dashed = op[0] == '.', .head = false, .ma = ma, .mb = mb });
+            found = true;
+            break;
+        }
+        if (found) continue;
+        if (p.meta(ln)) continue;
+        _ = try p.node(ln);
+    }
+}
+
+fn parseState(p: *Parser, body: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    var in_note = false;
+    while (lines.next()) |raw| {
+        const ln = trim(raw);
+        if (skipLine(ln)) continue;
+        if (in_note) {
+            if (std.mem.startsWith(u8, ln, "end note")) in_note = false;
+            continue;
+        }
+        if (std.mem.startsWith(u8, ln, "note ")) {
+            if (std.mem.indexOfScalar(u8, ln, ':') == null) in_note = true;
+            continue;
+        }
+        if (parsePin(ln)) |pn| {
+            try p.pins.append(p.al, pn);
+            continue;
+        }
+        if (ln[0] == '}') {
+            p.group = 0;
+            continue;
+        }
+        if (std.mem.eql(u8, ln, "--")) continue;
+        if (std.mem.startsWith(u8, ln, "state ")) {
+            var rest = trim(ln[6..]);
+            if (std.mem.endsWith(u8, rest, "{")) {
+                try p.groups.append(p.al, unquote(trim(rest[0 .. rest.len - 1])));
+                p.group = @intCast(p.groups.items.len);
+                continue;
+            }
+            if (std.mem.indexOf(u8, rest, " as ")) |k| {
+                const label = unquote(trim(rest[0..k]));
+                const ix = try p.node(trim(rest[k + 4 ..])) orelse continue;
+                p.nodes.items[ix].label = label;
+                continue;
+            }
+            var shape: ?Shape = null;
+            if (std.mem.indexOf(u8, rest, "<<")) |k| {
+                if (std.mem.indexOf(u8, rest, "choice") != null) shape = .diamond else shape = .pill;
+                rest = trim(rest[0..k]);
+            }
+            const ix = try p.node(rest) orelse continue;
+            if (shape) |s| p.nodes.items[ix].shape = s;
+            continue;
+        }
+        if (nextArrow(ln, 0)) |ar| {
+            var buf: std.ArrayList(u8) = .empty;
+            var i: usize = 0;
+            while (i < ln.len) {
+                if (std.mem.startsWith(u8, ln[i..], "[*]")) {
+                    try buf.appendSlice(p.al, if (i < ar.start) "__start" else "__end");
+                    i += 3;
+                    continue;
+                }
+                try buf.append(p.al, ln[i]);
+                i += 1;
+            }
+            if (try p.edgeLine(buf.items, .flow)) continue;
+        }
+        if (p.meta(ln)) continue;
+        if (std.mem.indexOfScalar(u8, ln, ':')) |k| {
+            const ix = try p.node(trim(ln[0..k])) orelse continue;
+            try p.memberOf(ix, trim(ln[k + 1 ..]));
+            continue;
+        }
+        _ = try p.node(ln);
+    }
+    for (p.edges.items) |*e| e.dashed = false;
+    for (p.nodes.items) |*nd| {
+        if (std.mem.eql(u8, nd.id, "__start")) {
+            nd.shape = .dot;
+            nd.label = "";
+        } else if (std.mem.eql(u8, nd.id, "__end")) {
+            nd.shape = .enddot;
+            nd.label = "";
+        } else if (nd.shape == .box) nd.shape = .round;
+    }
 }
 
 fn parseTimeline(p: *Parser, body: []const u8) !void {
@@ -1100,30 +1526,66 @@ fn layFlow(al: Allocator, dg: *Diagram) !void {
     var any_back = false;
     for (dg.edges) |e| any_back = any_back or (e.back and !e.note);
     normalize(dg, 8, if (any_back) 40 else 8);
-    // ports: edges leaving (and entering) a node spread along its side
+    // ports: edges leaving (and entering) a node spread along its side; a back edge to the
+    // next layer uses the side it leaves from, so it runs beside the forward edges
+    const Port = struct { ei: u16, end_b: bool, other: u16 };
     for (dg.nodes, 0..) |nd, v| {
-        var outs: [64]u16 = undefined;
-        var ins: [64]u16 = undefined;
-        var no: usize = 0;
-        var ni: usize = 0;
+        var low: [64]Port = undefined;
+        var high: [64]Port = undefined;
+        var nl: usize = 0;
+        var nh: usize = 0;
         for (dg.edges, 0..) |e, ei| {
-            if (e.note or e.a == e.b or e.back) continue;
-            if (dg.nodes[e.a].layer == dg.nodes[e.b].layer) continue;
-            if (e.a == v and no < outs.len) {
-                outs[no] = @intCast(ei);
-                no += 1;
+            if (e.note or e.a == e.b) continue;
+            const la = dg.nodes[e.a].layer;
+            const lb = dg.nodes[e.b].layer;
+            if (la == lb) continue;
+            if (e.back and la + 1 != lb and lb + 1 != la) continue;
+            if (e.a == v) {
+                const down = lb > la;
+                const pt: Port = .{ .ei = @intCast(ei), .end_b = false, .other = e.b };
+                if (down and nh < high.len) {
+                    high[nh] = pt;
+                    nh += 1;
+                } else if (!down and nl < low.len) {
+                    low[nl] = pt;
+                    nl += 1;
+                }
             }
-            if (e.b == v and ni < ins.len) {
-                ins[ni] = @intCast(ei);
-                ni += 1;
+            if (e.b == v) {
+                const from_above = la < lb;
+                const pt: Port = .{ .ei = @intCast(ei), .end_b = true, .other = e.a };
+                if (from_above and nl < low.len) {
+                    low[nl] = pt;
+                    nl += 1;
+                } else if (!from_above and nh < high.len) {
+                    high[nh] = pt;
+                    nh += 1;
+                }
             }
         }
         const side = if (across) nd.h else nd.w;
-        const room = if (nd.shape == .diamond or nd.shape == .circle) @as(f32, 0) else side * 0.7;
-        sortPorts(dg, outs[0..no], true);
-        sortPorts(dg, ins[0..ni], false);
-        for (outs[0..no], 0..) |ei, k| dg.edges[ei].ya = portOff(room, k, no);
-        for (ins[0..ni], 0..) |ei, k| dg.edges[ei].yb = portOff(room, k, ni);
+        const room = if (nd.shape == .diamond or nd.shape == .circle or nd.shape == .dot or nd.shape == .enddot) @as(f32, 0) else side * 0.7;
+        const Ctx2 = struct {
+            dg: *Diagram,
+            across: bool,
+            fn less(cx: @This(), x: Port, y: Port) bool {
+                const ox = cx.dg.nodes[x.other];
+                const oy = cx.dg.nodes[y.other];
+                const kx = if (cx.across) ox.y else ox.x;
+                const ky = if (cx.across) oy.y else oy.x;
+                if (kx != ky) return kx < ky;
+                return x.ei < y.ei;
+            }
+        };
+        const cx: Ctx2 = .{ .dg = dg, .across = across };
+        std.mem.sort(Port, low[0..nl], cx, Ctx2.less);
+        std.mem.sort(Port, high[0..nh], cx, Ctx2.less);
+        for (low[0..nl], 0..) |pt, k| {
+            if (pt.end_b) dg.edges[pt.ei].yb = portOff(room, k, nl) else dg.edges[pt.ei].ya = portOff(room, k, nl);
+        }
+        for (high[0..nh], 0..) |pt, k| {
+            if (pt.end_b) dg.edges[pt.ei].yb = portOff(room, k, nh) else dg.edges[pt.ei].ya = portOff(room, k, nh);
+        }
     }
 }
 
@@ -1594,6 +2056,12 @@ fn drawNodeShape(c: Ctx, nd: Node, col: Color, hot: bool, seed: u32) void {
     const lw = @max(1, c.len(1.3) * (if (hot) @as(f32, 1.4) else 1));
     switch (nd.shape) {
         .plain => {},
+        .dot => p.r.rect(rc.x, rc.y, rc.w, rc.h, th.fg.alpha(0.85), rc.w / 2),
+        .enddot => {
+            p.r.border(rc, th.bg, th.fg.alpha(0.85), @max(1, c.len(1.5)), rc.w / 2);
+            const k = rc.w * 0.25;
+            p.r.rect(rc.x + k, rc.y + k, rc.w - 2 * k, rc.h - 2 * k, th.fg.alpha(0.85), (rc.w - 2 * k) / 2);
+        },
         .diamond => {
             const cx = rc.x + rc.w / 2;
             const cy = rc.y + rc.h / 2;
@@ -1659,14 +2127,14 @@ pub fn draw(p: *chart.Painter, dg: *const Diagram, area: gl.Rect) void {
         return;
     }
     switch (dg.kind) {
-        .flow, .tree, .mind, .seq => {
+        .flow, .tree, .mind, .seq, .class, .er, .state => {
             const k = fitK(dg, area.w, p.s) * p.s;
             var c: Ctx = .{ .p = p, .dg = dg, .k = k, .ox = area.x + (area.w - dg.w * k) / 2, .oy = area.y + 4 * p.s };
             for (dg.nodes, 0..) |nd, i| if (nd.shape != .plain or dg.kind == .mind) {
                 if (nodeRect(c, nd).contains(p.mouse[0], p.mouse[1])) c.hot = i;
             };
             switch (dg.kind) {
-                .flow => drawFlow(c),
+                .flow, .class, .er, .state => drawFlow(c),
                 .tree => drawTree(c),
                 .mind => drawMind(c),
                 .seq => drawSeq(c),
@@ -1687,6 +2155,8 @@ fn drawFlow(c: Ctx) void {
     const p = c.p;
     const dg = c.dg;
     const th = p.th;
+    var labs: [64]struct { at: Pt, text: []const u8 } = undefined;
+    var nlab: usize = 0;
     var pts: [25]Pt = undefined;
     // edges under the nodes; the hovered node's edges stand out
     for (0..2) |pass| {
@@ -1701,7 +2171,12 @@ fn drawFlow(c: Ctx) void {
             // stop the line short of the arrow's tip
             var line = route;
             var short: [25]Pt = undefined;
-            if (e.head and route.len >= 2) {
+            if ((e.ma != .none or e.mb != .none) and route.len >= 2) {
+                @memcpy(short[0..route.len], route);
+                cutEnd(&short[route.len - 1], route[route.len - 2], c.len(markLen(e.mb)));
+                cutEnd(&short[0], route[1], c.len(markLen(e.ma)));
+                line = short[0..route.len];
+            } else if (e.head and route.len >= 2) {
                 @memcpy(short[0..route.len], route);
                 const prev = route[route.len - 2];
                 const dx = end[0] - prev[0];
@@ -1718,13 +2193,162 @@ fn drawFlow(c: Ctx) void {
                 if (e.both) arrowHead(c, route[0], route[1], c.len(7.5));
                 p.flush(col);
             }
-            if (e.label.len > 0) edgeLabel(c, route[route.len / 2], e.label);
+            if (e.ma != .none) markAt(c, e.ma, route[0], route[1], col, w);
+            if (e.mb != .none) markAt(c, e.mb, end, route[route.len - 2], col, w);
+            if (e.label.len > 0 and nlab < labs.len) {
+                labs[nlab] = .{ .at = route[route.len / 2], .text = e.label };
+                nlab += 1;
+            }
+            if (e.ca.len > 0) edgeLabel(c, route[4], e.ca);
+            if (e.cb.len > 0) edgeLabel(c, route[route.len - 5], e.cb);
         }
+    }
+    var placed: [64]gl.Rect = undefined;
+    var np: usize = 0;
+    const lsz = c.len(small_size);
+    for (labs[0..nlab]) |lb| {
+        const w = @min(p.textW(lb.text, p.file(.regular), lsz), c.len(160)) + c.len(8);
+        const h = lsz * 1.6;
+        var at = lb.at;
+        const step = if (dg.across) h + c.len(2) else w * 0.5 + c.len(3);
+        for ([_]f32{ 0, 1, -1, 2, -2, 3, -3 }) |k| {
+            const cand: Pt = if (dg.across) .{ lb.at[0], lb.at[1] + k * step } else .{ lb.at[0] + k * step, lb.at[1] };
+            const rc: gl.Rect = .{ .x = cand[0] - w / 2, .y = cand[1] - h / 2, .w = w, .h = h };
+            var clash = false;
+            for (placed[0..np]) |q| {
+                if (rc.x < q.x + q.w and q.x < rc.x + rc.w and rc.y < q.y + q.h and q.y < rc.y + rc.h) clash = true;
+            }
+            if (!clash) {
+                at = cand;
+                placed[np] = rc;
+                np += 1;
+                break;
+            }
+        }
+        edgeLabel(c, at, lb.text);
     }
     for (dg.nodes, 0..) |nd, i| {
         const col = nodeColor(c, nd);
+        if (nd.record) {
+            drawRecord(c, nd, col, c.hot == i);
+            continue;
+        }
         drawNodeShape(c, nd, col, c.hot == i, @intCast(i * 13));
         drawNodeText(c, nd, th.fg, false);
+    }
+}
+
+fn markLen(m: Mark) f32 {
+    return switch (m) {
+        .arrow => 6,
+        .triangle => 11,
+        .diamond, .odiamond => 16,
+        else => 0,
+    };
+}
+
+fn cutEnd(tip: *Pt, from_pt: Pt, cut: f32) void {
+    if (cut <= 0) return;
+    const dx = tip[0] - from_pt[0];
+    const dy = tip[1] - from_pt[1];
+    const l = @max(@sqrt(dx * dx + dy * dy), 0.01);
+    const k = @min(cut, l * 0.9);
+    tip.* = .{ tip[0] - dx / l * k, tip[1] - dy / l * k };
+}
+
+fn markAt(c: Ctx, m: Mark, tip: Pt, from_pt: Pt, col: Color, lw: f32) void {
+    const p = c.p;
+    const dx = tip[0] - from_pt[0];
+    const dy = tip[1] - from_pt[1];
+    const l = @sqrt(dx * dx + dy * dy);
+    if (l < 0.01) return;
+    const u: Pt = .{ dx / l, dy / l };
+    const n: Pt = .{ -u[1], u[0] };
+    const P = struct {
+        fn at(t: Pt, uu: Pt, nn: Pt, back: f32, side: f32) Pt {
+            return .{ t[0] - uu[0] * back + nn[0] * side, t[1] - uu[1] * back + nn[1] * side };
+        }
+    };
+    switch (m) {
+        .none => {},
+        .arrow => {
+            arrowHead(c, tip, from_pt, c.len(7.5));
+            p.flush(col);
+        },
+        .triangle => {
+            const s = c.len(11);
+            const b1 = P.at(tip, u, n, s, s * 0.55);
+            const b2 = P.at(tip, u, n, s, -s * 0.55);
+            p.tri(tip, b1, b2);
+            p.flush(p.th.bg);
+            stroke(c, tip, b1, lw, 1);
+            stroke(c, b1, b2, lw, 2);
+            stroke(c, b2, tip, lw, 3);
+            p.flush(col);
+        },
+        .diamond, .odiamond => {
+            const s = c.len(8);
+            const q1 = P.at(tip, u, n, s, s * 0.6);
+            const q2 = P.at(tip, u, n, 2 * s, 0);
+            const q3 = P.at(tip, u, n, s, -s * 0.6);
+            p.tri(tip, q1, q2);
+            p.tri(tip, q2, q3);
+            p.flush(if (m == .diamond) col else p.th.bg);
+            stroke(c, tip, q1, lw, 1);
+            stroke(c, q1, q2, lw, 2);
+            stroke(c, q2, q3, lw, 3);
+            stroke(c, q3, tip, lw, 4);
+            p.flush(col);
+        },
+        .one_one, .zero_one, .one_many, .zero_many => {
+            const many = m == .one_many or m == .zero_many;
+            const zero = m == .zero_one or m == .zero_many;
+            const half = c.len(5.5);
+            if (many) {
+                const root = P.at(tip, u, n, c.len(11), 0);
+                stroke(c, root, P.at(tip, u, n, 0, half), lw, 1);
+                stroke(c, root, P.at(tip, u, n, 0, -half), lw, 2);
+                stroke(c, root, tip, lw, 3);
+            } else stroke(c, P.at(tip, u, n, c.len(5), half), P.at(tip, u, n, c.len(5), -half), lw, 4);
+            if (!zero) {
+                const back = c.len(if (many) 14 else 10);
+                stroke(c, P.at(tip, u, n, back, half), P.at(tip, u, n, back, -half), lw, 5);
+            }
+            p.flush(col);
+            if (zero) {
+                const rad = c.len(3.6);
+                const ctr = P.at(tip, u, n, c.len(if (many) 15.5 else 13), 0);
+                p.r.border(.{ .x = ctr[0] - rad, .y = ctr[1] - rad, .w = rad * 2, .h = rad * 2 }, p.th.bg, col, lw, rad);
+            }
+        },
+    }
+}
+
+fn drawRecord(c: Ctx, nd: Node, col: Color, hot: bool) void {
+    const p = c.p;
+    const th = p.th;
+    const rc = nodeRect(c, nd);
+    const lw = @max(1, c.len(1.3) * (if (hot) @as(f32, 1.4) else 1));
+    p.r.border(rc, th.bg.mix(col, if (hot) 0.2 else 0.1), col.alpha(if (hot) 1 else 0.8), lw, c.len(if (c.dg.kind == .state) 9 else 4));
+    const top_h = c.len(recordHead(nd));
+    var y = rc.y + c.len(16);
+    if (nd.stereo.len > 0) {
+        var sb: [80]u8 = undefined;
+        const st = std.fmt.bufPrint(&sb, "«{s}»", .{nd.stereo[0..@min(nd.stereo.len, 60)]}) catch nd.stereo;
+        p.text(st, rc.x + rc.w / 2, y - c.len(2), p.file(.regular), c.len(small_size), th.subtext, 0.5, rc.w - c.len(8));
+        y += c.len(11);
+    }
+    p.text(nd.label, rc.x + rc.w / 2, y, p.file(.semibold), c.len(label_size), th.fg, 0.5, rc.w - c.len(8));
+    if (nd.texts.len == 0) return;
+    p.r.rect(rc.x, rc.y + top_h, rc.w, @max(1, c.len(1)), col.alpha(0.55), 0);
+    var by = rc.y + top_h + c.len(15);
+    for (nd.texts, 0..) |t, i| {
+        if (i == nd.split and i > 0) {
+            p.r.rect(rc.x, by - c.len(12), rc.w, @max(1, c.len(1)), col.alpha(0.35), 0);
+            by += c.len(6);
+        }
+        p.text(t, rc.x + c.len(9), by, p.file(.regular), c.len(rec_size), th.fg.alpha(0.9), 0, rc.w - c.len(16));
+        by += c.len(rec_row);
     }
 }
 
@@ -1734,6 +2358,7 @@ fn flowRoute(c: Ctx, e: Edge, out: *[25]Pt) []const Pt {
     const A = dg.nodes[e.a];
     const B = dg.nodes[e.b];
     const ac = dg.across;
+    if (e.a != e.b and (A.moved or B.moved)) return freeRoute(c, A, B, out);
     if (e.a == e.b) {
         const x = A.x + A.w / 2;
         bezier(c.pt(x, A.y - 6), c.pt(x + 34, A.y - 20), c.pt(x + 34, A.y + 20), c.pt(x, A.y + 6), out[0..17]);
@@ -1753,6 +2378,21 @@ fn flowRoute(c: Ctx, e: Edge, out: *[25]Pt) []const Pt {
             c2 = .{ t[0] - mx, t[1] };
         } else {
             const fwd: f32 = if (B.layer > A.layer) 1 else -1;
+            s = .{ A.x + e.ya, A.y + fwd * A.h / 2 };
+            t = .{ B.x + e.yb, B.y - fwd * B.h / 2 };
+            const my = (t[1] - s[1]) * 0.5;
+            c1 = .{ s[0], s[1] + my };
+            c2 = .{ t[0], t[1] - my };
+        }
+    } else if (A.layer != B.layer and (A.layer + 1 == B.layer or B.layer + 1 == A.layer)) {
+        const fwd: f32 = if (B.layer > A.layer) 1 else -1;
+        if (ac) {
+            s = .{ A.x + fwd * A.w / 2, A.y + e.ya };
+            t = .{ B.x - fwd * B.w / 2, B.y + e.yb };
+            const mx = (t[0] - s[0]) * 0.5;
+            c1 = .{ s[0] + mx, s[1] };
+            c2 = .{ t[0] - mx, t[1] };
+        } else {
             s = .{ A.x + e.ya, A.y + fwd * A.h / 2 };
             t = .{ B.x + e.yb, B.y - fwd * B.h / 2 };
             const my = (t[1] - s[1]) * 0.5;
@@ -1787,6 +2427,32 @@ fn flowRoute(c: Ctx, e: Edge, out: *[25]Pt) []const Pt {
             c1 = .{ s[0], s[1] + 26 };
             c2 = .{ t[0], t[1] + 26 };
         }
+    }
+    bezier(c.pt(s[0], s[1]), c.pt(c1[0], c1[1]), c.pt(c2[0], c2[1]), c.pt(t[0], t[1]), out[0..25]);
+    return out[0..25];
+}
+
+fn freeRoute(c: Ctx, A: Node, B: Node, out: *[25]Pt) []const Pt {
+    const dx = B.x - A.x;
+    const dy = B.y - A.y;
+    var s: Pt = undefined;
+    var t: Pt = undefined;
+    var c1: Pt = undefined;
+    var c2: Pt = undefined;
+    if (@abs(dx) * (A.h + B.h) > @abs(dy) * (A.w + B.w)) {
+        const f: f32 = if (dx > 0) 1 else -1;
+        s = .{ A.x + f * A.w / 2, A.y };
+        t = .{ B.x - f * B.w / 2, B.y };
+        const mx = (t[0] - s[0]) * 0.5;
+        c1 = .{ s[0] + mx, s[1] };
+        c2 = .{ t[0] - mx, t[1] };
+    } else {
+        const f: f32 = if (dy > 0) 1 else -1;
+        s = .{ A.x, A.y + f * A.h / 2 };
+        t = .{ B.x, B.y - f * B.h / 2 };
+        const my = (t[1] - s[1]) * 0.5;
+        c1 = .{ s[0], s[1] + my };
+        c2 = .{ t[0], t[1] - my };
     }
     bezier(c.pt(s[0], s[1]), c.pt(c1[0], c1[1]), c.pt(c2[0], c2[1]), c.pt(t[0], t[1]), out[0..25]);
     return out[0..25];

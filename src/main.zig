@@ -621,6 +621,29 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: block {d} calculates {d}, expected {d}", .{ ln_no, bi, got, nums[1] });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "dragdg") or std.mem.eql(u8, cmd, "clickdg")) {
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(u32, it.next() orelse "0", 10) catch 0;
+                const id = it.next() orelse "";
+                const ddx = std.fmt.parseFloat(f32, it.next() orelse "0") catch 0;
+                const ddy = std.fmt.parseFloat(f32, it.next() orelse "0") catch 0;
+                settle(a, w, h, scale);
+                const p = a.diagramNodePub(bi, id) orelse fail(ln_no, "no diagram node", rest);
+                a.clicked.time = 0;
+                a.pointerMove(p[0], p[1]);
+                a.button(.left, true, a.held);
+                if (cmd[0] == 'd') {
+                    const pts = [_]f32{ p[0], p[1], p[0] + ddx / 2, p[1] + ddy / 2, p[0] + ddx, p[1] + ddy };
+                    walk(a, &pts, false);
+                }
+                a.button(.left, false, a.held);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expecthas")) {
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
+                const want = it.rest();
+                const got = if (bi < a.d.blocks.items.len) a.d.blocks.items[bi].text.items else "";
+                if (std.mem.indexOf(u8, got, want) == null) fail(ln_no, "block lacks", want);
             } else if (std.mem.eql(u8, cmd, "expectside")) {
                 const got: []const u8 = if (a.side) |s| s.d.title() else "-";
                 if (!std.mem.eql(u8, got, rest)) fail(ln_no, "side pane shows", got);

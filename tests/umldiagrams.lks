@@ -1,0 +1,39 @@
+# Class, ER and state diagrams: typed, from the menu, and pasted as Mermaid
+type Models\n
+key ctrl+p
+type diagram classes
+key Return
+key ctrl+End
+key Return
+key Return
+key ctrl+p
+type diagram database
+key Return
+key ctrl+End
+key Return
+key Return
+key ctrl+p
+type diagram states
+key Return
+key ctrl+End
+key Return
+key Return
+paste classDiagram\n  Animal <|-- Duck\n  class Duck {\n    +swim()\n  }
+key ctrl+End
+key Return
+key Return
+paste erDiagram\n  A ||--o{ B : has
+key ctrl+End
+key Return
+key Return
+paste stateDiagram-v2\n  [*] --> Idle\n  Idle --> [*]
+key ctrl+End
+key Return
+type end
+move 600 600
+expectchart 1 class
+expectchart 2 er
+expectchart 3 state
+expectchart 4 class
+expectchart 5 er
+expectchart 6 state

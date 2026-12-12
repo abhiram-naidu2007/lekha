@@ -45,6 +45,9 @@ pub const Type = enum {
     sankey,
     timeline,
     gantt,
+    class,
+    er,
+    state,
 
     pub fn label(t: Type) []const u8 {
         return switch (t) {
@@ -72,6 +75,9 @@ pub const Type = enum {
             .sankey => "Sankey",
             .timeline => "Timeline",
             .gantt => "Gantt",
+            .class => "Classes",
+            .er => "Entities",
+            .state => "States",
         };
     }
 
@@ -85,6 +91,9 @@ pub const Type = enum {
             .sankey => .sankey,
             .timeline => .timeline,
             .gantt => .gantt,
+            .class => .class,
+            .er => .er,
+            .state => .state,
             else => null,
         };
     }
@@ -98,6 +107,9 @@ pub const Type = enum {
             .sankey => .sankey,
             .timeline => .timeline,
             .gantt => .gantt,
+            .class => .class,
+            .er => .er,
+            .state => .state,
         };
     }
 };
@@ -118,7 +130,9 @@ const aliases = [_]struct { word: []const u8, t: Type }{
     .{ .word = "org", .t = .tree },          .{ .word = "mind", .t = .mind },          .{ .word = "mindmap", .t = .mind },
     .{ .word = "seq", .t = .seq },           .{ .word = "sequence", .t = .seq },       .{ .word = "sequencediagram", .t = .seq },
     .{ .word = "sankey", .t = .sankey },     .{ .word = "sankey-beta", .t = .sankey }, .{ .word = "timeline", .t = .timeline },
-    .{ .word = "gantt", .t = .gantt },
+    .{ .word = "gantt", .t = .gantt },        .{ .word = "class", .t = .class },        .{ .word = "classdiagram", .t = .class },
+    .{ .word = "er", .t = .er },              .{ .word = "erdiagram", .t = .er },       .{ .word = "entities", .t = .er },
+    .{ .word = "state", .t = .state },        .{ .word = "statediagram", .t = .state }, .{ .word = "statediagram-v2", .t = .state },
 };
 
 /// The type a first-line word names ("gantt", "mindmap", "graph"…), case ignored.
@@ -963,7 +977,7 @@ pub const Painter = struct {
             .funnel => p.funnel(ch, plot),
             .waterfall => p.waterfall(ch, plot),
             // diagrams are drawn above
-            .flow, .tree, .mind, .seq, .sankey, .timeline, .gantt => {},
+            .flow, .tree, .mind, .seq, .sankey, .timeline, .gantt, .class, .er, .state => {},
         }
         p.drawTip(clip);
     }
