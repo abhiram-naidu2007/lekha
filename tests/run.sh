@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs every script test headless (no window, nothing on screen). Usage: tests/run.sh [Debug|ReleaseFast]
+set -eu
+cd "$(dirname "$0")/.."
+mode=${1:-Debug}
+nice zig build -Doptimize="$mode"
+fail=0
+for f in tests/*.lks; do
+    t=$(mktemp -d)
+    out=$(LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
+    if [ -n "$out" ]; then echo "$f: $out"; fail=1; fi
+    rm -rf "$t"
+done
+nice zig build test
+[ $fail -eq 0 ] && echo "all tests pass ($mode)"
+exit $fail
