@@ -11,6 +11,10 @@ for f in tests/*.lks; do
     if [ -n "$out" ]; then echo "$f: $out"; fail=1; fi
     rm -rf "$t"
 done
+t=$(mktemp -d)
+out=$({ LEKHA_DIR="$t" zig-out/bin/lekha --capture --render "$t/out.png" --script tests/capture1.lkx; LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script tests/capture2.lkx; } 2>&1 | grep -v '^MESA' || true)
+if [ -n "$out" ]; then echo "quick capture: $out"; fail=1; fi
+rm -rf "$t"
 nice zig build test
 [ $fail -eq 0 ] && echo "all tests pass ($mode)"
 exit $fail

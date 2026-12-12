@@ -796,8 +796,12 @@ pub fn run(gpa: std.mem.Allocator) !void {
     _ = c.xdg_surface_add_listener(w.xdg_surface, &xdg_surface_listener, w);
     w.toplevel = c.xdg_surface_get_toplevel(w.xdg_surface);
     _ = c.xdg_toplevel_add_listener(w.toplevel, &toplevel_listener, w);
-    c.xdg_toplevel_set_app_id(w.toplevel, "lekha");
-    c.xdg_toplevel_set_title(w.toplevel, "Notes");
+    c.xdg_toplevel_set_app_id(w.toplevel, if (app_mod.capture_mode) "lekha-capture" else "lekha");
+    c.xdg_toplevel_set_title(w.toplevel, if (app_mod.capture_mode) "Quick note" else "Notes");
+    if (app_mod.capture_mode) {
+        w.lw = 560;
+        w.lh = 380;
+    }
     c.xdg_toplevel_set_min_size(w.toplevel, 420, 320);
     if (w.deco_mgr) |m| {
         const deco = c.zxdg_decoration_manager_v1_get_toplevel_decoration(m, w.toplevel);
@@ -833,6 +837,13 @@ pub fn run(gpa: std.mem.Allocator) !void {
         const z = std.fmt.bufPrintSentinel(&zb, "{s}", .{dir}, 0) catch "";
         _ = c.inotify_add_watch(ino, z.ptr, c.IN_CLOSE_WRITE | c.IN_MOVED_TO | c.IN_CREATE);
     }
+    var inbox_wd: i32 = -1;
+    if (!app_mod.capture_mode) {
+        var ib: [1100]u8 = undefined;
+        const dir = std.fmt.bufPrintSentinel(&ib, "{s}/.inbox", .{w.a.st.root}, 0) catch "";
+        sys.makePath(dir) catch {};
+        if (dir.len > 0) inbox_wd = c.inotify_add_watch(ino, dir.ptr, c.IN_MOVED_TO | c.IN_CREATE);
+    }
 
     _ = c.wl_display_roundtrip(display);
     while (!w.configured) {
@@ -841,7 +852,7 @@ pub fn run(gpa: std.mem.Allocator) !void {
     applySize(w);
 
     const dfd = c.wl_display_get_fd(display);
-    while (w.running) {
+    while (w.running and !w.a.quit) {
         if (w.a.needs_frame or w.a.anim) draw(w);
         while (c.wl_display_prepare_read(display) != 0) _ = c.wl_display_dispatch_pending(display);
         _ = c.wl_display_flush(display);
@@ -875,6 +886,7 @@ pub fn run(gpa: std.mem.Allocator) !void {
         if (fds[2].revents & c.POLLIN != 0) {
             var buf: [4096]u8 align(@alignOf(c.struct_inotify_event)) = undefined;
             var changed = false;
+            var inbox = false;
             while (true) {
                 const r = c.read(ino, &buf, buf.len);
                 if (r <= 0) break;
@@ -883,11 +895,12 @@ pub fn run(gpa: std.mem.Allocator) !void {
                     const ev: *const c.struct_inotify_event = @ptrCast(@alignCast(&buf[off]));
                     const name_ptr: [*]const u8 = @ptrCast(&buf[off + @sizeOf(c.struct_inotify_event)]);
                     const name = std.mem.sliceTo(name_ptr[0..ev.len], 0);
-                    if (std.mem.eql(u8, name, "palette.json")) changed = true;
+                    if (ev.wd == inbox_wd and inbox_wd >= 0) inbox = true else if (std.mem.eql(u8, name, "palette.json")) changed = true;
                     off += @sizeOf(c.struct_inotify_event) + ev.len;
                 }
             }
             if (changed) w.a.reloadTheme();
+            if (inbox) w.a.importInbox();
         }
         _ = w.a.tick(sys.nowMs());
         if (w.a.caretOn() != w.caret_drawn) w.a.needs_frame = true;

@@ -31,7 +31,7 @@ pub const images = @import("images.zig");
 pub const table = @import("table.zig");
 
 fn usage() noreturn {
-    std.debug.print("usage: lekha [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
+    std.debug.print("usage: lekha [--capture] [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
     std.process.exit(2);
 }
 
@@ -57,6 +57,8 @@ pub fn main(init: std.process.Init) !void {
             const x = std.mem.indexOfScalar(u8, s, 'x') orelse usage();
             w = std.fmt.parseInt(u32, s[0..x], 10) catch usage();
             h = std.fmt.parseInt(u32, s[x + 1 ..], 10) catch usage();
+        } else if (std.mem.eql(u8, a, "--capture")) {
+            app.capture_mode = true;
         } else if (std.mem.eql(u8, a, "--scale")) {
             scale = std.fmt.parseFloat(f32, nextArg(args, &i)) catch usage();
         } else usage();
@@ -648,6 +650,10 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "expecttablet") and nn >= 2) {
                 if (a.tablet != (nums[0] != 0) or a.sidebar != (nums[1] != 0)) fail(ln_no, "tablet / sidebar state", rest);
+            } else if (std.mem.eql(u8, cmd, "expectquit")) {
+                if (!a.quit) fail(ln_no, "still running", rest);
+            } else if (std.mem.eql(u8, cmd, "expectnotes") and nn >= 1) {
+                if (a.st.notes.items.len != @as(usize, @intFromFloat(nums[0]))) fail(ln_no, "note count differs", rest);
             } else if (std.mem.eql(u8, cmd, "expecttoast")) {
                 if (std.mem.indexOf(u8, a.toastText(), rest) == null) fail(ln_no, "toast says", a.toastText());
             } else if (std.mem.eql(u8, cmd, "expecthas")) {

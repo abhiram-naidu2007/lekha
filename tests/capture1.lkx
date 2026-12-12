@@ -1,0 +1,4 @@
+type Call the bank\n
+type about the card
+key ctrl+Return
+expectquit

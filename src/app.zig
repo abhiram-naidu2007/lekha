@@ -327,6 +327,8 @@ const Side = struct {
     scroll: f32 = 0,
 };
 
+pub var capture_mode: bool = false;
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     fonts: *font.Fonts,
@@ -399,6 +401,8 @@ pub const App = struct {
     toast_until: i64 = 0,
     tablet: bool = false,
     tablet_sidebar: bool = false,
+    capture: bool = false,
+    quit: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
     dgd: DgDrag = .{},
@@ -482,7 +486,13 @@ pub const App = struct {
     line: font.Line = .{},
     painter: icons.Painter,
 
-    pub fn init(gpa: std.mem.Allocator, fonts: *font.Fonts, r: *gl.Renderer, root: ?[]const u8) !*App {
+    pub fn init(gpa: std.mem.Allocator, fonts: *font.Fonts, r: *gl.Renderer, root_in: ?[]const u8) !*App {
+        var rb: [1100]u8 = undefined;
+        var root = root_in;
+        if (capture_mode and root == null) {
+            var db: [1024]u8 = undefined;
+            root = std.fmt.bufPrint(&rb, "{s}/.capture", .{store.Store.defaultRoot(&db)}) catch null;
+        }
         const a = try gpa.create(App);
         errdefer gpa.destroy(a);
         a.* = .{
@@ -503,6 +513,13 @@ pub const App = struct {
         a.sidebar = a.cfg.sidebar;
         a.applySettings(false);
         a.refilter();
+        if (capture_mode) {
+            a.capture = true;
+            a.sidebar = false;
+            if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
+            return a;
+        }
+        a.importInbox();
         // the very first start (a real notes folder, still empty): the Welcome note
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else if (sys.getenv("LEKHA_DIR") == null and a.st.notes.items.len == 0) a.openWelcome() else a.newNote();
         return a;
@@ -513,6 +530,7 @@ pub const App = struct {
         a.saveNow();
         a.closeSide();
         a.tw.deinit();
+        if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
         a.d.deinit();
@@ -785,6 +803,58 @@ pub const App = struct {
         if (bi >= a.d.blocks.items.len) return 0;
         const b = &a.d.blocks.items[bi];
         return if (b.attrs.kind == .chart) b.id else 0;
+    }
+
+    fn inboxPath(a: *const App, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{s}/.inbox", .{a.st.root}) catch "";
+    }
+
+    pub fn importInbox(a: *App) void {
+        if (a.capture or a.graph_on or a.rewind != null) return;
+        var pb: [1100]u8 = undefined;
+        const dir = a.inboxPath(&pb);
+        const entries = sys.listDir(a.gpa, dir) catch return;
+        defer sys.freeEntries(a.gpa, entries);
+        var n: usize = 0;
+        for (entries) |e| {
+            if (!e.dir or !std.mem.endsWith(u8, e.name, ".lekha")) continue;
+            if (n == 0) a.saveNow();
+            var fb: [1400]u8 = undefined;
+            const full = std.fmt.bufPrint(&fb, "{s}/{s}", .{ dir, e.name }) catch continue;
+            _ = a.st.adoptDir(full) catch continue;
+            if (a.note) |*i| i.* += 1;
+            n += 1;
+        }
+        if (n == 0) return;
+        a.closeQuick();
+        a.refilter();
+        a.refreshLinks();
+        a.refreshTags();
+        var mb: [200]u8 = undefined;
+        const t = a.st.notes.items[0].title;
+        const msg = if (n == 1) std.fmt.bufPrint(&mb, "Quick note filed: {s}", .{if (t.len > 0) t[0..@min(t.len, 80)] else "Untitled"}) catch "Quick note filed" else std.fmt.bufPrint(&mb, "{d} quick notes filed", .{n}) catch "Quick notes filed";
+        a.say(msg);
+    }
+
+    fn fileCapture(a: *App) void {
+        if (a.st.saver) |sv| sv.flush();
+        const parent = std.fs.path.dirname(a.st.root) orelse return;
+        var ib: [1100]u8 = undefined;
+        const inbox = std.fmt.bufPrint(&ib, "{s}/.inbox", .{parent}) catch return;
+        sys.makePath(inbox) catch return;
+        for (a.st.notes.items) |m| {
+            if (m.title.len == 0 and m.preview.len == 0 and m.strokes == 0) continue;
+            const base = std.fs.path.basename(m.dir);
+            var db: [1400]u8 = undefined;
+            var dest = std.fmt.bufPrint(&db, "{s}/{s}", .{ inbox, base }) catch continue;
+            if (sys.exists(dest)) dest = std.fmt.bufPrint(&db, "{s}/{s}-{x:0>8}.lekha", .{ inbox, base[0 .. base.len - ".lekha".len], @as(u32, @truncate(sys.newId())) }) catch continue;
+            sys.rename(m.dir, dest) catch continue;
+        }
+    }
+
+    pub fn requestQuit(a: *App) void {
+        a.quit = true;
+        a.needs_frame = true;
     }
 
     fn toggleTablet(a: *App) void {
@@ -1153,7 +1223,7 @@ pub const App = struct {
 
     pub fn title(a: *App) [:0]const u8 {
         const t = a.d.title();
-        const s = std.fmt.bufPrintSentinel(&a.title_buf, "{s}", .{if (t.len == 0) "Notes" else t[0..@min(t.len, 120)]}, 0) catch "Notes";
+        const s = std.fmt.bufPrintSentinel(&a.title_buf, "{s}", .{if (a.capture) "Quick note" else if (t.len == 0) "Notes" else t[0..@min(t.len, 120)]}, 0) catch "Notes";
         return s;
     }
 
@@ -1730,7 +1800,7 @@ pub const App = struct {
             if (a.brush_card and !a.tablet) a.drawBrushCard();
             if (a.ring != null) a.drawRing();
         }
-        if (a.tablet) a.drawTabletExit() else a.drawHeadButtons();
+        if (a.tablet) a.drawTabletExit() else if (!a.capture) a.drawHeadButtons();
         if (!a.graph_on and a.find != null) a.drawFindBar();
         a.slashSync();
         if (a.menu != null) a.drawMenu();
@@ -1820,14 +1890,14 @@ pub const App = struct {
         if (a.note != null and !a.tablet) {
             const i = a.note.?;
             var buf: [64]u8 = undefined;
-            const date = formatDate(&buf, a.st.notes.items[i].modified, true);
+            const date = if (a.capture) "Quick note · Ctrl Enter or Esc files it" else formatDate(&buf, a.st.notes.items[i].modified, true);
             const f = a.fonts.fileForWeight(.sans, .regular);
             const sz = a.u(10.5);
             const tw = a.textW(date, f, sz);
             const dx = cv.x + (cv.w - tw) / 2;
-            if (dx + tw + a.u(10) < a.headBtnRect(0).x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
+            if (a.capture or dx + tw + a.u(10) < a.headBtnRect(0).x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
         }
-        if (a.tablet) return;
+        if (a.tablet or a.capture) return;
         // header buttons: sidebar toggle (left), new note (right)
         a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
         a.icon(.compose, cv.x + cv.w - a.u(32), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.newRect()));
@@ -1926,6 +1996,7 @@ pub const App = struct {
         if (a.gv) |*g| g.keep(&a.st);
         a.graph_on = false;
         a.drag = .none;
+        defer a.importInbox();
         a.needs_frame = true;
     }
 
@@ -4549,7 +4620,7 @@ pub const App = struct {
             return;
         }
         a.search_focus = false;
-        if (!a.tablet) {
+        if (!a.tablet and !a.capture) {
             if (a.toggleRect().contains(x, y)) {
                 a.sidebar = !a.sidebar;
                 return;
@@ -5311,6 +5382,8 @@ pub const App = struct {
         if (a.rewind != null) return a.rewindKey(sym, m);
         if (a.panel != .none) return a.panelKey(sym, utf8, m);
         if (a.quick != null) return a.quickKey(sym, utf8, m);
+        if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
+        if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
         if (sym == c.XKB_KEY_F11) return a.toggleTablet();
         if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
         if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);

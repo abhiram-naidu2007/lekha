@@ -88,6 +88,30 @@ pub const Store = struct {
     loaded_hash: u64 = 0,
     saved_hash: u64 = 0,
 
+    pub fn defaultRoot(buf: []u8) []const u8 {
+        if (sys.getenv("LEKHA_DIR")) |r| return std.fmt.bufPrint(buf, "{s}", .{r}) catch "";
+        const home = sys.getenv("HOME") orelse "/tmp";
+        return std.fmt.bufPrint(buf, "{s}/Documents/Notes", .{home}) catch "";
+    }
+
+    /// Moves a note directory made elsewhere (a quick note) into the root and lists it first.
+    pub fn adoptDir(s: *Store, src: []const u8) !usize {
+        const base = std.fs.path.basename(src);
+        if (!std.mem.endsWith(u8, base, ".lekha")) return error.NotFound;
+        const dest = try s.uniqueDir(s.root, base[0 .. base.len - ".lekha".len]);
+        sys.rename(src, dest) catch |e| {
+            s.gpa.free(dest);
+            return e;
+        };
+        const m = s.readMeta(dest, "") catch |e| {
+            s.gpa.free(dest);
+            return e;
+        };
+        try s.notes.insert(s.gpa, 0, m);
+        s.index_dirty = true;
+        return 0;
+    }
+
     pub fn init(gpa: std.mem.Allocator, root_override: ?[]const u8) !Store {
         const root = if (root_override) |r| try gpa.dupe(u8, r) else if (sys.getenv("LEKHA_DIR")) |r| try gpa.dupe(u8, r) else blk: {
             const home = sys.getenv("HOME") orelse return error.NoHome;
