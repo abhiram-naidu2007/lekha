@@ -1,41 +1,56 @@
 # lekha
 
-lekha (లేఖ, "letter" or "writing") is the notes app I use every day. You type and write by hand on the same page, and it opens in about a tenth of a second.
+*లేఖ: Telugu for a letter, or a piece of writing.*
 
-I wanted something like Apple Notes or GoodNotes on Linux, but faster and without the clutter. So I wrote it from scratch in Zig. It draws itself with OpenGL ES straight on Wayland, with no toolkit in between.
+lekha is my notes app. I type in it, I write in it with a pen, and I draw on PDFs from class. It opens in about a tenth of a second, which is the main reason it exists.
 
-## What it does
+## Why I made it
 
-- **Writing:** headings, lists, checklists, quotes, code, tables and pictures. Markdown shortcuts work as you type.
-- **Pen:** pressure, five brushes, a highlighter, an eraser and a lasso. Hold the pen still to snap a shape. Scribble over something to delete it. Strike a line through words to cross them out.
-- **Charts and diagrams from plain text:** bar, line, pie and more, plus flowcharts, mind maps, sequence, class, database (ER), state, Gantt and Sankey diagrams. Paste Mermaid and it just works. Drag a box to move it, and export any chart as PNG or SVG.
-- **Linking:** `[[links]]`, #tags, backlinks and a graph of every note. Ctrl+click a link to read that note beside the one you're in.
-- **History:** replay how a note was written, and bring back any moment.
-- **Quick note:** `lekha --capture` opens a small window from anywhere and files the note when you press Ctrl+Enter.
-- **PDFs:** drop a PDF in (or run `lekha file.pdf`) and write on its pages. Only the pages on screen are drawn, on a separate thread, so even a 500-page book opens instantly.
-- **Tablet mode:** F11 hides everything except the page.
+I was getting a drawing tablet, and every notes app I tried on Linux had one of three problems. It looked like 2009, it took a second or two to open, or it needed a web browser to show me a to-do list. Apple Notes and GoodNotes get this right on a Mac or an iPad, so I set out to build that for my laptop, and make it faster.
 
-You don't need to learn any of this first. Press **F1** for every feature and its key, **Ctrl+P** for every command, or **/** on an empty line to insert something.
+So lekha is written from scratch in Zig. It draws every pixel itself with OpenGL ES, straight on Wayland, with no GTK, Qt or Electron in between. The whole program is about 11 MB.
 
-## Building
+## What it can do
 
-You need Zig 0.17.1 and the development files for Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU. For PDFs, run `tools/get-pdfium.sh` once. It downloads Google's PDFium library (checked against a fixed hash) to `~/.local/opt/pdfium`. lekha only loads it when you open a PDF.
+- **Write.** Headings, lists, checklists, quotes, code, tables and pictures. Markdown works as you type: `# `, `- `, `[] `, `**bold**`.
+- **Draw.** Pressure-sensitive pens (fountain, ballpoint, brush, pencil, nib), a highlighter, an eraser and a lasso. Hold the pen still at the end of a line and it snaps into a clean shape. Scribble over something to delete it. Strike through words to cross them out.
+- **Mark up PDFs.** Drop a PDF in and every page becomes part of a note you can write on. Only the pages on screen get drawn, on a separate thread, so an 80-page book shows up straight away.
+- **Make charts and diagrams from text.** Type a few lines and get bar, line or pie charts, flowcharts, mind maps, sequence, class, database and state diagrams, Gantt charts or Sankey flows. It reads Mermaid too. Drag the boxes around, and export any of it as PNG or SVG.
+- **Link your thinking.** `[[links]]`, #tags, backlinks and a graph of every note. Ctrl+click a link to open that note beside the one you're in.
+- **Rewind.** lekha records how a note was written. You can replay it like a video and bring back any moment.
+- **Catch ideas fast.** Super+Alt+N opens a small quick-note window from anywhere. Ctrl+Enter files it away.
+- **Get out of the way.** F11 hides everything but the page.
+
+You don't have to learn any of it up front. **F1** shows every feature and its key, **Ctrl+P** finds any command, and **/** on an empty line inserts things.
+
+## Things I care about
+
+- **Fast is a feature.** It starts in about 0.1 s and uses about 90 MB of memory. Typing never waits for the disk, and saving happens on a background thread.
+- **Your notes are yours.** Each note is a plain folder with a JSON file and its pictures in `~/Documents/Notes`. No database, no account, no cloud. If lekha disappeared tomorrow, your notes would still be readable.
+- **No surprises.** Deleted notes go to a `.trash` folder you can restore from. Undo works on everything, ink included.
+
+## Building it
+
+You need Zig 0.17.1 and the development files for Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix ~/.local
+tools/get-pdfium.sh        # once, for PDFs
 ```
 
-Your notes are plain folders and JSON files in `~/Documents/Notes`, so you can read them without lekha. Set `LEKHA_DIR` to use another folder. Settings live in `~/.config/lekha/settings.conf`, and there's a Settings page in the app too (Ctrl+,).
+`get-pdfium.sh` downloads Google's PDFium library (checked against a fixed hash) into `~/.local/opt/pdfium`. lekha only loads it when you actually open a PDF, so it costs nothing otherwise.
 
-## Tests
+To keep your notes somewhere else, set `LEKHA_DIR`. Settings are in the app (Ctrl+,) and in `~/.config/lekha/settings.conf`.
+
+## Testing it
 
 ```sh
 tests/run.sh               # debug build
 tests/run.sh ReleaseFast
 ```
 
-The tests are small scripts in `tests/*.lks` that type, click and draw in a hidden window and then check the result. Nothing appears on your screen. To try one by hand:
+Each test is a little script in `tests/*.lks` that types, clicks and draws in an invisible window, then checks what happened. Nothing ever shows up on your screen, so you can run them while you work.
 
-```sh
-LEKHA_DIR=$(mktemp -d) zig-out/bin/lekha --render out.png --script tests/charts.lks
-```
+## Fair warning
+
+This is a personal project that I use every day. It isn't a product. The file format may still change, and handwriting recognition isn't finished yet.
