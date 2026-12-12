@@ -826,6 +826,11 @@ pub const Painter = struct {
 
     /// Draws text; align 0 left, 0.5 centre, 1 right of x. Clipped to max_w with an ellipsis.
     pub fn text(p: *Painter, str: []const u8, x: f32, baseline: f32, f: u32, size: f32, col: Color, alignment: f32, max_w: f32) void {
+        if (p.r.svg) |sv| {
+            const weight: u16 = if (f == p.file(.semibold)) 600 else if (f == p.file(.medium)) 500 else 400;
+            sv.text(str, x, baseline, size, col, weight, alignment);
+            return;
+        }
         p.line.set(p.fonts, str, f, size);
         var glyphs = p.line.glyphs.items;
         var w = p.line.width;

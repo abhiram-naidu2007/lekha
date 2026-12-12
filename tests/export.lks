@@ -1,0 +1,19 @@
+# Export a chart or diagram: a PNG (twice the pixels) and an SVG, never over an older file
+type Export\n
+type ```er Shop\nCUSTOMER ||--o{ ORDER : places\nCUSTOMER {\n  int id PK\n}\n\n
+type ```chart\nMon 2\nTue 4\nWed 3\n\n
+type after
+key ctrl+p
+type export
+key Return
+expecttoast Put the caret
+key ctrl+Home
+key Down
+key ctrl+p
+type export
+key Return
+expecttoast Shop.png
+key ctrl+p
+type export
+key Return
+expecttoast Shop-2.png

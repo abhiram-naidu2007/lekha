@@ -134,6 +134,7 @@ pub const Cmd = enum {
     diagram_gantt,
     diagram_sankey,
     diagram_class,
+    export_chart,
     diagram_er,
     diagram_state,
     tidy_ink,
@@ -225,6 +226,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_gantt, .name = "Diagram: Gantt plan", .keys = "" },
     .{ .cmd = .diagram_sankey, .name = "Diagram: Sankey flows", .keys = "" },
     .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
+    .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
     .{ .cmd = .diagram_er, .name = "Diagram: database tables (ER)", .keys = "" },
     .{ .cmd = .diagram_state, .name = "Diagram: states", .keys = "" },
     .{ .cmd = .tidy_ink, .name = "Tidy last stroke into a shape", .keys = "hold the pen still" },
@@ -390,6 +392,9 @@ pub const App = struct {
     peek_key: u64 = 0,
     peek_since: i64 = 0,
     peek_wait: bool = false,
+    toast_buf: [240]u8 = undefined,
+    toast_len: usize = 0,
+    toast_until: i64 = 0,
     builder: ink.Builder,
     drag: Drag = .none,
     dgd: DgDrag = .{},
@@ -776,6 +781,122 @@ pub const App = struct {
         if (bi >= a.d.blocks.items.len) return 0;
         const b = &a.d.blocks.items[bi];
         return if (b.attrs.kind == .chart) b.id else 0;
+    }
+
+    pub fn say(a: *App, msg: []const u8) void {
+        const n = @min(msg.len, a.toast_buf.len);
+        @memcpy(a.toast_buf[0..n], msg[0..n]);
+        a.toast_len = n;
+        a.toast_until = sys.nowMs() + 3500;
+        a.needs_frame = true;
+    }
+
+    pub fn toastText(a: *const App) []const u8 {
+        return if (a.toast_until > 0) a.toast_buf[0..a.toast_len] else "";
+    }
+
+    fn drawToast(a: *App) void {
+        if (a.toast_until == 0) return;
+        const f = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(11);
+        const msg = a.toast_buf[0..a.toast_len];
+        const w = @min(a.textW(msg, f, sz) + a.u(28), a.width - a.u(24));
+        const h = a.u(32);
+        const cv = a.canvasRect();
+        const rc: Rect = .{ .x = @round(cv.x + (cv.w - w) / 2), .y = @round(a.height - a.u(104)), .w = @round(w), .h = h };
+        a.r.shadow(rc, a.th.crust.alpha(0.35), a.u(10), a.u(14));
+        a.r.border(rc, a.th.mantle, a.th.surface1.alpha(0.9), 1, a.u(10));
+        _ = a.text(msg, rc.x + a.u(14), rc.y + h / 2 + sz * 0.36, f, sz, a.th.fg, w - a.u(28));
+    }
+
+    fn exportDir(buf: []u8) []const u8 {
+        if (sys.getenv("LEKHA_DIR")) |d| if (d.len > 0) return std.fmt.bufPrint(buf, "{s}/.exports", .{d}) catch "";
+        const home = sys.getenv("HOME") orelse "/tmp";
+        return std.fmt.bufPrint(buf, "{s}/Pictures/Lekha", .{home}) catch "";
+    }
+
+    fn exportChart(a: *App) void {
+        const bi = a.sel.head.block;
+        if (bi >= a.d.blocks.items.len or a.d.blocks.items[bi].attrs.kind != .chart) return a.say("Put the caret in a chart or diagram first");
+        const b = &a.d.blocks.items[bi];
+        const ch = a.pg().chartOf(b) orelse return a.say("This chart has nothing to draw yet");
+        const rc = a.pg().chartRect(&a.d, bi);
+        const s = a.scale * layout.pt_px;
+        const pad = @round(16 * s);
+        var db: [1024]u8 = undefined;
+        const dir = exportDir(&db);
+        sys.makePath(dir) catch return a.say("Cannot make the export folder");
+        var stem_b: [96]u8 = undefined;
+        var sn: usize = 0;
+        const src_name = if (ch.title.len > 0) ch.title else if (a.d.title().len > 0) a.d.title() else "chart";
+        for (src_name) |ch_| {
+            if (sn >= 60) break;
+            if (std.ascii.isAlphanumeric(ch_) or ch_ == '-' or ch_ == '_') {
+                stem_b[sn] = ch_;
+                sn += 1;
+            } else if ((ch_ == ' ' or ch_ == '.') and sn > 0 and stem_b[sn - 1] != '-') {
+                stem_b[sn] = '-';
+                sn += 1;
+            }
+        }
+        while (sn > 0 and stem_b[sn - 1] == '-') sn -= 1;
+        const stem = if (sn > 0) stem_b[0..sn] else "chart";
+        var base_b: [1200]u8 = undefined;
+        var base: []const u8 = std.fmt.bufPrint(&base_b, "{s}/{s}", .{ dir, stem }) catch return;
+        var probe: [1300]u8 = undefined;
+        var n: u32 = 2;
+        while (sys.exists(std.fmt.bufPrint(&probe, "{s}.png", .{base}) catch return) and n < 1000) : (n += 1) {
+            base = std.fmt.bufPrint(&base_b, "{s}/{s}-{d}", .{ dir, stem, n }) catch return;
+        }
+        const w = rc.w + 2 * pad;
+        const h = rc.h + 2 * pad;
+        var svg: gl.Svg = .{ .gpa = a.gpa };
+        defer svg.deinit();
+        svg.print("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{d:.0}\" height=\"{d:.0}\" viewBox=\"0 0 {d:.2} {d:.2}\">\n", .{ w, h, w, h });
+        svg.rect(0, 0, w, h, a.th.bg, 0, null, 0);
+        var painter: chart_mod.Painter = .{ .gpa = a.gpa, .r = a.r, .fonts = a.fonts, .th = &a.th, .s = s, .verts = &a.page.verts, .mouse = .{ -1e9, -1e9 } };
+        defer painter.deinit();
+        const big: Rect = .{ .x = 0, .y = 0, .w = 1e6, .h = 1e6 };
+        a.r.svg = &svg;
+        painter.draw(ch, .{ .x = pad, .y = pad, .w = rc.w, .h = rc.h }, false, big);
+        a.r.svg = null;
+        svg.print("</svg>\n", .{});
+        var pb: [1300]u8 = undefined;
+        sys.writeAtomic(std.fmt.bufPrint(&pb, "{s}.svg", .{base}) catch return, svg.out.items) catch return a.say("Cannot write the SVG file");
+        const k: f32 = 2;
+        const pw: i32 = @intFromFloat(@ceil(w * k));
+        const ph: i32 = @intFromFloat(@ceil(h * k));
+        var prev: c.GLint = 0;
+        c.glGetIntegerv(c.GL_FRAMEBUFFER_BINDING, &prev);
+        var off = gl.Offscreen.init(pw, ph);
+        defer off.deinit();
+        a.r.begin(@intCast(pw), @intCast(ph));
+        painter.s = s * k;
+        painter.draw(ch, .{ .x = pad * k, .y = pad * k, .w = rc.w * k, .h = rc.h * k }, false, big);
+        a.fonts.upload(a.r);
+        a.r.flush(a.th.bg);
+        const px = off.read(a.gpa) catch {
+            c.glBindFramebuffer(c.GL_FRAMEBUFFER, @intCast(prev));
+            return a.say("Cannot read the picture back");
+        };
+        defer a.gpa.free(px);
+        c.glBindFramebuffer(c.GL_FRAMEBUFFER, @intCast(prev));
+        a.r.begin(@intFromFloat(a.width), @intFromFloat(a.height));
+        a.needs_frame = true;
+        var i: usize = 3;
+        while (i < px.len) : (i += 4) px[i] = 255;
+        var img: c.png_image = std.mem.zeroes(c.png_image);
+        img.version = c.PNG_IMAGE_VERSION;
+        img.width = @intCast(pw);
+        img.height = @intCast(ph);
+        img.format = c.PNG_FORMAT_RGBA;
+        var zb: [1300]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&zb, "{s}.png", .{base}, 0) catch return;
+        if (c.png_image_write_to_file(&img, z.ptr, 0, px.ptr, 0, null) == 0) return a.say("Cannot write the PNG file");
+        var mb: [1400]u8 = undefined;
+        const home = sys.getenv("HOME") orelse "";
+        const shown = if (home.len > 0 and std.mem.startsWith(u8, base, home)) base[home.len..] else base;
+        a.say(std.fmt.bufPrint(&mb, "Saved {s}{s}.png and .svg", .{ if (shown.ptr != base.ptr) "~" else "", shown }) catch "Saved");
     }
 
     fn diagramArea(a: *App, bi: u32) ?struct { ch: *chart_mod.Chart, plot: Rect, s: f32 } {
@@ -1376,6 +1497,12 @@ pub const App = struct {
             a.rewindPlay();
             next = if (next) |n| @min(n, now + 16) else now + 16;
         };
+        if (a.toast_until > 0) {
+            if (now >= a.toast_until) {
+                a.toast_until = 0;
+                a.needs_frame = true;
+            } else next = if (next) |n| @min(n, a.toast_until) else a.toast_until;
+        }
         if (a.peek_wait) {
             const due = a.peek_since + tip_delay;
             if (now >= due) a.needs_frame = true else next = if (next) |n| @min(n, due) else due;
@@ -1468,6 +1595,7 @@ pub const App = struct {
         if (a.quick != null) a.drawQuick();
         if (a.panel != .none) a.drawPanel();
         a.drawLinkPeek();
+        a.drawToast();
         a.drawTips();
 
         a.fonts.upload(r);
@@ -2580,6 +2708,7 @@ pub const App = struct {
             .diagram_gantt => a.makeChart(diagram_samples[5]),
             .diagram_sankey => a.makeChart(diagram_samples[6]),
             .diagram_class => a.makeChart(diagram_samples[7]),
+            .export_chart => a.exportChart(),
             .diagram_er => a.makeChart(diagram_samples[8]),
             .diagram_state => a.makeChart(diagram_samples[9]),
             .copy_markdown => {

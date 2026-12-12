@@ -67,6 +67,7 @@ pub const sections = [_]Section{
         .{ .what = "Database tables: A ||--o{ B : label; A { int id PK }", .how = "er", .cmd = "diagram_er" },
         .{ .what = "States: [*] --> A, A --> B : event", .how = "state", .cmd = "diagram_state" },
         .{ .what = "Move a box: drag it (kept as a pin line); open the note it names", .how = "drag · Ctrl click" },
+        .{ .what = "Export the chart or diagram under the caret as PNG and SVG (to Pictures/Lekha)", .how = "command", .cmd = "export_chart" },
         .{ .what = "Gantt: task, date or after id, length (3d 2w)", .how = "gantt", .cmd = "diagram_gantt" },
         .{ .what = "Sankey: A -> B: amount", .how = "sankey", .cmd = "diagram_sankey" },
         .{ .what = "Paste Mermaid text: it becomes a diagram", .how = "Ctrl V" },

@@ -638,6 +638,8 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 }
                 a.button(.left, false, a.held);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expecttoast")) {
+                if (std.mem.indexOf(u8, a.toastText(), rest) == null) fail(ln_no, "toast says", a.toastText());
             } else if (std.mem.eql(u8, cmd, "expecthas")) {
                 var it = std.mem.splitScalar(u8, rest, ' ');
                 const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;

@@ -307,6 +307,7 @@ pub const Renderer = struct {
     quads: std.ArrayList(Quad) = .empty,
     stream: std.ArrayList([2]f32) = .empty,
     cmds: std.ArrayList(Cmd) = .empty,
+    svg: ?*Svg = null,
     width: f32 = 1,
     height: f32 = 1,
     image: c.GLuint = 0,
@@ -425,6 +426,7 @@ pub const Renderer = struct {
 
     pub fn rect(r: *Renderer, x: f32, y: f32, w: f32, h: f32, col: Color, radius: f32) void {
         if (col.a <= 0) return;
+        if (r.svg) |s| s.rect(x, y, w, h, col, radius, null, 0);
         r.pushQuad(.{ .rect = .{ x, y, w, h }, .color = col.pack(), .params = .{ radius, 0, 0, 0 } }, 0);
     }
 
@@ -433,6 +435,7 @@ pub const Renderer = struct {
     }
 
     pub fn border(r: *Renderer, rc: Rect, fill: Color, line: Color, width: f32, radius: f32) void {
+        if (r.svg) |s| s.rect(rc.x, rc.y, rc.w, rc.h, fill, radius, line, width);
         r.pushQuad(.{ .rect = .{ rc.x, rc.y, rc.w, rc.h }, .color = fill.pack(), .bcolor = line.pack(), .params = .{ radius, width, 0, 0 } }, 0);
     }
 
@@ -460,6 +463,7 @@ pub const Renderer = struct {
     /// Vertices uploaded this frame (the stroke being drawn right now).
     pub fn streamMesh(r: *Renderer, verts: []const [2]f32, tx: f32, ty: f32, scale: f32, col: Color, fill: Fill) void {
         if (verts.len == 0) return;
+        if (r.svg) |s| s.mesh(verts, tx, ty, scale, col);
         const start: u32 = @intCast(r.stream.items.len);
         r.stream.appendSlice(r.gpa, verts) catch return;
         const p = col.pack();
@@ -577,6 +581,77 @@ pub const Renderer = struct {
     }
 };
 
+pub const Svg = struct {
+    gpa: std.mem.Allocator,
+    out: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(s: *Svg) void {
+        s.out.deinit(s.gpa);
+    }
+
+    pub fn print(s: *Svg, comptime fmt: []const u8, args: anytype) void {
+        s.out.print(s.gpa, fmt, args) catch {};
+    }
+
+    fn byte(v: f32) u8 {
+        return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
+    }
+
+    pub fn paint(s: *Svg, attr: []const u8, col: Color) void {
+        if (col.a <= 0) return s.print(" {s}=\"none\"", .{attr});
+        s.print(" {s}=\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ attr, byte(col.r), byte(col.g), byte(col.b) });
+        if (col.a < 0.999) s.print(" {s}-opacity=\"{d:.3}\"", .{ attr, col.a });
+    }
+
+    pub fn rect(s: *Svg, x: f32, y: f32, w: f32, h: f32, fill: Color, radius: f32, line: ?Color, lw: f32) void {
+        if (w <= 0 or h <= 0) return;
+        const stroked = line != null and lw > 0 and line.?.a > 0;
+        if (fill.a <= 0 and !stroked) return;
+        const k = if (stroked) lw / 2 else 0;
+        const rr = @max(0, @min(radius - k, @min(w, h) / 2 - k));
+        s.print("<rect x=\"{d:.2}\" y=\"{d:.2}\" width=\"{d:.2}\" height=\"{d:.2}\" rx=\"{d:.2}\"", .{ x + k, y + k, w - 2 * k, h - 2 * k, rr });
+        s.paint("fill", fill);
+        if (stroked) {
+            s.paint("stroke", line.?);
+            s.print(" stroke-width=\"{d:.2}\"", .{lw});
+        }
+        s.print("/>\n", .{});
+    }
+
+    pub fn mesh(s: *Svg, verts: []const [2]f32, tx: f32, ty: f32, k: f32, col: Color) void {
+        if (col.a <= 0 or verts.len < 3) return;
+        s.print("<path d=\"", .{});
+        var i: usize = 0;
+        while (i + 2 < verts.len) : (i += 3) {
+            var a = verts[i];
+            var b = verts[i + 1];
+            const cc = verts[i + 2];
+            const cross = (b[0] - a[0]) * (cc[1] - a[1]) - (b[1] - a[1]) * (cc[0] - a[0]);
+            if (@abs(cross) < 1e-6) continue;
+            if (cross < 0) std.mem.swap([2]f32, &a, &b);
+            s.print("M{d:.2} {d:.2}L{d:.2} {d:.2}L{d:.2} {d:.2}Z", .{ tx + a[0] * k, ty + a[1] * k, tx + b[0] * k, ty + b[1] * k, tx + cc[0] * k, ty + cc[1] * k });
+        }
+        s.print("\"", .{});
+        s.paint("fill", col);
+        s.print("/>\n", .{});
+    }
+
+    pub fn text(s: *Svg, str: []const u8, x: f32, y: f32, size: f32, col: Color, weight: u16, alignment: f32) void {
+        const anchor = if (alignment > 0.75) "end" else if (alignment > 0.25) "middle" else "start";
+        s.print("<text x=\"{d:.2}\" y=\"{d:.2}\" font-family=\"Inter, sans-serif\" font-style=\"normal\" font-size=\"{d:.2}\" font-weight=\"{d}\" text-anchor=\"{s}\"", .{ x, y, size, weight, anchor });
+        s.paint("fill", col);
+        s.print(">", .{});
+        for (str) |ch| switch (ch) {
+            '<' => s.print("&lt;", .{}),
+            '>' => s.print("&gt;", .{}),
+            '&' => s.print("&amp;", .{}),
+            '"' => s.print("&quot;", .{}),
+            else => s.out.append(s.gpa, ch) catch {},
+        };
+        s.print("</text>\n", .{});
+    }
+};
+
 /// Offscreen target for `lekha --render`: a 4x MSAA framebuffer resolved into a plain one.
 pub const Offscreen = struct {
     msaa_fbo: c.GLuint = 0,
@@ -610,6 +685,14 @@ pub const Offscreen = struct {
         c.glFramebufferRenderbuffer(c.GL_FRAMEBUFFER, c.GL_COLOR_ATTACHMENT0, c.GL_RENDERBUFFER, o.color);
         c.glBindFramebuffer(c.GL_FRAMEBUFFER, o.msaa_fbo);
         return o;
+    }
+
+    pub fn deinit(o: *Offscreen) void {
+        c.glDeleteFramebuffers(1, &o.msaa_fbo);
+        c.glDeleteFramebuffers(1, &o.fbo);
+        c.glDeleteRenderbuffers(1, &o.msaa_color);
+        c.glDeleteRenderbuffers(1, &o.msaa_stencil);
+        c.glDeleteRenderbuffers(1, &o.color);
     }
 
     /// Resolves the samples and returns top-down RGBA rows.
