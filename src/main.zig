@@ -26,6 +26,7 @@ pub const graph = @import("graph.zig");
 pub const chart = @import("chart.zig");
 pub const shapes = @import("shapes.zig");
 pub const images = @import("images.zig");
+pub const table = @import("table.zig");
 
 fn usage() noreturn {
     std.debug.print("usage: lekha [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
@@ -226,13 +227,52 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
             } else if (std.mem.eql(u8, cmd, "scroll") and nn >= 1) {
                 a.scrollBy(0, nums[0], false);
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "pasteclip")) {
+                // pasteclip: what lekha itself copied last (the rich copy)
+                const t = try gpa.dupe(u8, a.clip_text orelse "");
+                defer gpa.free(t);
+                a.paste(t, false);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expectcell") and nn >= 3) {
+                // expectcell B R C VALUE: the table cell shows VALUE (formulas evaluated)
+                const bi: usize = @intFromFloat(nums[0]);
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                for (0..3) |_| _ = it.next();
+                const want = it.rest();
+                var got_buf: [96]u8 = undefined;
+                var got: []const u8 = "<none>";
+                if (bi < a.d.blocks.items.len) {
+                    const tt = a.d.blocks.items[bi].text.items;
+                    var g: table.Grid = .{};
+                    defer g.deinit(gpa);
+                    try g.build(gpa, tt);
+                    var ev = try table.Eval.init(gpa, tt, &g);
+                    defer ev.deinit(gpa);
+                    if (g.at(@intFromFloat(nums[1]), @intFromFloat(nums[2]))) |_| {
+                        const f = table.format(got_buf[32..], ev.cell(g.rows.items[@intFromFloat(nums[1])] + @as(usize, @intFromFloat(nums[2]))));
+                        got = std.fmt.bufPrint(got_buf[0..32], "{s}", .{f}) catch f;
+                    }
+                }
+                if (!std.mem.eql(u8, got, want)) {
+                    std.log.err("script line {d}: cell shows \"{s}\", expected \"{s}\"", .{ ln_no, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectimage") and nn >= 1) {
+                // expectimage B: block B is a picture whose file loads
+                const bi: usize = @intFromFloat(nums[0]);
+                const ok = bi < a.d.blocks.items.len and a.d.blocks.items[bi].attrs.kind == .image and
+                    !a.imgs.get(a.st.notes.items[a.note.?].dir, a.d.blocks.items[bi].attrs.media).failed;
+                if (!ok) {
+                    std.log.err("script line {d}: block {d} is not a picture that loads", .{ ln_no, bi });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "paste")) {
                 var buf: std.ArrayList(u8) = .empty;
                 defer buf.deinit(gpa);
                 var k: usize = 0;
                 while (k < rest.len) : (k += 1) {
-                    if (rest[k] == '\\' and k + 1 < rest.len and rest[k + 1] == 'n') {
-                        try buf.append(gpa, '\n');
+                    if (rest[k] == '\\' and k + 1 < rest.len and (rest[k + 1] == 'n' or rest[k + 1] == 't')) {
+                        try buf.append(gpa, if (rest[k + 1] == 'n') '\n' else '\t');
                         k += 1;
                     } else try buf.append(gpa, rest[k]);
                 }
@@ -391,7 +431,18 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 // expect <block> <text>: stop with an error when the block's text differs
                 var it = std.mem.splitScalar(u8, rest, ' ');
                 const bi = std.fmt.parseInt(usize, it.next() orelse "0", 10) catch 0;
-                const want = it.rest();
+                // \n and \t stand for a newline and a tab
+                var wb: std.ArrayList(u8) = .empty;
+                defer wb.deinit(gpa);
+                const exp_raw = it.rest();
+                var k: usize = 0;
+                while (k < exp_raw.len) : (k += 1) {
+                    if (exp_raw[k] == '\\' and k + 1 < exp_raw.len and (exp_raw[k + 1] == 'n' or exp_raw[k + 1] == 't')) {
+                        try wb.append(gpa, if (exp_raw[k + 1] == 'n') '\n' else '\t');
+                        k += 1;
+                    } else try wb.append(gpa, exp_raw[k]);
+                }
+                const want = wb.items;
                 const got = if (bi < a.d.blocks.items.len) a.d.blocks.items[bi].text.items else "<none>";
                 if (!std.mem.eql(u8, got, want)) {
                     std.log.err("script line {d}: block {d} is \"{s}\", expected \"{s}\"", .{ ln_no, bi, got, want });

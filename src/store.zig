@@ -343,7 +343,7 @@ pub const Store = struct {
                 continue;
             }
             if (prev.items.len > 0) try prev.append(s.gpa, ' ');
-            for (t) |ch| try prev.append(s.gpa, if (ch == '\n') ' ' else ch);
+            for (t) |ch| try prev.append(s.gpa, if (ch == '\n' or ch == '\t') ' ' else ch);
             if (prev.items.len > 160) break;
         }
         m.preview = try prev.toOwnedSlice(s.gpa);

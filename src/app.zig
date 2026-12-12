@@ -19,6 +19,7 @@ const graph_mod = @import("graph.zig");
 const chart_mod = @import("chart.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
+const table = @import("table.zig");
 
 const Color = theme.Color;
 const Rect = gl.Rect;
@@ -99,6 +100,11 @@ pub const Cmd = enum {
     redo,
     select_all,
     insert_date,
+    table,
+    table_row,
+    table_col,
+    table_del_row,
+    table_del_col,
     daily,
     daily_prev,
     daily_next,
@@ -150,6 +156,11 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .redo, .name = "Redo", .keys = "Ctrl Shift Z" },
     .{ .cmd = .select_all, .name = "Select all", .keys = "Ctrl A" },
     .{ .cmd = .insert_date, .name = "Insert today's date", .keys = "" },
+    .{ .cmd = .table, .name = "Table", .keys = "Ctrl Alt T" },
+    .{ .cmd = .table_row, .name = "Table: add a row below", .keys = "Ctrl Alt Down" },
+    .{ .cmd = .table_col, .name = "Table: add a column to the right", .keys = "Ctrl Alt Right" },
+    .{ .cmd = .table_del_row, .name = "Table: delete the row", .keys = "" },
+    .{ .cmd = .table_del_col, .name = "Table: delete the column", .keys = "" },
     .{ .cmd = .daily, .name = "Today's note", .keys = "Ctrl Shift D" },
     .{ .cmd = .daily_prev, .name = "Previous daily note", .keys = "Alt [" },
     .{ .cmd = .daily_next, .name = "Next daily note", .keys = "Alt ]" },
@@ -314,6 +325,9 @@ pub const App = struct {
     clip_doc: ?doc.Doc = null,
     /// the last copy was a whole paragraph (copy with nothing selected)
     clip_whole: bool = false,
+    /// the note the rich copy came from (its pictures live there)
+    clip_dir: ?[]u8 = null,
+    live_buf: [160]u8 = undefined,
     quick: ?Quick = null,
     /// find (and replace) in the open note
     find: ?Find = null,
@@ -405,6 +419,7 @@ pub const App = struct {
         a.vault_tags.deinit(a.gpa);
         a.gverts_hi.deinit(a.gpa);
         if (a.clipboard_out) |t| a.gpa.free(t);
+        if (a.clip_dir) |t| a.gpa.free(t);
         if (a.clip_text) |t| a.gpa.free(t);
         if (a.clip_doc) |*cd| cd.deinit();
         a.gpa.destroy(a);
@@ -695,6 +710,7 @@ pub const App = struct {
         a.d.deinit();
         a.d = d;
         a.note = index;
+        a.sweepPictures();
         a.page.reset();
         a.imgs.clear();
         a.scroll = 0;
@@ -1682,7 +1698,9 @@ pub const App = struct {
             if (t.len == 0) continue;
             var n = @min(t.len, 160);
             while (n < t.len and n > 0 and (t[n] & 0xC0) == 0x80) n -= 1;
-            return t[0..n];
+            // table cells and code lines read as words
+            for (t[0..n], 0..) |ch, k| a.live_buf[k] = if (ch == '\n' or ch == '\t') ' ' else ch;
+            return a.live_buf[0..n];
         }
         return "";
     }
@@ -1992,6 +2010,11 @@ pub const App = struct {
             .graph => if (a.graph_on and !a.gv.?.local) a.closeGraph() else a.openGraph(false),
             .local_graph => if (a.graph_on and a.gv.?.local) a.closeGraph() else a.openGraph(true),
             .tidy_ink => a.tidyLastStroke(),
+            .table => a.makeTable(null),
+            .table_row => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableAddRow(false),
+            .table_col => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableAddCol(),
+            .table_del_row => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableDelRow(),
+            .table_del_col => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableDelCol(),
             .daily => a.openDaily(),
             .daily_prev => a.stepDaily(-1),
             .daily_next => a.stepDaily(1),
@@ -2034,6 +2057,33 @@ pub const App = struct {
         a.refilter();
     }
 
+    /// A table as a pipe table, formulas as their values.
+    fn markdownTable(a: *App, out: *std.ArrayList(u8), tt: []const u8) !void {
+        var g: table.Grid = .{};
+        defer g.deinit(a.gpa);
+        try g.build(a.gpa, tt);
+        var ev = try table.Eval.init(a.gpa, tt, &g);
+        defer ev.deinit(a.gpa);
+        for (0..g.rowCount()) |r| {
+            if (r > 0) try out.append(a.gpa, '\n');
+            try out.append(a.gpa, '|');
+            for (0..g.cols) |col| {
+                var vb: [64]u8 = undefined;
+                const shown = if (g.at(@intCast(r), @intCast(col))) |_| table.format(&vb, ev.cell(g.rows.items[r] + col)) else "";
+                try out.append(a.gpa, ' ');
+                for (shown) |ch| {
+                    if (ch == '|') try out.append(a.gpa, '\\');
+                    try out.append(a.gpa, ch);
+                }
+                try out.appendSlice(a.gpa, " |");
+            }
+            if (r == 0) {
+                try out.appendSlice(a.gpa, "\n|");
+                for (0..g.cols) |_| try out.appendSlice(a.gpa, " --- |");
+            }
+        }
+    }
+
     /// The note as Markdown (ink is left out: it has no Markdown form).
     fn markdown(a: *App) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
@@ -2061,11 +2111,12 @@ pub const App = struct {
                 },
                 .chart => try out.appendSlice(a.gpa, "```chart\n"),
                 .image => try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
+                .table => try a.markdownTable(&out, b.text.items),
             }
             if (k == .code) {
                 try out.appendSlice(a.gpa, b.text.items);
-            } else if (k == .image) {
-                // written above, with its caption
+            } else if (k == .image or k == .table) {
+                // written above
             } else if (k == .chart) {
                 try out.appendSlice(a.gpa, std.mem.trimEnd(u8, b.text.items, "\n"));
                 try out.appendSlice(a.gpa, "\n```");
@@ -2790,6 +2841,12 @@ pub const App = struct {
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_G or sym == c.XKB_KEY_g)) return a.run(.local_graph);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_F or sym == c.XKB_KEY_f)) return a.run(.find);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.run(.daily);
+        if (m.ctrl and m.alt and !m.shift and a.find == null) switch (sym) {
+            c.XKB_KEY_t => return a.run(.table),
+            c.XKB_KEY_Down => return a.run(.table_row),
+            c.XKB_KEY_Right => return a.run(.table_col),
+            else => {},
+        };
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_N or sym == c.XKB_KEY_n)) return a.run(.from_template);
         if (a.find != null and a.find.?.focus) return a.findKey(sym, utf8, m);
         if (a.search_focus) return a.searchKey(sym, utf8, m);
@@ -3655,6 +3712,17 @@ pub const App = struct {
         const s0 = a.sel.start();
         const s1 = a.sel.end();
         if (s0.block == s1.block) {
+            if (a.blk(s0.block).attrs.kind == .table) {
+                // cells empty out; the table keeps its shape
+                var k = s1.off;
+                while (k > s0.off) {
+                    var j = k;
+                    while (j > s0.off and !isSep(a.blk(s0.block).text.items[j - 1])) j -= 1;
+                    if (j < k) try a.d.replace(s0.block, j, k - j, "", 0);
+                    k = if (j > s0.off) j - 1 else s0.off;
+                }
+                return s0;
+            }
             try a.d.replace(s0.block, s0.off, s1.off - s0.off, "", 0);
             return s0;
         }
@@ -3702,7 +3770,7 @@ pub const App = struct {
     fn markdownShortcut(a: *App) void {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
-        if (b.attrs.kind == .code or b.attrs.kind == .chart) return;
+        if (b.attrs.kind == .code or b.attrs.kind == .chart or b.attrs.kind == .table or b.attrs.kind == .image) return;
         const t = b.text.items[0..pos.off];
         const Rule = struct { pre: []const u8, kind: doc.Kind, checked: bool = false };
         const rules = [_]Rule{
@@ -3732,7 +3800,7 @@ pub const App = struct {
     fn inlineMarkdown(a: *App) void {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
-        if (b.attrs.kind == .code or b.attrs.kind == .chart) return;
+        if (b.attrs.kind == .code or b.attrs.kind == .chart or b.attrs.kind == .table or b.attrs.kind == .image) return;
         const t = b.text.items[0..pos.off];
         const S = font.Style;
         const Rule = struct { d: []const u8, mask: u8 };
@@ -3778,6 +3846,7 @@ pub const App = struct {
     }
 
     fn enter(a: *App, soft: bool) void {
+        if (a.blk(a.sel.head.block).attrs.kind == .table and !soft) return a.tableEnter();
         a.d.begin(a.sel, .other);
         defer a.d.commit(a.sel);
         var pos = a.sel.head;
@@ -3839,6 +3908,14 @@ pub const App = struct {
                 a.changed();
                 return;
             }
+            // after a table: an empty line goes away, else the caret steps into the table
+            if (b.attrs.kind == .p and b.attrs.indent == 0 and pos.block > 0 and a.blk(pos.block - 1).attrs.kind == .table) {
+                const prev = pos.block - 1;
+                if (b.len() == 0) a.d.removeBlock(pos.block, a.blk(prev).id, a.pg().tops.items[pos.block] - a.pg().tops.items[prev]) catch return;
+                a.sel = doc.Sel.caret(.{ .block = prev, .off = a.blk(prev).len() });
+                a.changed();
+                return;
+            }
             // the picture goes; its caption stays as plain text (undo brings the picture back)
             if (b.attrs.kind == .image) {
                 a.d.setAttrs(pos.block, .{});
@@ -3861,7 +3938,17 @@ pub const App = struct {
             return;
         }
         const l = a.pg().lay(b);
-        const from = if (word) layout.wordLeft(a.gpa, b.text.items, pos.off) else l.stepLeft(pos.off);
+        var from = if (word) layout.wordLeft(a.gpa, b.text.items, pos.off) else l.stepLeft(pos.off);
+        if (b.attrs.kind == .table) {
+            // at a cell's start the caret steps back into the cell before; a cell never merges
+            if (isSep(b.text.items[pos.off - 1])) {
+                a.sel = doc.Sel.caret(.{ .block = pos.block, .off = pos.off - 1 });
+                return;
+            }
+            var k = pos.off;
+            while (k > from and !isSep(b.text.items[k - 1])) k -= 1;
+            from = k;
+        }
         a.d.replace(pos.block, from, pos.off - from, "", 0) catch return;
         a.sel = doc.Sel.caret(.{ .block = pos.block, .off = from });
         a.changed();
@@ -3879,6 +3966,7 @@ pub const App = struct {
         const pos = a.sel.head;
         const b = a.blk(pos.block);
         if (pos.off >= b.len()) {
+            if (b.attrs.kind == .table) return;
             if (pos.block + 1 < a.d.blocks.items.len) {
                 const dy = a.pg().tops.items[pos.block + 1] - a.pg().tops.items[pos.block];
                 a.d.join(pos.block, dy) catch return;
@@ -3887,9 +3975,236 @@ pub const App = struct {
             return;
         }
         const l = a.pg().lay(b);
-        const to = if (word) layout.wordRight(a.gpa, b.text.items, pos.off) else l.stepRight(pos.off);
+        var to = if (word) layout.wordRight(a.gpa, b.text.items, pos.off) else l.stepRight(pos.off);
+        if (b.attrs.kind == .table) {
+            if (isSep(b.text.items[pos.off])) return;
+            var k = pos.off;
+            while (k < to and !isSep(b.text.items[k])) k += 1;
+            to = k;
+        }
         a.d.replace(pos.block, pos.off, to - pos.off, "", 0) catch return;
         a.changed();
+    }
+
+    // ------------------------------------------------------------ tables
+
+    fn isSep(ch: u8) bool {
+        return ch == '\t' or ch == '\n';
+    }
+
+    fn tableGrid(a: *App, bi: u32) ?table.Grid {
+        var g: table.Grid = .{};
+        g.build(a.gpa, a.blk(bi).text.items) catch {
+            g.deinit(a.gpa);
+            return null;
+        };
+        return g;
+    }
+
+    /// Selects a cell's text (typing replaces it, as in a spreadsheet).
+    fn selectCell(a: *App, bi: u32, cl: [2]u32) void {
+        a.sel = .{ .anchor = .{ .block = bi, .off = cl[0] }, .head = .{ .block = bi, .off = cl[1] } };
+        a.goal_x = null;
+        a.revealCaret();
+    }
+
+    /// Tab: the next cell (a new row after the last); Shift+Tab: the cell before.
+    fn tableTab(a: *App, back: bool) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        const rc = g.find(a.sel.head.off);
+        var ci = g.rows.items[rc[0]] + rc[1];
+        if (back) {
+            if (ci == 0) return;
+            ci -= 1;
+            return a.selectCell(bi, g.cells.items[ci]);
+        }
+        if (ci + 1 < g.cells.items.len) return a.selectCell(bi, g.cells.items[ci + 1]);
+        a.tableAddRow(true);
+    }
+
+    /// A new empty row below the caret's (or at the end); the caret goes to its first cell.
+    fn tableAddRow(a: *App, at_end: bool) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        const row = if (at_end) g.rowCount() - 1 else g.find(a.sel.head.off)[0];
+        const end = g.cells.items[g.rows.items[row + 1] - 1][1];
+        var buf: [258]u8 = undefined;
+        const n = @min(@max(g.cols, 1), 256);
+        buf[0] = '\n';
+        @memset(buf[1..n], '\t');
+        a.d.begin(a.sel, .other);
+        a.d.replace(bi, end, 0, buf[0..n], 0) catch {};
+        a.sel = doc.Sel.caret(.{ .block = bi, .off = end + 1 });
+        a.d.commit(a.sel);
+        a.changed();
+        a.revealCaret();
+    }
+
+    /// Return: a new row below. On an empty last row: that row goes and writing continues
+    /// below the table.
+    fn tableEnter(a: *App) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        const row = g.find(a.sel.head.off)[0];
+        const b = a.blk(bi);
+        const r0 = g.cells.items[g.rows.items[row]][0];
+        const r1 = g.cells.items[g.rows.items[row + 1] - 1][1];
+        var empty = true;
+        for (b.text.items[r0..r1]) |ch| if (!isSep(ch) and ch != ' ') {
+            empty = false;
+        };
+        if (!(empty and row + 1 == g.rowCount() and row > 0)) return a.tableAddRow(false);
+        a.d.begin(a.sel, .other);
+        a.d.replace(bi, r0 - 1, r1 - r0 + 1, "", 0) catch {};
+        // an empty paragraph already below the table takes the caret
+        const below_empty = bi + 1 < a.d.blocks.items.len and a.blk(bi + 1).len() == 0 and a.blk(bi + 1).attrs.kind == .p;
+        if (!below_empty) _ = a.d.insertBlock(bi + 1, .{}, "") catch {};
+        a.sel = doc.Sel.caret(.{ .block = bi + 1, .off = 0 });
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    /// A column after the caret's cell, in every row.
+    fn tableAddCol(a: *App) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        const col = g.find(a.sel.head.off)[1];
+        a.d.begin(a.sel, .other);
+        var r = g.rowCount();
+        while (r > 0) {
+            r -= 1;
+            const ri: u32 = @intCast(r);
+            // short rows get the cells they lack first
+            const have = g.rows.items[r + 1] - g.rows.items[r];
+            const last = g.cells.items[g.rows.items[r + 1] - 1][1];
+            if (have <= col) {
+                var buf: [257]u8 = undefined;
+                const n = @min(col + 1 - have + 1, 256);
+                @memset(buf[0..n], '\t');
+                a.d.replace(bi, last, 0, buf[0..n], 0) catch {};
+            } else a.d.replace(bi, g.at(ri, col).?[1], 0, "\t", 0) catch {};
+        }
+        var g2 = a.tableGrid(bi) orelse return;
+        defer g2.deinit(a.gpa);
+        const row = g.find(a.sel.head.off)[0];
+        if (g2.at(row, col + 1)) |cl| a.sel = doc.Sel.caret(.{ .block = bi, .off = cl[0] });
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    fn tableDelRow(a: *App) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        if (g.rowCount() <= 1) return;
+        const row = g.find(a.sel.head.off)[0];
+        const r0 = g.cells.items[g.rows.items[row]][0];
+        const r1 = g.cells.items[g.rows.items[row + 1] - 1][1];
+        a.d.begin(a.sel, .other);
+        // the row and one newline (the one after it, or before the last row)
+        if (row + 1 < g.rowCount()) a.d.replace(bi, r0, r1 - r0 + 1, "", 0) catch {} else a.d.replace(bi, r0 - 1, r1 - r0 + 1, "", 0) catch {};
+        const off = @min(if (row + 1 < g.rowCount()) r0 else r0 - 1, a.blk(bi).len());
+        a.sel = doc.Sel.caret(.{ .block = bi, .off = off });
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    fn tableDelCol(a: *App) void {
+        const bi = a.sel.head.block;
+        var g = a.tableGrid(bi) orelse return;
+        defer g.deinit(a.gpa);
+        if (g.cols <= 1) return;
+        const col = g.find(a.sel.head.off)[1];
+        a.d.begin(a.sel, .other);
+        var r = g.rowCount();
+        while (r > 0) {
+            r -= 1;
+            const cl = g.at(@intCast(r), col) orelse continue;
+            const have = g.rows.items[r + 1] - g.rows.items[r];
+            // the cell and its tab (after it, or before the row's last cell)
+            if (col + 1 < have) a.d.replace(bi, cl[0], cl[1] - cl[0] + 1, "", 0) catch {} else if (col > 0) a.d.replace(bi, cl[0] - 1, cl[1] - cl[0] + 1, "", 0) catch {};
+        }
+        a.sel = doc.Sel.caret(.{ .block = bi, .off = @min(a.sel.head.off, a.blk(bi).len()) });
+        var g2 = a.tableGrid(bi) orelse return;
+        defer g2.deinit(a.gpa);
+        const row = @min(g.find(a.sel.head.off)[0], g2.rowCount() - 1);
+        if (g2.at(row, @min(col, g2.cols - 1))) |cl| a.sel = doc.Sel.caret(.{ .block = bi, .off = cl[0] });
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    /// A 3 by 3 table at the caret (or the caret's empty paragraph becomes one).
+    fn makeTable(a: *App, text_in: ?[]const u8) void {
+        a.setTool(.text);
+        const t = text_in orelse "\t\t\n\t\t\n\t\t";
+        a.d.begin(a.sel, .other);
+        defer a.d.commit(a.sel);
+        var pos = a.sel.head;
+        if (!a.sel.empty()) pos = a.deleteSel() catch return;
+        if (pos.block == 0) {
+            if (a.d.blocks.items.len == 1) _ = a.d.insertBlock(1, .{}, "") catch return;
+            pos = .{ .block = 1, .off = 0 };
+        }
+        const b = a.blk(pos.block);
+        const at: u32 = if (b.len() == 0 and b.attrs.kind == .p) pos.block else pos.block + 1;
+        if (at == pos.block) a.d.setAttrs(at, .{ .kind = .table }) else _ = a.d.insertBlock(at, .{ .kind = .table }, "") catch return;
+        a.d.replace(at, 0, 0, t, 0) catch return;
+        if (at + 1 >= a.d.blocks.items.len) _ = a.d.insertBlock(at + 1, .{}, "") catch {};
+        a.sel = doc.Sel.caret(.{ .block = at, .off = 0 });
+        a.changed();
+        a.revealCaret();
+    }
+
+    /// Pasted text that is a table: tab-separated lines (from a spreadsheet) or a Markdown
+    /// pipe table. Returns it as table text (tab-separated), owned by the caller.
+    fn asTable(a: *App, t: []const u8) ?[]u8 {
+        var lines = std.mem.splitScalar(u8, std.mem.trim(u8, t, "\r\n"), '\n');
+        var out: std.ArrayList(u8) = .empty;
+        var n_rows: usize = 0;
+        var pipe = false;
+        while (lines.next()) |raw| {
+            const ln = std.mem.trimEnd(u8, raw, "\r");
+            const tl = std.mem.trim(u8, ln, " ");
+            if (n_rows == 0) pipe = tl.len > 1 and tl[0] == '|';
+            if (pipe) {
+                if (tl.len < 2 or tl[0] != '|') {
+                    out.deinit(a.gpa);
+                    return null;
+                }
+                // the |---|:--:| rule under the header is not a row
+                var rule = true;
+                for (tl) |ch| if (std.mem.indexOfScalar(u8, "|-: ", ch) == null) {
+                    rule = false;
+                };
+                if (rule) continue;
+                if (n_rows > 0) out.append(a.gpa, '\n') catch return null;
+                const inner = std.mem.trim(u8, tl, "|");
+                var cells = std.mem.splitScalar(u8, inner, '|');
+                var k: usize = 0;
+                while (cells.next()) |cl| : (k += 1) {
+                    if (k > 0) out.append(a.gpa, '\t') catch return null;
+                    out.appendSlice(a.gpa, std.mem.trim(u8, cl, " ")) catch return null;
+                }
+            } else {
+                if (std.mem.indexOfScalar(u8, ln, '\t') == null) {
+                    out.deinit(a.gpa);
+                    return null;
+                }
+                if (n_rows > 0) out.append(a.gpa, '\n') catch return null;
+                out.appendSlice(a.gpa, ln) catch return null;
+            }
+            n_rows += 1;
+        }
+        if (n_rows < 2) {
+            out.deinit(a.gpa);
+            return null;
+        }
+        return out.toOwnedSlice(a.gpa) catch null;
     }
 
     /// Makes the caret's block a chart. With a source ("calendar notes"), a new chart block
@@ -4176,6 +4491,7 @@ pub const App = struct {
             c.XKB_KEY_Delete => return a.deleteFwd(false),
             c.XKB_KEY_Tab, c.XKB_KEY_ISO_Left_Tab => {
                 const b = a.blk(a.sel.head.block);
+                if (b.attrs.kind == .table) return a.tableTab(ext);
                 if (b.attrs.kind.isList() or !a.sel.empty() and a.sel.start().block != a.sel.end().block) return a.indent(if (ext) -1 else 1);
                 if (!ext) a.insertText("\t");
                 return;
@@ -4227,6 +4543,57 @@ pub const App = struct {
         a.clip_text = a.gpa.dupe(u8, t) catch null;
         if (a.clip_doc) |*cd| cd.deinit();
         a.clip_doc = a.sliceDoc() catch null;
+        if (a.clip_dir) |old| a.gpa.free(old);
+        a.clip_dir = if (a.note) |i| a.gpa.dupe(u8, a.st.notes.items[i].dir) catch null else null;
+    }
+
+    /// Pictures in the rich copy follow it into this note.
+    fn bringPictures(a: *App) void {
+        const from = a.clip_dir orelse return;
+        const cd = a.clip_doc orelse return;
+        const i = a.note orelse return;
+        const to = a.st.notes.items[i].dir;
+        if (std.mem.eql(u8, from, to)) return;
+        for (cd.blocks.items) |b| if (b.attrs.kind == .image) {
+            var pa: [4096]u8 = undefined;
+            var pb: [4096]u8 = undefined;
+            const src = images_mod.fileName(&pa, from, b.attrs.media) catch continue;
+            const dst = images_mod.fileName(&pb, to, b.attrs.media) catch continue;
+            if (sys.exists(dst)) continue;
+            const data = sys.readFile(a.gpa, src, 256 << 20) catch continue;
+            defer a.gpa.free(data);
+            sys.writeAtomic(dst, data) catch {};
+        };
+    }
+
+    /// Pictures no block shows any more (deleted, or undone and then the note closed) go to
+    /// the trash, unless a copy still holds them.
+    fn sweepPictures(a: *App) void {
+        const i = a.note orelse return;
+        const dir = a.st.notes.items[i].dir;
+        const entries = sys.listDir(a.gpa, dir) catch return;
+        defer sys.freeEntries(a.gpa, entries);
+        for (entries) |e| {
+            if (e.dir or e.name.len != 20 or !std.mem.endsWith(u8, e.name, ".png")) continue;
+            const id = std.fmt.parseInt(u64, e.name[0..16], 16) catch continue;
+            var used = false;
+            for (a.d.blocks.items) |b| if (b.attrs.kind == .image and b.attrs.media == id) {
+                used = true;
+            };
+            if (a.clip_doc) |cd| for (cd.blocks.items) |b| if (b.attrs.kind == .image and b.attrs.media == id) {
+                used = true;
+            };
+            if (used) continue;
+            var pa: [4096]u8 = undefined;
+            var pb: [4096]u8 = undefined;
+            const src = std.fmt.bufPrint(&pa, "{s}/{s}", .{ dir, e.name }) catch continue;
+            const tdir = std.fmt.bufPrint(&pb, "{s}/.trash", .{a.st.root}) catch continue;
+            sys.makePath(tdir) catch continue;
+            var pc: [4096]u8 = undefined;
+            const stem = std.fs.path.basename(dir);
+            const dst = std.fmt.bufPrint(&pc, "{s}/{s}-{s}", .{ tdir, stem[0 .. stem.len - ".lekha".len], e.name }) catch continue;
+            sys.rename(src, dst) catch {};
+        }
     }
 
     fn cut(a: *App) void {
@@ -4328,9 +4695,29 @@ pub const App = struct {
         }
         if (!std.unicode.utf8ValidateSlice(t)) return;
         if (a.tool != .text) a.setTool(.text);
+        if (a.blk(a.sel.head.block).attrs.kind == .table) {
+            // into a table the text goes as it is: its tabs and lines become cells and rows
+            var clean: std.ArrayList(u8) = .empty;
+            defer clean.deinit(a.gpa);
+            for (std.mem.trimEnd(u8, t, "\r\n")) |ch| if (ch != '\r') clean.append(a.gpa, ch) catch return;
+            a.insertText(clean.items);
+            return;
+        }
+        if (a.asTable(t)) |tt| {
+            defer a.gpa.free(tt);
+            const b = a.blk(a.sel.head.block);
+            if (a.sel.empty() and b.len() == 0 and b.attrs.kind == .p) {
+                a.makeTable(tt);
+                // writing goes on below the pasted table
+                const bi = a.sel.head.block;
+                if (bi + 1 < a.d.blocks.items.len) a.sel = doc.Sel.caret(.{ .block = bi + 1, .off = 0 });
+                return;
+            }
+        }
         const rich = !plain and if (a.clip_text) |ct| std.mem.eql(u8, ct, t) and a.clip_doc != null else false;
         a.d.begin(a.sel, .other);
         defer a.d.commit(a.sel);
+        if (rich) a.bringPictures();
         if (rich and a.clip_whole and a.sel.empty()) {
             // whole paragraphs go in above the caret's paragraph; the caret stays with its text
             const at = a.sel.head.block;

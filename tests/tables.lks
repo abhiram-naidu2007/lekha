@@ -1,0 +1,66 @@
+# Tables: make, fill with Tab, rows with Return, formulas, columns, paste a sheet
+type Budget\n
+key ctrl+alt+t
+expectkind 1 table
+expect 1 \t\t\n\t\t\n\t\t
+type Item
+key Tab
+type Qty
+key Tab
+type Price
+key Tab
+type Pens
+key Tab
+type 3
+key Tab
+type 1.5
+key Tab
+type Paper
+key Tab
+type 10
+key Tab
+type 0.25
+# Tab after the last cell adds a row
+key Tab
+type Total
+key Tab
+type =sum(B2:B3)
+key Tab
+type =B2*C2+B3*C3
+expect 1 Item\tQty\tPrice\nPens\t3\t1.5\nPaper\t10\t0.25\nTotal\t=sum(B2:B3)\t=B2*C2+B3*C3
+expectcell 1 3 1 13
+expectcell 1 3 2 7
+# Backspace at a cell's start never merges cells
+key Home
+key BackSpace
+expect 1 Item\tQty\tPrice\nPens\t3\t1.5\nPaper\t10\t0.25\nTotal\t=sum(B2:B3)\t=B2*C2+B3*C3
+# Backspace stepped back to the end of the row above; a column goes after its cell
+key ctrl+alt+Right
+expect 1 Item\tQty\tPrice\t\nPens\t3\t1.5\t\nPaper\t10\t0.25\t\nTotal\t=sum(B2:B3)\t=B2*C2+B3*C3\t
+key ctrl+z
+# Shift+Tab selects the cell before; typing replaces it
+key shift+Tab
+type 2
+expectcell 1 3 1 5
+expect 1 Item\tQty\tPrice\nPens\t3\t1.5\nPaper\t2\t0.25\nTotal\t=sum(B2:B3)\t=B2*C2+B3*C3
+key ctrl+z
+# Return on an empty last row leaves the table
+key ctrl+End
+key Up
+key End
+key Return
+expectblocks 3
+key Return
+expectblocks 3
+expectkind 2 p
+expect 1 Item\tQty\tPrice\nPens\t3\t1.5\nPaper\t10\t0.25\nTotal\t=sum(B2:B3)\t=B2*C2+B3*C3
+# a pasted sheet becomes a table
+paste x\ty\n1\t2\n3\t4
+expectkind 2 table
+expect 2 x\ty\n1\t2\n3\t4
+key ctrl+End
+type \n
+paste | a | b |\n|---|---|\n| 5 | =A2*2 |
+expectkind 4 table
+expect 4 a\tb\n5\t=A2*2
+expectcell 4 1 1 10

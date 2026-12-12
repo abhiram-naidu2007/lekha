@@ -11,6 +11,7 @@ const theme = @import("theme.zig");
 const tags = @import("tags.zig");
 const chart = @import("chart.zig");
 const images = @import("images.zig");
+const table = @import("table.zig");
 
 pub const Page = struct {
     gpa: std.mem.Allocator,
@@ -24,6 +25,10 @@ pub const Page = struct {
     width: f32 = 600,
     scale: f32 = 1,
     verts: std.ArrayList([2]f32) = .empty,
+    /// glyph ranges not drawn this block (formulas shown as values)
+    hide: std.ArrayList([2]u32) = .empty,
+    /// where the caret is while drawing (a formula under it shows as written)
+    caret: doc.Pos = .{ .block = std.math.maxInt(u32), .off = 0 },
     /// block id to index, rebuilt with the layout
     index: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     // what the current layout was made for
@@ -44,6 +49,7 @@ pub const Page = struct {
         p.layouts.deinit(p.gpa);
         p.tops.deinit(p.gpa);
         p.verts.deinit(p.gpa);
+        p.hide.deinit(p.gpa);
         p.index.deinit(p.gpa);
         var ci = p.charts.valueIterator();
         while (ci.next()) |ch| ch.deinit();
@@ -285,6 +291,7 @@ pub const Page = struct {
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {
         defer p.drawCharts(r, fonts, d, th, v);
+        p.caret = sel.head;
         r.clip(v.clip);
         var rects: std.ArrayList(gl.Rect) = .empty;
         defer rects.deinit(p.gpa);
@@ -379,6 +386,7 @@ pub const Page = struct {
                 } else r.imageQuad(sr, img.tex, 8 * s, 1);
                 fg = th.subtext;
             },
+            .table => p.drawTable(r, fonts, b, bi, l, th, x, y),
             .chart => {
                 // a card: the chart on top, its data below on a tinted band
                 const card: gl.Rect = .{ .x = x + indent, .y = y + t.before - 2 * s, .w = p.width - indent, .h = l.height - t.before - t.after + 6 * s };
@@ -435,15 +443,22 @@ pub const Page = struct {
         };
 
         // text, run by run (colour changes with links, tags and code)
+        const hide: []const [2]u32 = if (b.attrs.kind == .table) p.hide.items else &.{};
+        var hi: usize = 0;
         for (l.lines.items) |ln| {
             var g = ln.g0;
             while (g < ln.g1) {
+                if (hi < hide.len and g >= hide[hi][0]) {
+                    if (g < hide[hi][1]) g = @min(hide[hi][1], ln.g1) else hi += 1;
+                    continue;
+                }
+                const run_end = if (hi < hide.len) @min(ln.g1, @max(hide[hi][0], g + 1)) else ln.g1;
                 const cl = l.glyphs.items[g].cluster;
                 const key = Key.of(b, cl, tag_r[0..tag_n]);
                 const st = font.Style.from(@truncate(key));
                 const in_tag = key & 0x100 != 0;
                 var e = g + 1;
-                while (e < ln.g1) : (e += 1) {
+                while (e < run_end) : (e += 1) {
                     if (Key.of(b, l.glyphs.items[e].cluster, tag_r[0..tag_n]) != key) break;
                 }
                 const col = if (st.link) th.ink(.blue) else if (in_tag) th.ink(.accent) else if (st.code) th.ink(.accent).mix(fg, 0.35) else fg;
@@ -459,6 +474,69 @@ pub const Page = struct {
                     if (st.strike or (b.attrs.kind == .check and b.attrs.checked)) r.rect(gx + a.x, @round(y + ln.baseline - t.size * 0.3), w, lw, col, 0);
                 }
                 g = e;
+            }
+        }
+    }
+
+    /// A table's grid, the caret's cell, and its formulas' values (their text is hidden,
+    /// except in the cell being edited).
+    fn drawTable(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, b: *const doc.Block, bi: u32, l: *const layout.Layout, th: *const theme.Theme, x: f32, y: f32) void {
+        p.hide.clearRetainingCapacity();
+        if (l.cols.items.len < 2 or l.lines.items.len == 0) return;
+        const s = p.scale * layout.pt_px;
+        const g = &l.grid;
+        const x0 = x + l.text_x;
+        const tw = l.cols.items[l.cols.items.len - 1];
+        const lines = l.lines.items;
+        const top = y + lines[0].y;
+        const bottom = y + lines[lines.len - 1].y + lines[lines.len - 1].h;
+        const line_col = th.surface1.alpha(0.85);
+        // header band, the caret's cell, rules
+        r.rect(x0, top, tw, lines[0].h, th.surface.alpha(0.75), 6 * s);
+        if (p.caret.block == bi) {
+            const rc = g.find(p.caret.off);
+            if (rc[0] < lines.len) {
+                const ln = lines[rc[0]];
+                r.rect(x0 + l.cols.items[rc[1]] + 1, y + ln.y + 1, l.cols.items[rc[1] + 1] - l.cols.items[rc[1]] - 1, ln.h - 1, th.ink(.accent).alpha(0.08), 0);
+            }
+        }
+        for (lines[1..]) |ln| r.rect(x0, y + ln.y, tw, 1, line_col, 0);
+        for (l.cols.items[1 .. l.cols.items.len - 1]) |cx| r.rect(x0 + cx, top, 1, bottom - top, line_col, 0);
+        r.border(.{ .x = x0, .y = top, .w = tw + 1, .h = bottom - top + 1 }, th.bg.alpha(0), th.surface2.alpha(0.9), 1, 6 * s);
+
+        // formulas: their values, unless the caret is in the cell
+        var any = false;
+        for (g.cells.items) |cl| {
+            if (cl[1] > cl[0] and table.Eval.isFormula(b.text.items[cl[0]..cl[1]])) any = true;
+        }
+        if (!any) return;
+        var ev = table.Eval.init(p.gpa, b.text.items, g) catch return;
+        defer ev.deinit(p.gpa);
+        const pad = l.cellPad();
+        const glyphs = l.glyphs.items;
+        var gi: usize = 0;
+        var line: font.Line = .{};
+        defer line.deinit(p.gpa);
+        for (0..g.rowCount()) |row| {
+            const a = g.rows.items[row];
+            for (a..g.rows.items[row + 1]) |ci| {
+                const cl = g.cells.items[ci];
+                if (cl[1] == cl[0] or !table.Eval.isFormula(b.text.items[cl[0]..cl[1]])) continue;
+                if (p.caret.block == bi and p.caret.off >= cl[0] and p.caret.off <= cl[1]) continue;
+                while (gi < glyphs.len and glyphs[gi].cluster < cl[0]) gi += 1;
+                var ge = gi;
+                while (ge < glyphs.len and glyphs[ge].cluster < cl[1]) ge += 1;
+                p.hide.append(p.gpa, .{ @intCast(gi), @intCast(ge) }) catch return;
+                const v = ev.cell(ci);
+                var vb: [64]u8 = undefined;
+                const shown = table.format(&vb, v);
+                line.set(fonts, shown, fonts.fileFor(.sans, .{}, false), l.typo.size);
+                const col = if (v == .err) th.red else th.fg;
+                const c = ci - a;
+                const room = l.cols.items[c + 1] - l.cols.items[c] - 2 * pad;
+                // numbers sit to the right of their cell
+                const dx = if (v == .num) @max(0, room - line.width) else 0;
+                if (line.width <= room + pad) fonts.draw(r, line.glyphs.items, x0 + l.cols.items[c] + pad + dx, y + lines[row].baseline, col);
             }
         }
     }

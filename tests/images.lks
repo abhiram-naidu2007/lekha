@@ -37,3 +37,15 @@ type \n
 pastepng 40 40
 expectkind 4 image
 expectblocks 6
+# a copied picture travels to another note with its file
+key ctrl+Home
+key Down
+key Down
+expectkind 2 image
+expectimage 2
+key ctrl+c
+key ctrl+n
+type Elsewhere\n
+pasteclip
+expectkind 1 image
+expectimage 1

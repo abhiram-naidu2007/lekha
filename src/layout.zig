@@ -5,6 +5,7 @@
 const std = @import("std");
 const font = @import("font.zig");
 const doc = @import("doc.zig");
+const table = @import("table.zig");
 
 extern fn lk_brk_open(kind: c_int, text: [*]const u16, len: c_int) ?*anyopaque;
 extern fn lk_brk_first(b: *anyopaque) c_int;
@@ -35,6 +36,7 @@ pub fn typo(kind: doc.Kind, scale: f32) Typo {
         .code => .{ .size = 12 * s, .line = 1.5, .family = .mono },
         .chart => .{ .size = 11 * s, .line = 1.45, .family = .mono, .before = 4 * s, .after = 4 * s },
         .image => .{ .size = 11 * s, .line = 1.4, .family = .sans, .before = 6 * s, .after = 6 * s },
+        .table => .{ .size = 12 * s, .line = 1.85, .family = .sans, .before = 6 * s, .after = 6 * s },
         else => .{ .size = 13 * s, .line = 1.45, .family = .sans },
     };
 }
@@ -73,6 +75,10 @@ pub const Layout = struct {
     carets: std.ArrayList(Caret) = .empty,
     /// left edge of the text inside the block (indent + list gutter)
     text_x: f32 = 0,
+    /// table blocks: column edges (relative to text_x), one more than the columns
+    cols: std.ArrayList(f32) = .empty,
+    /// table blocks: each line is a row; the cells, as byte ranges, row by row
+    grid: table.Grid = .{},
     height: f32 = 0,
     typo: Typo = undefined,
 
@@ -80,6 +86,12 @@ pub const Layout = struct {
         l.glyphs.deinit(gpa);
         l.lines.deinit(gpa);
         l.carets.deinit(gpa);
+        l.cols.deinit(gpa);
+        l.grid.deinit(gpa);
+    }
+
+    pub fn cellPad(l: *const Layout) f32 {
+        return @round(l.typo.size * 0.62);
     }
 
     pub fn lineOf(l: *const Layout, off: u32) u32 {
@@ -252,6 +264,7 @@ pub const Engine = struct {
         l.glyphs.clearRetainingCapacity();
         l.lines.clearRetainingCapacity();
         l.carets.clearRetainingCapacity();
+        l.cols.clearRetainingCapacity();
         const t = typoFor(b.attrs.kind, title, scale);
         l.typo = t;
         const indent: f32 = @as(f32, @floatFromInt(b.attrs.indent)) * 22 * pt_px * scale;
@@ -284,6 +297,11 @@ pub const Engine = struct {
         const lh = t.size * t.line;
         const m = e.fonts.metrics(e.fonts.fileFor(t.family, .{}, t.heading), t.size);
         const base_off = (lh - (m.ascent + m.descent)) / 2 + m.ascent;
+
+        if (b.attrs.kind == .table) {
+            try e.tableLines(l, b, avail, scale, lead);
+            return e.caretStops(l, text);
+        }
 
         // line breaking
         try boundaries(gpa, &e.scratch, text, 2);
@@ -336,8 +354,12 @@ pub const Engine = struct {
             byte0 = cut_byte;
         }
         l.height = y + t.after;
+        try e.caretStops(l, text);
+    }
 
-        // caret stops on grapheme boundaries
+    /// Caret stops on grapheme boundaries, once the lines are known.
+    fn caretStops(e: *Engine, l: *Layout, text: []const u8) !void {
+        const gpa = e.gpa;
         try boundaries(gpa, &e.scratch, text, 0);
         for (e.scratch.items) |off| {
             var li: u32 = 0;
@@ -368,6 +390,117 @@ pub const Engine = struct {
             }
             try l.carets.append(gpa, .{ .off = off, .x = cx, .line = li });
         }
+        // an empty table row: the caret sits in its first cell
+        if (l.cols.items.len > 0) for (l.carets.items) |*cr| {
+            const ln = l.lines.items[cr.line];
+            if (ln.g1 == ln.g0 or (cr.off == ln.byte0 and cr.x == 0)) cr.x = l.cellPad();
+        };
+    }
+
+    /// A table: columns as wide as their widest cell (narrowed to fit, longest first), one
+    /// line per row, every glyph moved into its column. Glyphs past a narrowed cell's edge
+    /// are hidden.
+    fn tableLines(e: *Engine, l: *Layout, b: *const doc.Block, avail: f32, scale: f32, lead: f32) !void {
+        const gpa = e.gpa;
+        const t = l.typo;
+        const text = b.text.items;
+        try l.grid.build(gpa, text);
+        const g = &l.grid;
+        const pad = l.cellPad();
+        const s = pt_px * scale;
+        const glyphs = l.glyphs.items;
+        // natural width of every cell, from the shaped run
+        var nat = try gpa.alloc(f32, g.cells.items.len);
+        defer gpa.free(nat);
+        var gi: usize = 0;
+        for (g.cells.items, 0..) |cl, ci| {
+            while (gi < glyphs.len and glyphs[gi].cluster < cl[0]) gi += 1;
+            var k = gi;
+            var w: f32 = 0;
+            const x0 = if (k < glyphs.len) glyphs[k].x else 0;
+            while (k < glyphs.len and glyphs[k].cluster < cl[1]) : (k += 1) w = glyphs[k].x + glyphs[k].adv - x0;
+            nat[ci] = w;
+        }
+        const ncol = @max(g.cols, 1);
+        var widths = try gpa.alloc(f32, ncol);
+        defer gpa.free(widths);
+        const minw = 44 * s;
+        @memset(widths, minw);
+        for (0..g.rowCount()) |r| {
+            const a = g.rows.items[r];
+            for (a..g.rows.items[r + 1]) |ci| {
+                const c = ci - a;
+                widths[c] = @max(widths[c], @min(nat[ci] + 2 * pad, 420 * s));
+            }
+        }
+        // too wide: take the room from the widest columns first
+        var total: f32 = 0;
+        for (widths) |w| total += w;
+        var guard: usize = 0;
+        while (total > avail + 0.5 and guard < 64) : (guard += 1) {
+            var widest: f32 = 0;
+            var second: f32 = minw;
+            for (widths) |w| {
+                if (w > widest) {
+                    second = @max(second, widest);
+                    widest = w;
+                } else if (w > second and w < widest) second = w;
+            }
+            if (widest <= minw) break;
+            var n_w: f32 = 0;
+            for (widths) |w| {
+                if (w == widest) n_w += 1;
+            }
+            const cut = @min(widest - second, (total - avail) / n_w);
+            const step = if (cut > 0.01) cut else @min(widest - minw, (total - avail) / n_w);
+            for (widths) |*w| {
+                if (w.* == widest) w.* -= step;
+            }
+            total = 0;
+            for (widths) |w| total += w;
+        }
+        l.cols.clearRetainingCapacity();
+        var edge: f32 = 0;
+        try l.cols.append(gpa, 0);
+        for (widths) |w| {
+            edge += @round(w);
+            try l.cols.append(gpa, edge);
+        }
+
+        // move each cell's glyphs into its column
+        const lh = t.size * t.line;
+        const m = e.fonts.metrics(e.fonts.fileFor(t.family, .{}, t.heading), t.size);
+        const base_off = (lh - (m.ascent + m.descent)) / 2 + m.ascent;
+        var y: f32 = t.before + lead;
+        gi = 0;
+        for (0..g.rowCount()) |r| {
+            const a = g.rows.items[r];
+            const row_g0: u32 = @intCast(gi);
+            for (a..g.rows.items[r + 1]) |ci| {
+                const c = ci - a;
+                const cl = g.cells.items[ci];
+                const left = l.cols.items[c] + pad;
+                const right = l.cols.items[c + 1] - pad * 0.4;
+                const x0 = if (gi < glyphs.len) glyphs[gi].x else 0;
+                while (gi < glyphs.len and glyphs[gi].cluster < cl[1]) : (gi += 1) {
+                    glyphs[gi].x = left + (glyphs[gi].x - x0);
+                    if (glyphs[gi].x + glyphs[gi].adv > right) glyphs[gi].gid = 0;
+                }
+                // the separator: where the cell's text ends, invisible
+                if (gi < glyphs.len and glyphs[gi].cluster == cl[1]) {
+                    glyphs[gi].x = left + @min(nat[ci], right - left);
+                    glyphs[gi].adv = 0;
+                    glyphs[gi].gid = 0;
+                    gi += 1;
+                }
+            }
+            const byte0 = g.cells.items[a][0];
+            const last = g.cells.items[g.rows.items[r + 1] - 1][1];
+            const byte1: u32 = if (last < text.len) last + 1 else @intCast(text.len);
+            try l.lines.append(gpa, .{ .y = y, .h = lh, .baseline = y + base_off, .g0 = row_g0, .g1 = @intCast(gi), .x0 = 0, .byte0 = byte0, .byte1 = byte1 });
+            y += lh;
+        }
+        l.height = y + t.after;
     }
 
     pub fn deinit(e: *Engine) void {

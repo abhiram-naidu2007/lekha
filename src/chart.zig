@@ -503,10 +503,10 @@ fn looksLikeNumberWithCommas(ln: []const u8) bool {
     return true;
 }
 
-const Num = struct { v: f64, total: ?f64 = null, pct: bool = false };
+pub const Num = struct { v: f64, total: ?f64 = null, pct: bool = false };
 
 /// "12", "-3.5", "1,234", "40%", "$12", "€3", "1.2k", "3M", "3/10".
-fn parseNum(cell_in: []const u8) ?Num {
+pub fn parseNum(cell_in: []const u8) ?Num {
     var cell = std.mem.trim(u8, cell_in, " \t");
     if (cell.len == 0) return null;
     if (std.mem.indexOfScalar(u8, cell, '/')) |sl| {

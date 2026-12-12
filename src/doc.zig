@@ -33,6 +33,8 @@ pub const Kind = enum(u8) {
     chart,
     /// a picture (attrs.media names the file); the text is its caption
     image,
+    /// a table: rows split by '\n', cells by '\t'
+    table,
 
     pub fn isList(k: Kind) bool {
         return k == .bullet or k == .number or k == .check;
