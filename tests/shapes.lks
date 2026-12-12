@@ -29,3 +29,10 @@ pen 440 545 620 555 440 565 620 575 440 585 620 595 440 610 620 620 440 630
 expectstrokes 5
 key ctrl+z
 expectstrokes 6
+
+# holding the pen still snaps while drawing (box, then a connector to it)
+key ctrl+n
+type Held\n
+pendwell 450 300 600 303 598 390 452 388 451 302
+pendwell 760 345 604 349
+expectstrokes 2
