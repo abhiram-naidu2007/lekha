@@ -669,6 +669,8 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 if (a.tablet != (nums[0] != 0) or a.sidebar != (nums[1] != 0)) fail(ln_no, "tablet / sidebar state", rest);
             } else if (std.mem.eql(u8, cmd, "sleepms") and nn >= 1) {
                 _ = c.usleep(@intFromFloat(nums[0] * 1000));
+                _ = a.tick(sys.nowMs());
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "printmem")) {
                 settle(a, w, h, scale);
                 if (std.mem.indexOf(u8, rest, "trim") != null) _ = malloc_trim(0);

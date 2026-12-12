@@ -14,7 +14,7 @@ It's written in Zig and draws everything itself with OpenGL, straight on Wayland
 
 ## What you can do with it
 
-Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing.
+Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing. Misspelt words get a dotted red line, and right-clicking one offers fixes, using the Hunspell dictionary that's already on most Linux systems.
 
 Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you want your handwriting as text, lasso it and press Ctrl+Shift+T. It does well with neat handwriting. Doctor's-prescription handwriting, less so.
 

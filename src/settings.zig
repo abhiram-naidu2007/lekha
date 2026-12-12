@@ -34,6 +34,7 @@ pub const Settings = struct {
     swap_buttons: bool = false,
     /// keep every change on the note's tape (replay, restore any moment)
     tape: bool = true,
+    spell: bool = true,
 
     pub fn path(buf: []u8) []const u8 {
         if (sys.getenv("LEKHA_CONFIG")) |p| return std.fmt.bufPrint(buf, "{s}", .{p}) catch "";

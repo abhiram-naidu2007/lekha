@@ -20,6 +20,7 @@ const chart_mod = @import("chart.zig");
 const diagram = @import("diagram.zig");
 const pdf_mod = @import("pdf.zig");
 const htr = @import("htr.zig");
+const spell_mod = @import("spell.zig");
 const calc = @import("calc.zig");
 const shapes = @import("shapes.zig");
 const images_mod = @import("images.zig");
@@ -430,6 +431,9 @@ pub const App = struct {
     quit: bool = false,
     htr_model: ?*htr.Model = null,
     ctx: ?Ctx = null,
+    speller: spell_mod.Speller = undefined,
+    speller_ready: bool = false,
+    spell_due: i64 = 0,
     bar_until: i64 = 0,
     thumb_grab: f32 = 0,
     paste_wanted: bool = false,
@@ -542,6 +546,7 @@ pub const App = struct {
             .cfg = settings_mod.Settings.load(gpa),
         };
         a.sidebar = a.cfg.sidebar;
+        a.spell_due = sys.nowMs() + 400;
         a.applySettings(false);
         a.refilter();
         if (capture_mode) {
@@ -566,6 +571,7 @@ pub const App = struct {
         a.closeSide();
         a.tw.deinit();
         if (a.htr_model) |m| m.deinit();
+        if (a.speller_ready) a.speller.deinit();
         a.dropLabelCache();
         a.label_cache.deinit(a.gpa);
         if (a.capture) a.fileCapture();
@@ -1056,9 +1062,9 @@ pub const App = struct {
         a.say(std.fmt.bufPrint(&mb, "Read {d} line{s} in {d:.1} ms. The ink is still selected: Delete removes it", .{ texts.items.len, if (texts.items.len == 1) "" else "s", ms }) catch "Done");
     }
 
-    const CtxAct = union(enum) { cmd: Cmd, style: u8, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside };
+    const CtxAct = union(enum) { cmd: Cmd, style: u8, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside, fix: u8, learn, none };
     const CtxItem = struct { label: []const u8, keys: []const u8 = "", act: CtxAct, gap: bool = false };
-    pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0 };
+    pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0, sugg: [5][48]u8 = undefined, sugg_n: [5]u8 = .{ 0, 0, 0, 0, 0 }, word_block: u32 = 0, word: [2]u32 = .{ 0, 0 } };
 
     fn ctxAdd(m: *Ctx, it: CtxItem) void {
         if (m.n < m.items.len) {
@@ -1084,6 +1090,13 @@ pub const App = struct {
             if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
                 a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
                 ctxAdd(&m, .{ .label = "Export as PNG and SVG", .act = .{ .cmd = .export_chart } });
+            } else if (a.sel.empty() and a.spellReady() != null and a.misspeltAt(&m, pos)) {
+                for (0..5) |si| {
+                    if (m.sugg_n[si] == 0) break;
+                    ctxAdd(&m, .{ .label = "", .act = .{ .fix = @intCast(si) } });
+                }
+                if (m.n == 0) ctxAdd(&m, .{ .label = "No suggestions", .act = .none });
+                ctxAdd(&m, .{ .label = "Add to dictionary", .act = .learn, .gap = true });
             } else if (a.sel.empty()) if (linkSpan(&a.d, pos)) |sp| {
                 const t = a.blk(pos.block).text.items[sp[0]..sp[1]];
                 const n = @min(t.len, m.link.len);
@@ -1111,7 +1124,41 @@ pub const App = struct {
         } else return;
         ctxAdd(&m, .{ .label = "Undo", .keys = "Ctrl Z", .act = .{ .cmd = .undo }, .gap = true });
         a.ctx = m;
+        const cm = &a.ctx.?;
+        for (cm.items[0..cm.n]) |*it| switch (it.act) {
+            .fix => |si| it.label = cm.sugg[si][0..cm.sugg_n[si]],
+            else => {},
+        };
         a.needs_frame = true;
+    }
+
+    fn misspeltAt(a: *App, m: *Ctx, pos: doc.Pos) bool {
+        const sp = a.spellReady() orelse return false;
+        const b = a.blk(pos.block);
+        switch (b.attrs.kind) {
+            .p, .h1, .h2, .h3, .bullet, .number, .check, .quote => {},
+            else => return false,
+        }
+        const w = a.wordAt(pos.block, pos.off) orelse return false;
+        const keep = a.sel;
+        a.sel = .{ .anchor = .{ .block = 0, .off = 0 }, .head = .{ .block = 0, .off = 1 } };
+        const ok_check = a.checkable(pos.block, w[0], w[1]);
+        a.sel = keep;
+        if (!ok_check) return false;
+        if (sp.correct(b.text.items[w[0]..w[1]])) return false;
+        m.word_block = pos.block;
+        m.word = w;
+        var outs: [5][]u8 = undefined;
+        var tmp: [256]u8 = undefined;
+        const n = sp.suggestions(b.text.items[w[0]..w[1]], &outs, &tmp);
+        for (0..5) |i| {
+            m.sugg_n[i] = 0;
+            if (i < n and outs[i].len <= 48) {
+                @memcpy(m.sugg[i][0..outs[i].len], outs[i]);
+                m.sugg_n[i] = @intCast(outs[i].len);
+            }
+        }
+        return true;
     }
 
     fn ctxRect(a: *const App) Rect {
@@ -1179,6 +1226,21 @@ pub const App = struct {
             .delete_ink => a.deleteInkSel(),
             .open_link => a.followLink(m.link[0..m.link_len]),
             .open_beside => a.openSide(m.link[0..m.link_len]),
+            .none => {},
+            .fix => |si| {
+                const word = m.sugg[si][0..m.sugg_n[si]];
+                if (m.word_block >= a.d.blocks.items.len) return;
+                const st = a.blk(m.word_block).styles.items[m.word[0]];
+                a.d.begin(a.sel, .other);
+                a.d.replace(m.word_block, m.word[0], m.word[1] - m.word[0], word, st) catch {};
+                a.sel = doc.Sel.caret(.{ .block = m.word_block, .off = m.word[0] + @as(u32, @intCast(word.len)) });
+                a.d.commit(a.sel);
+                a.changed();
+            },
+            .learn => if (m.word_block < a.d.blocks.items.len) {
+                const t = a.blk(m.word_block).text.items;
+                if (m.word[1] <= t.len) a.speller.learn(t[m.word[0]..m.word[1]]);
+            },
         }
     }
 
@@ -2153,6 +2215,11 @@ pub const App = struct {
             next = if (next) |n| @min(n, now + 16) else now + 16;
         };
         if (a.imgs.poll()) a.needs_frame = true;
+        if (a.cfg.spell and !a.speller_ready and !a.capture and now >= a.spell_due) {
+            a.speller = .{ .gpa = a.gpa };
+            a.speller_ready = true;
+            if (a.speller.available()) a.needs_frame = true;
+        }
         if (a.imgs.busy()) next = if (next) |n| @min(n, now + 8) else now + 8;
         switch (pick_state.load(.acquire)) {
             1 => next = if (next) |n| @min(n, now + 100) else now + 100,
@@ -2362,6 +2429,7 @@ pub const App = struct {
             r.clip(null);
         }
 
+        a.drawSpelling(view);
         a.drawBacklinks(view);
         a.drawEmptyHint();
         a.drawScrollbar();
@@ -2401,6 +2469,86 @@ pub const App = struct {
     }
 
     /// Notes that link here, then notes that name this one without linking: click to go.
+    fn spellReady(a: *App) ?*spell_mod.Speller {
+        if (!a.cfg.spell or !a.speller_ready) return null;
+        if (a.speller.h == null) return null;
+        return &a.speller;
+    }
+
+    fn wordAt(a: *App, bi: u32, off: u32) ?[2]u32 {
+        const b = a.blk(bi);
+        const t = b.text.items;
+        if (off > t.len) return null;
+        var s = off;
+        while (s > 0 and spell_mod.isWordByte(t[s - 1])) s -= 1;
+        var e = off;
+        while (e < t.len and spell_mod.isWordByte(t[e])) e += 1;
+        while (s < e and t[s] == '\'') s += 1;
+        while (e > s and t[e - 1] == '\'') e -= 1;
+        if (e <= s) return null;
+        return .{ s, e };
+    }
+
+    fn checkable(a: *App, bi: u32, s: u32, e: u32) bool {
+        const b = a.blk(bi);
+        const t = b.text.items;
+        const skip_mask = font.Style.bits(.{ .code = true, .link = true });
+        for (b.styles.items[s..e]) |st| if (st & skip_mask != 0) return false;
+        if (s > 0 and (t[s - 1] == '#' or t[s - 1] == '@' or t[s - 1] == '/' or t[s - 1] == '.' or t[s - 1] == '_')) return false;
+        if (e < t.len and (t[e] == '/' or t[e] == '_' or (t[e] == '.' and e + 1 < t.len and std.ascii.isAlphanumeric(t[e + 1])))) return false;
+        var upper: u32 = 0;
+        for (t[s..e]) |ch| {
+            if (std.ascii.isDigit(ch)) return false;
+            if (std.ascii.isUpper(ch)) upper += 1;
+        }
+        if (upper > 1) return false;
+        if (a.sel.empty() and a.sel.head.block == bi and a.sel.head.off >= s and a.sel.head.off <= e and a.tool == .text) return false;
+        return true;
+    }
+
+    fn drawSpelling(a: *App, v: page_mod.Page.View) void {
+        const sp = a.spellReady() orelse return;
+        if (a.rewind != null) return;
+        const p = a.pg();
+        if (p.tops.items.len != a.d.blocks.items.len + 1) return;
+        var rects: std.ArrayList(Rect) = .empty;
+        defer rects.deinit(a.gpa);
+        const col = a.th.red.alpha(0.85);
+        a.r.clip(v.clip);
+        defer a.r.clip(null);
+        for (a.d.blocks.items, 0..) |*b, i| {
+            if (p.tops.items[i + 1] < v.y0) continue;
+            if (p.tops.items[i] > v.y1) break;
+            switch (b.attrs.kind) {
+                .p, .h1, .h2, .h3, .bullet, .number, .check, .quote => {},
+                else => continue,
+            }
+            if (p.lay(b).fold) continue;
+            const t = b.text.items;
+            var k: usize = 0;
+            while (k < t.len) {
+                if (!spell_mod.isWordByte(t[k]) or t[k] == '\'') {
+                    k += 1;
+                    continue;
+                }
+                const w = a.wordAt(@intCast(i), @intCast(k)) orelse {
+                    k += 1;
+                    continue;
+                };
+                k = w[1] + 1;
+                if (!a.checkable(@intCast(i), w[0], w[1])) continue;
+                if (sp.correct(t[w[0]..w[1]])) continue;
+                rects.clearRetainingCapacity();
+                p.rangeRects(&a.d, @intCast(i), w[0], w[1], &rects, false);
+                for (rects.items) |rc| {
+                    var x = v.ox + rc.x;
+                    const y = v.oy + rc.y + rc.h - a.u(2.5);
+                    while (x < v.ox + rc.x + rc.w - a.u(1)) : (x += a.u(3.5)) a.r.rect(x, y, a.u(2), a.u(2), col, a.u(1));
+                }
+            }
+        }
+    }
+
     fn drawBacklinks(a: *App, v: page_mod.Page.View) void {
         a.back_rows.clearRetainingCapacity();
         if (a.backlinks.items.len + a.mentions.items.len == 0) return;
@@ -3184,6 +3332,11 @@ pub const App = struct {
                     if (sym == c.XKB_KEY_p or sym == c.XKB_KEY_o or sym == c.XKB_KEY_k) a.refreshQuick();
                 } else if (utf8.len > 0 and utf8[0] >= 0x20) {
                     q.query.insert(a.gpa, utf8);
+                    if (q.mode == .link and std.mem.endsWith(u8, q.query.text.items, "]]")) {
+                        q.query.backspace();
+                        q.query.backspace();
+                        return a.runQuick(true);
+                    }
                     a.refreshQuick();
                 }
             },
@@ -4251,6 +4404,7 @@ pub const App = struct {
         .{ .name = "snap", .title = "Snap to shapes", .note = "Hold the pen still at the end of a stroke" },
         .{ .name = "hover", .title = "Hover preview", .note = "A ring under the pen shows its size and colour" },
         .{ .name = "swap_buttons", .title = "Swap barrel buttons", .note = "Normally lower: erase · upper: tool ring, drag to scroll" },
+        .{ .section = "Writing", .name = "spell", .title = "Check spelling", .note = "Red underline under words the dictionary doesn't know; right-click for fixes" },
         .{ .section = "History", .name = "tape", .title = "Keep every change", .note = "Replay a note and bring back any moment (Ctrl Shift R)" },
     };
 

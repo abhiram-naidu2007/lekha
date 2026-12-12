@@ -8,6 +8,7 @@ fail=0
 htr=${LEKHA_HTR:-${XDG_DATA_HOME:-$HOME/.local/share}/lekha/htr.bin}
 for f in tests/*.lks; do
     case $f in tests/htr*) [ -f "$htr" ] || { echo "$f: skipped, no model (tools/get-htr.sh)"; continue; } ;; esac
+    case $f in tests/spell*) [ -f /usr/share/hunspell/en_US.dic ] || { echo "$f: skipped, no hunspell dictionary"; continue; } ;; esac
     t=$(mktemp -d)
     out=$(LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
     if [ -n "$out" ]; then echo "$f: $out"; fail=1; fi

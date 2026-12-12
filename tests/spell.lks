@@ -1,0 +1,9 @@
+# Spelling: a misspelt word gets suggestions on right click; a [[link]] closes at ]]
+type Spelling\n
+type I recieve the letter, see [[Some link]] later.
+key Return
+sleepms 500
+rightclick 395 108
+key Down
+key Return
+expect 1 I receive the letter, see Some link later.
