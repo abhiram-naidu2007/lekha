@@ -185,6 +185,9 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 walk(a, nums[0..nn], false);
                 a.button(.left, false, .{});
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "brush")) {
+                // brush NAME: the pen's brush (pen, ball, brush, pencil, nib)
+                a.chooseBrush(std.meta.stringToEnum(doc.Tool, rest) orelse fail(ln_no, "unknown brush", rest));
             } else if (std.mem.eql(u8, cmd, "pen") and nn >= 4) {
                 // pen x0 y0 x1 y1 [...]: a tablet pen, pressure rising then falling
                 a.penDown(.pen, nums[0], nums[1], 0.3);
@@ -505,6 +508,16 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const want: usize = @intFromFloat(nums[0]);
                 if (a.ink_sel.items.len != want) {
                     std.log.err("script line {d}: {d} strokes chosen, expected {d}", .{ ln_no, a.ink_sel.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectbrush") and nn >= 1) {
+                // expectbrush I NAME: stroke I was drawn with brush NAME
+                const i: usize = @intFromFloat(nums[0]);
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                _ = it.next();
+                const want = it.next() orelse "";
+                if (i >= a.d.strokes.items.len or !std.mem.eql(u8, @tagName(a.d.strokes.items[i].tool), want)) {
+                    std.log.err("script line {d}: stroke {d} brush is not {s}", .{ ln_no, i, want });
                     std.process.exit(1);
                 }
             } else if (std.mem.eql(u8, cmd, "expectcolor") and nn >= 1) {

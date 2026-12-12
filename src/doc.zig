@@ -69,7 +69,21 @@ pub const Block = struct {
     }
 };
 
-pub const Tool = enum(u8) { pen, marker };
+/// Ink brushes. `pen` is the fountain pen (the first brush, so older notes keep their look);
+/// a name a newer lekha wrote and this one lacks loads as `pen`.
+pub const Tool = enum(u8) {
+    pen,
+    marker,
+    ball,
+    brush,
+    pencil,
+    nib,
+
+    /// Highlighter strokes sit under the text; every other brush draws over it.
+    pub fn under(t: Tool) bool {
+        return t == .marker;
+    }
+};
 
 pub const Point = struct { x: f32, y: f32, p: f32 };
 
@@ -102,7 +116,7 @@ pub const Stroke = struct {
             x1 = @max(x1, p.x);
             y1 = @max(y1, p.y);
         }
-        const r = s.width * (if (s.tool == .marker) @as(f32, 4) else 1.2);
+        const r = s.width * (if (s.tool == .marker) @as(f32, 4) else 1.25);
         s.bounds = .{ .x = x0 - r, .y = y0 - r, .w = x1 - x0 + 2 * r, .h = y1 - y0 + 2 * r };
     }
 };

@@ -175,7 +175,9 @@ const mesh_vs =
     \\layout(location=0) in vec2 a_pos;
     \\uniform vec2 u_screen;
     \\uniform vec3 u_xform;
+    \\out vec2 v_pos;
     \\void main() {
+    \\  v_pos = a_pos * u_xform.z;
     \\  vec2 p = a_pos * u_xform.z + u_xform.xy;
     \\  vec2 ndc = p / u_screen * 2.0 - 1.0;
     \\  gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
@@ -184,10 +186,25 @@ const mesh_vs =
 
 const mesh_fs =
     \\#version 300 es
-    \\precision mediump float;
+    \\// highp: the grain hash needs a fraction that fp16 (Mesa lowers mediump to it) drops
+    \\precision highp float;
     \\uniform vec4 u_color;
+    \\uniform float u_grain;
+    \\in vec2 v_pos;
     \\out vec4 o;
-    \\void main() { o = u_color; }
+    \\float hash(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+    \\float noise(vec2 q) {
+    \\  vec2 i = floor(q); vec2 f = fract(q); f = f * f * (3.0 - 2.0 * f);
+    \\  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    \\}
+    \\void main() {
+    \\  if (u_grain > 0.0) {
+    \\    // graphite on paper: fine tooth plus a slower drift, stuck to the stroke
+    \\    vec2 q = v_pos;
+    \\    float g = 0.6 * noise(q * 0.9) + 0.4 * noise(q * 0.23 + 7.0);
+    \\    o = u_color * mix(1.0, 0.3 + 0.7 * smoothstep(0.15, 0.7, g), u_grain);
+    \\  } else o = u_color;
+    \\}
 ;
 
 fn compile(kind: c.GLenum, src: []const u8) Error!c.GLuint {
@@ -250,6 +267,10 @@ pub const Rect = struct {
 };
 
 /// A triangle mesh on the GPU (ink). Vertices are 2D positions in the owner's local space.
+/// How a mesh fills: plainly, covering each pixel once however often the stroke crosses itself
+/// (highlighter), or once with a paper grain (pencil).
+pub const Fill = enum { solid, once, grain };
+
 pub const Mesh = struct {
     vbo: c.GLuint = 0,
     count: i32 = 0,
@@ -268,8 +289,8 @@ pub const Mesh = struct {
 
 const Cmd = union(enum) {
     quads: struct { start: u32, count: u32, image: c.GLuint },
-    mesh: struct { vbo: c.GLuint, count: i32, xform: [3]f32, color: [4]f32, marker: bool },
-    stream: struct { start: u32, count: u32, xform: [3]f32, color: [4]f32, marker: bool },
+    mesh: struct { vbo: c.GLuint, count: i32, xform: [3]f32, color: [4]f32, fill: Fill },
+    stream: struct { start: u32, count: u32, xform: [3]f32, color: [4]f32, fill: Fill },
     clip: ?[4]i32,
 };
 
@@ -294,6 +315,7 @@ pub const Renderer = struct {
     u_screen_m: c.GLint,
     u_xform: c.GLint,
     u_color: c.GLint,
+    u_grain: c.GLint = 0,
     u_gamma: c.GLint,
     /// Glyph coverage curve: coverage^(1/1.3) fills partly covered stem pixels, so text on this
     /// 144 ppi panel keeps the weight it has on a Mac (the same curve as loka).
@@ -324,6 +346,7 @@ pub const Renderer = struct {
         r.u_screen_m = c.glGetUniformLocation(r.mesh_prog, "u_screen");
         r.u_xform = c.glGetUniformLocation(r.mesh_prog, "u_xform");
         r.u_color = c.glGetUniformLocation(r.mesh_prog, "u_color");
+        r.u_grain = c.glGetUniformLocation(r.mesh_prog, "u_grain");
         c.glUseProgram(r.quad_prog);
         c.glUniform1i(c.glGetUniformLocation(r.quad_prog, "u_mask"), 0);
         c.glUniform1i(c.glGetUniformLocation(r.quad_prog, "u_rgba"), 1);
@@ -425,17 +448,17 @@ pub const Renderer = struct {
         r.pushQuad(.{ .rect = .{ rc.x, rc.y, rc.w, rc.h }, .uv = .{ 0, 0, 1, 1 }, .color = .{ 255, 255, 255, @intFromFloat(@round(std.math.clamp(opacity, 0, 1) * 255)) }, .params = .{ radius, 0, 4, 0 } }, tex);
     }
 
-    pub fn mesh(r: *Renderer, m: *const Mesh, tx: f32, ty: f32, scale: f32, col: Color, marker: bool) void {
+    pub fn mesh(r: *Renderer, m: *const Mesh, tx: f32, ty: f32, scale: f32, col: Color, fill: Fill) void {
         if (m.count == 0) return;
         const p = col.pack();
         r.cmds.append(r.gpa, .{ .mesh = .{ .vbo = m.vbo, .count = m.count, .xform = .{ tx, ty, scale }, .color = .{
             @as(f32, @floatFromInt(p[0])) / 255, @as(f32, @floatFromInt(p[1])) / 255,
             @as(f32, @floatFromInt(p[2])) / 255, @as(f32, @floatFromInt(p[3])) / 255,
-        }, .marker = marker } }) catch {};
+        }, .fill = fill } }) catch {};
     }
 
     /// Vertices uploaded this frame (the stroke being drawn right now).
-    pub fn streamMesh(r: *Renderer, verts: []const [2]f32, tx: f32, ty: f32, scale: f32, col: Color, marker: bool) void {
+    pub fn streamMesh(r: *Renderer, verts: []const [2]f32, tx: f32, ty: f32, scale: f32, col: Color, fill: Fill) void {
         if (verts.len == 0) return;
         const start: u32 = @intCast(r.stream.items.len);
         r.stream.appendSlice(r.gpa, verts) catch return;
@@ -443,7 +466,7 @@ pub const Renderer = struct {
         r.cmds.append(r.gpa, .{ .stream = .{ .start = start, .count = @intCast(verts.len), .xform = .{ tx, ty, scale }, .color = .{
             @as(f32, @floatFromInt(p[0])) / 255, @as(f32, @floatFromInt(p[1])) / 255,
             @as(f32, @floatFromInt(p[2])) / 255, @as(f32, @floatFromInt(p[3])) / 255,
-        }, .marker = marker } }) catch {};
+        }, .fill = fill } }) catch {};
     }
 
     pub fn clip(r: *Renderer, rc: ?Rect) void {
@@ -518,17 +541,18 @@ pub const Renderer = struct {
                     c.glBindVertexArray(r.mesh_vao);
                     c.glEnableVertexAttribArray(0);
                 }
-                const xf, const col, const marker, const vbo, const first, const count = switch (cmd) {
-                    .mesh => |m| .{ m.xform, m.color, m.marker, m.vbo, @as(i32, 0), m.count },
-                    .stream => |s| .{ s.xform, s.color, s.marker, r.stream_vbo, @as(i32, @intCast(s.start)), @as(i32, @intCast(s.count)) },
+                const xf, const col, const fill, const vbo, const first, const count = switch (cmd) {
+                    .mesh => |m| .{ m.xform, m.color, m.fill, m.vbo, @as(i32, 0), m.count },
+                    .stream => |s| .{ s.xform, s.color, s.fill, r.stream_vbo, @as(i32, @intCast(s.start)), @as(i32, @intCast(s.count)) },
                     else => unreachable,
                 };
                 c.glBindBuffer(c.GL_ARRAY_BUFFER, vbo);
                 c.glVertexAttribPointer(0, 2, c.GL_FLOAT, c.GL_FALSE, 8, null);
                 c.glUniform3f(r.u_xform, xf[0], xf[1], xf[2]);
                 c.glUniform4f(r.u_color, col[0], col[1], col[2], col[3]);
-                if (marker) {
-                    // a highlighter stroke covers each pixel once, however often it crosses itself
+                c.glUniform1f(r.u_grain, if (fill == .grain) 1 else 0);
+                if (fill != .solid) {
+                    // a highlighter (or pencil) stroke covers each pixel once, however often it crosses itself
                     if (r.marker_ref == 255) {
                         c.glClear(c.GL_STENCIL_BUFFER_BIT);
                         r.marker_ref = 0;

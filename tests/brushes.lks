@@ -1,0 +1,29 @@
+# Brushes: each draws and saves its kind; Alt+P cycles; the card opens on a second pen click
+type Brushes\n
+brush pen
+pen 300 200 360 180 420 220 480 200 540 230
+brush ball
+pen 300 260 360 240 420 280 480 260 540 290
+brush brush
+pen 300 320 360 300 420 340 480 320 540 350
+brush pencil
+pen 300 380 360 360 420 400 480 380 540 410
+brush nib
+pen 300 440 360 420 420 460 480 440 540 470
+expectstrokes 5
+expectbrush 0 pen
+expectbrush 1 ball
+expectbrush 2 brush
+expectbrush 3 pencil
+expectbrush 4 nib
+# Alt+P on the pen steps to the next brush (nib wraps to fountain)
+key alt+p
+pen 600 200 700 220
+expectbrush 5 pen
+key alt+p
+pen 600 260 700 280
+expectbrush 6 ball
+key alt+h
+pen 600 320 700 340
+expectbrush 7 marker
+save

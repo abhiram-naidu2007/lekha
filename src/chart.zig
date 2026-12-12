@@ -745,7 +745,7 @@ pub const Painter = struct {
     }
 
     fn flush(p: *Painter, col: Color) void {
-        p.r.streamMesh(p.verts.items, 0, 0, 1, col, false);
+        p.r.streamMesh(p.verts.items, 0, 0, 1, col, .solid);
         p.verts.clearRetainingCapacity();
     }
 

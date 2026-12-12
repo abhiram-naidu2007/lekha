@@ -13,6 +13,23 @@ const chart = @import("chart.zig");
 const images = @import("images.zig");
 const table = @import("table.zig");
 
+/// The colour a stroke of `tool` is drawn in.
+pub fn inkColor(th: *const theme.Theme, i: theme.Ink, tool: doc.Tool) theme.Color {
+    return switch (tool) {
+        .marker => th.marker(i),
+        .pencil => th.ink(i).alpha(0.9),
+        else => th.ink(i),
+    };
+}
+
+pub fn inkFill(tool: doc.Tool) gl.Fill {
+    return switch (tool) {
+        .marker => .once,
+        .pencil => .grain,
+        else => .solid,
+    };
+}
+
 pub const Page = struct {
     gpa: std.mem.Allocator,
     layouts: std.AutoHashMapUnmanaged(u64, layout.Layout) = .empty,
@@ -284,9 +301,7 @@ pub const Page = struct {
             s.mesh.upload(p.verts.items);
             s.mesh_dirty = false;
         }
-        const col = th.ink(s.color);
-        const marker = s.tool == .marker;
-        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, if (marker) th.marker(s.color) else col, marker);
+        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, inkColor(th, s.color, s.tool), inkFill(s.tool));
     }
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {
@@ -312,7 +327,7 @@ pub const Page = struct {
         }
 
         // highlighter ink sits under the text, like a real marker
-        for (d.strokes.items) |*s| if (s.tool == .marker) p.drawStroke(r, d, s, th, v);
+        for (d.strokes.items) |*s| if (s.tool.under()) p.drawStroke(r, d, s, th, v);
 
         for (d.blocks.items, 0..) |*b, i| {
             const top = p.tops.items[i];
@@ -321,7 +336,7 @@ pub const Page = struct {
             p.drawBlock(r, fonts, d, @intCast(i), b, th, v, &rects);
         }
 
-        for (d.strokes.items) |*s| if (s.tool == .pen) p.drawStroke(r, d, s, th, v);
+        for (d.strokes.items) |*s| if (!s.tool.under()) p.drawStroke(r, d, s, th, v);
 
         if (show_caret and sel.empty()) {
             const cb = p.caretBox(d, sel.head);
@@ -567,6 +582,6 @@ pub const Page = struct {
             .{ .x = d * 0.73, .y = d * 0.34, .p = 1 },
         };
         ink.mesh(p.gpa, &pts, d * 0.13, .pen, &p.verts) catch return;
-        r.streamMesh(p.verts.items, x, y, 1, col, false);
+        r.streamMesh(p.verts.items, x, y, 1, col, .solid);
     }
 };

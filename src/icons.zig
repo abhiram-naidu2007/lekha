@@ -138,6 +138,6 @@ pub const Painter = struct {
                 p.verts.appendSlice(p.gpa, p.seg.items) catch return;
             }
         }
-        r.streamMesh(p.verts.items, x, y, 1, col, false);
+        r.streamMesh(p.verts.items, x, y, 1, col, .solid);
     }
 };

@@ -26,6 +26,10 @@ const Rect = gl.Rect;
 
 pub const Tool = enum { text, pen, marker, eraser, lasso };
 
+const brush_count = @typeInfo(doc.Tool).@"enum".field_names.len;
+/// Each brush's starting width (pen, marker, ball, brush, pencil, nib).
+const default_widths = [brush_count]f32{ 2.2, 3.5, 1.8, 3.0, 2.0, 2.4 };
+
 pub const Mods = packed struct(u8) {
     shift: bool = false,
     ctrl: bool = false,
@@ -118,6 +122,11 @@ pub const Cmd = enum {
     chart_tags,
     chart_tasks,
     tidy_ink,
+    brush_pen,
+    brush_ball,
+    brush_brush,
+    brush_pencil,
+    brush_nib,
 };
 
 const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
@@ -166,6 +175,11 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .daily_next, .name = "Next daily note", .keys = "Alt ]" },
     .{ .cmd = .from_template, .name = "New note from template", .keys = "Ctrl Shift N" },
     .{ .cmd = .insert_time, .name = "Insert the time", .keys = "" },
+    .{ .cmd = .brush_pen, .name = "Pen: fountain pen", .keys = "" },
+    .{ .cmd = .brush_ball, .name = "Pen: ballpoint", .keys = "" },
+    .{ .cmd = .brush_brush, .name = "Pen: brush pen", .keys = "" },
+    .{ .cmd = .brush_pencil, .name = "Pen: pencil", .keys = "" },
+    .{ .cmd = .brush_nib, .name = "Pen: calligraphy nib", .keys = "" },
     .{ .cmd = .copy_markdown, .name = "Copy note as Markdown", .keys = "" },
     .{ .cmd = .graph, .name = "Open graph view", .keys = "Ctrl G" },
     .{ .cmd = .local_graph, .name = "Graph of this note's neighbours", .keys = "Ctrl Shift G" },
@@ -286,7 +300,11 @@ pub const App = struct {
     tool: Tool = .text,
     color: theme.Ink = .ink,
     marker_color: theme.Ink = .yellow,
-    pen_width: f32 = 2.2,
+    /// the pen tool's brush, and each brush's width (indexed by doc.Tool)
+    brush: doc.Tool = .pen,
+    widths: [brush_count]f32 = default_widths,
+    /// the brush card above the palette
+    brush_card: bool = false,
     builder: ink.Builder,
     drag: Drag = .none,
     erased: bool = false,
@@ -950,7 +968,7 @@ pub const App = struct {
         if (a.save_at) |t| if (now >= t) a.saveNow();
         var next: ?i64 = a.save_at;
         // dwell-to-snap: 450 ms of rest at the end of a pen stroke
-        if (a.drag == .ink and a.builder.active and a.ink_shape == null and a.builder.tool == .pen) {
+        if (a.drag == .ink and a.builder.active and a.ink_shape == null and !a.builder.tool.under()) {
             const due = a.ink_moved_at + 450;
             if (now >= due) a.dwellSnap() else next = if (next) |n| @min(n, due) else due;
         }
@@ -1016,7 +1034,10 @@ pub const App = struct {
 
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
         if (a.sidebar) a.drawSidebar();
-        if (!a.graph_on) a.drawPalette();
+        if (!a.graph_on) {
+            a.drawPalette();
+            if (a.brush_card) a.drawBrushCard();
+        }
         if (!a.graph_on and a.find != null) a.drawFindBar();
         if (a.quick != null) a.drawQuick();
 
@@ -1054,9 +1075,8 @@ pub const App = struct {
             r.clip(view.clip);
             ink.mesh(a.gpa, a.builder.points.items, a.builder.width, a.builder.tool, &a.page.verts) catch {};
             const p = a.builder.origin;
-            const col = th.ink(if (a.builder.tool == .marker) a.marker_color else a.color);
-            const marker = a.builder.tool == .marker;
-            r.streamMesh(a.page.verts.items, o[0] + p[0], o[1] + p[1], 1, if (marker) th.marker(a.marker_color) else col, marker);
+            const bt = a.builder.tool;
+            r.streamMesh(a.page.verts.items, o[0] + p[0], o[1] + p[1], 1, page_mod.inkColor(th, if (bt == .marker) a.marker_color else a.color, bt), page_mod.inkFill(bt));
             r.clip(null);
         }
 
@@ -1432,8 +1452,8 @@ pub const App = struct {
             edgeQuad(if (hi) &a.gverts_hi else &a.gverts, a.gpa, ps, qs, if (hi) ew * 1.6 else ew);
         }
         const dim_all = focus != null;
-        r.streamMesh(a.gverts.items, 0, 0, 1, th.subtext.alpha(if (dim_all) 0.12 else 0.3), false);
-        r.streamMesh(a.gverts_hi.items, 0, 0, 1, th.ink(.accent).alpha(0.75), false);
+        r.streamMesh(a.gverts.items, 0, 0, 1, th.subtext.alpha(if (dim_all) 0.12 else 0.3), .solid);
+        r.streamMesh(a.gverts_hi.items, 0, 0, 1, th.ink(.accent).alpha(0.75), .solid);
         // nodes
         for (g.nodes.items, 0..) |*nd, i| {
             if (!nd.near) continue;
@@ -2010,6 +2030,11 @@ pub const App = struct {
             .graph => if (a.graph_on and !a.gv.?.local) a.closeGraph() else a.openGraph(false),
             .local_graph => if (a.graph_on and a.gv.?.local) a.closeGraph() else a.openGraph(true),
             .tidy_ink => a.tidyLastStroke(),
+            .brush_pen => a.chooseBrush(.pen),
+            .brush_ball => a.chooseBrush(.ball),
+            .brush_brush => a.chooseBrush(.brush),
+            .brush_pencil => a.chooseBrush(.pencil),
+            .brush_nib => a.chooseBrush(.nib),
             .table => a.makeTable(null),
             .table_row => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableAddRow(false),
             .table_col => if (a.blk(a.sel.head.block).attrs.kind == .table) a.tableAddCol(),
@@ -2288,11 +2313,107 @@ pub const App = struct {
         }
     }
 
+    // ------------------------------------------------------------ brushes
+
+    const card_brushes = [_]struct { tool: doc.Tool, name: []const u8 }{
+        .{ .tool = .pen, .name = "Fountain" },
+        .{ .tool = .ball, .name = "Ballpoint" },
+        .{ .tool = .brush, .name = "Brush" },
+        .{ .tool = .pencil, .name = "Pencil" },
+        .{ .tool = .nib, .name = "Nib" },
+    };
+    /// sizes on the card, as factors of the brush's default width
+    const card_sizes = [_]f32{ 0.5, 0.75, 1, 1.5, 2.25 };
+
+    fn nextBrush(t: doc.Tool) doc.Tool {
+        for (card_brushes, 0..) |b, i| if (b.tool == t) return card_brushes[(i + 1) % card_brushes.len].tool;
+        return .pen;
+    }
+
+    /// The brush a pen stroke made now would use.
+    pub fn inkTool(a: *const App) doc.Tool {
+        return if (a.tool == .marker) .marker else a.brush;
+    }
+
+    pub fn chooseBrush(a: *App, t: doc.Tool) void {
+        a.brush = t;
+        if (a.tool != .pen) a.setTool(.pen);
+        a.needs_frame = true;
+    }
+
+    fn brushCardRect(a: *const App) Rect {
+        const pr = a.paletteRect();
+        const w = a.u(12) + @as(f32, card_brushes.len) * a.u(76) + a.u(4);
+        const h = a.u(124);
+        return .{ .x = @round(pr.x + (pr.w - w) / 2), .y = @round(pr.y - h - a.u(10)), .w = @round(w), .h = h };
+    }
+
+    fn brushTile(a: *const App, i: usize) Rect {
+        const cr = a.brushCardRect();
+        return .{ .x = cr.x + a.u(8) + @as(f32, @floatFromInt(i)) * a.u(76), .y = cr.y + a.u(8), .w = a.u(72), .h = a.u(72) };
+    }
+
+    fn sizeDot(a: *const App, i: usize) Rect {
+        const cr = a.brushCardRect();
+        const step = a.u(34);
+        const x0 = cr.x + (cr.w - step * @as(f32, card_sizes.len)) / 2;
+        return .{ .x = x0 + @as(f32, @floatFromInt(i)) * step, .y = cr.y + a.u(86), .w = step, .h = a.u(30) };
+    }
+
+    /// A sample of brush `t` at width `w`, as page points centred on (0, 0) within a tile.
+    fn sampleStroke(pts: *[24]doc.Point, scale: f32) void {
+        for (pts, 0..) |*p, i| {
+            const t = @as(f32, @floatFromInt(i)) / 23;
+            // an S that rises and falls, pressure swelling through the middle
+            p.* = .{ .x = (t - 0.5) * 54 * scale, .y = @sin(t * std.math.tau) * 10 * scale, .p = 0.45 + 0.8 * @sin(t * std.math.pi) };
+        }
+    }
+
+    fn drawBrushCard(a: *App) void {
+        const r = a.r;
+        const th = &a.th;
+        const cr = a.brushCardRect();
+        r.shadow(.{ .x = cr.x, .y = cr.y + a.u(3), .w = cr.w, .h = cr.h }, th.crust.alpha(if (th.paper) 0.18 else 0.55), a.u(14), a.u(12));
+        r.border(cr, th.surface.alpha(0.98), th.surface1.alpha(0.9), 1, a.u(14));
+        const f_med = a.fonts.fileForWeight(.sans, .medium);
+        const sz = a.u(10.5);
+        var pts: [24]doc.Point = undefined;
+        sampleStroke(&pts, a.scale);
+        for (card_brushes, 0..) |b, i| {
+            const rc = a.brushTile(i);
+            const on = a.brush == b.tool;
+            if (on) r.rectR(rc, th.surface2.alpha(0.9), a.u(10)) else if (a.hover(rc)) r.rectR(rc, th.surface1.alpha(0.9), a.u(10));
+            ink.mesh(a.gpa, &pts, a.widths[@backingInt(b.tool)], b.tool, &a.page.verts) catch {};
+            r.streamMesh(a.page.verts.items, rc.x + rc.w / 2, rc.y + a.u(28), 1, page_mod.inkColor(th, a.color, b.tool), page_mod.inkFill(b.tool));
+            const tw = a.textW(b.name, f_med, sz);
+            _ = a.text(b.name, rc.x + (rc.w - tw) / 2, rc.y + rc.h - a.u(10), f_med, sz, if (on) th.fg else th.subtext, null);
+        }
+        const def = default_widths[@backingInt(a.brush)];
+        const cur = a.widths[@backingInt(a.brush)];
+        for (card_sizes, 0..) |k, i| {
+            const rc = a.sizeDot(i);
+            const d = @max(a.u(3), ink.reach(a.brush, def * k) * 2);
+            const on = @abs(cur - def * k) < def * 0.06;
+            if (on) r.rectR(rc.inset(a.u(2)), th.surface2.alpha(0.9), a.u(8)) else if (a.hover(rc)) r.rectR(rc.inset(a.u(2)), th.surface1.alpha(0.9), a.u(8));
+            r.rect(rc.x + (rc.w - d) / 2, rc.y + (rc.h - d) / 2, d, d, th.ink(a.color), d / 2);
+        }
+    }
+
+    fn brushCardClick(a: *App, x: f32, y: f32) void {
+        for (card_brushes, 0..) |b, i| if (a.brushTile(i).contains(x, y)) return a.chooseBrush(b.tool);
+        const wi = @backingInt(a.brush);
+        for (card_sizes, 0..) |k, i| if (a.sizeDot(i).contains(x, y)) {
+            a.widths[wi] = default_widths[wi] * k;
+            a.needs_frame = true;
+            return;
+        };
+    }
+
     // ------------------------------------------------------------ input: pointer
 
     pub fn cursor(a: *const App) Cursor {
         if (a.quick != null) return if (a.quickRect().contains(a.mx, a.my)) .pointer else .default;
-        if (a.paletteRect().contains(a.mx, a.my)) return .pointer;
+        if (a.paletteRect().contains(a.mx, a.my) or (a.brush_card and a.brushCardRect().contains(a.mx, a.my))) return .pointer;
         if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
         if (a.my < a.headerH()) return .default;
         return switch (a.tool) {
@@ -2361,7 +2482,11 @@ pub const App = struct {
 
         if (a.findClick(x, y)) return;
         if (a.find) |*f| f.focus = false;
-        // palette
+        // the brush card, then the palette
+        if (a.brush_card and !a.graph_on) {
+            if (a.brushCardRect().contains(x, y)) return a.brushCardClick(x, y);
+            if (!a.paletteRect().contains(x, y)) a.brush_card = false;
+        }
         const pr = a.paletteRect();
         if (pr.contains(x, y) and !a.graph_on) {
             a.paletteClick(x);
@@ -2402,7 +2527,7 @@ pub const App = struct {
         };
         switch (a.tool) {
             .text => a.textClick(p[0], p[1], mods),
-            .pen, .marker => a.startInk(p[0], p[1], null, if (a.tool == .marker) .marker else .pen),
+            .pen, .marker => a.startInk(p[0], p[1], null, a.inkTool()),
             .eraser => {
                 a.d.begin(a.sel, .other);
                 a.drag = .erase;
@@ -2417,6 +2542,12 @@ pub const App = struct {
         var bx = pr.x + a.u(8);
         for (pal_tools) |t| {
             if (x >= bx and x < bx + a.u(30)) {
+                // the pen again: its brushes
+                if (t.tool == .pen and a.tool == .pen) {
+                    a.brush_card = !a.brush_card;
+                    a.needs_frame = true;
+                    return;
+                }
                 a.setTool(t.tool);
                 return;
             }
@@ -2438,6 +2569,7 @@ pub const App = struct {
 
     pub fn setTool(a: *App, t: Tool) void {
         if (t != .lasso) a.ink_sel.clearRetainingCapacity();
+        if (t != .pen) a.brush_card = false;
         a.tool = t;
         a.needs_frame = true;
         a.blink_epoch = sys.nowMs();
@@ -2553,7 +2685,7 @@ pub const App = struct {
     }
 
     fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
-        a.builder.start(px, py, pressure, if (t == .marker) a.pen_width * 1.6 else a.pen_width, t);
+        a.builder.start(px, py, pressure, a.widths[@backingInt(t)], t);
         a.drag = .ink;
         a.ink_moved_at = sys.nowMs();
         a.ink_last = .{ px, py };
@@ -2747,7 +2879,7 @@ pub const App = struct {
             const lx = p[0] - o[0];
             const ly = p[1] - o[1];
             if (lx < s.bounds.x - rad or ly < s.bounds.y - rad or lx > s.bounds.x + s.bounds.w + rad or ly > s.bounds.y + s.bounds.h + rad) continue;
-            const reach = if (s.tool == .marker) s.width * 3.2 else s.width * 0.6;
+            const reach = ink.reach(s.tool, s.width);
             if (ink.hits(s.points, reach, lx, ly, rad)) {
                 a.d.deleteStroke(i) catch {};
                 a.erased = true;
@@ -2799,7 +2931,7 @@ pub const App = struct {
                 a.drag = .erase;
                 a.eraseAt(x, y);
             },
-            .pen => if (a.tool == .lasso) a.lassoPress(p[0], p[1]) else a.startInk(p[0], p[1], pressure, if (a.tool == .marker) .marker else .pen),
+            .pen => if (a.tool == .lasso) a.lassoPress(p[0], p[1]) else a.startInk(p[0], p[1], pressure, a.inkTool()),
         }
         a.needs_frame = true;
     }
@@ -2871,7 +3003,7 @@ pub const App = struct {
                 c.XKB_KEY_Left => return a.goHistory(-1),
                 c.XKB_KEY_Right => return a.goHistory(1),
                 c.XKB_KEY_t => return a.setTool(.text),
-                c.XKB_KEY_p => return a.setTool(.pen),
+                c.XKB_KEY_p => return if (a.tool == .pen) a.chooseBrush(nextBrush(a.brush)) else a.setTool(.pen),
                 c.XKB_KEY_h => return a.setTool(.marker),
                 c.XKB_KEY_e => return a.setTool(.eraser),
                 c.XKB_KEY_l => return a.setTool(.lasso),
@@ -2900,8 +3032,9 @@ pub const App = struct {
             return;
         }
         if (a.tool != .text) {
-            if (sym == c.XKB_KEY_bracketleft) a.pen_width = @max(0.8, a.pen_width / 1.3);
-            if (sym == c.XKB_KEY_bracketright) a.pen_width = @min(12, a.pen_width * 1.3);
+            const wi = @backingInt(a.inkTool());
+            if (sym == c.XKB_KEY_bracketleft) a.widths[wi] = @max(0.6, a.widths[wi] / 1.25);
+            if (sym == c.XKB_KEY_bracketright) a.widths[wi] = @min(16, a.widths[wi] * 1.25);
             // typing returns to text
             if (utf8.len == 0 or m.ctrl) return;
             a.setTool(.text);
@@ -2998,7 +3131,7 @@ pub const App = struct {
         const pad = a.u(8) + 12;
         for (a.d.strokes.items, 0..) |*s, i| {
             const o = a.pg().strokeOrigin(&a.d, s);
-            const extra = pad + (if (s.tool == .marker) s.width * 3.2 else s.width * 0.6);
+            const extra = pad + ink.reach(s.tool, s.width);
             const cx0 = InkGrid.cellOf(o[0] + s.bounds.x - extra);
             const cx1 = InkGrid.cellOf(o[0] + s.bounds.x + s.bounds.w + extra);
             const cy0 = InkGrid.cellOf(o[1] + s.bounds.y - extra);
@@ -3034,7 +3167,7 @@ pub const App = struct {
             const lx = px - o[0];
             const ly = py - o[1];
             if (lx < s.bounds.x - rad or ly < s.bounds.y - rad or lx > s.bounds.x + s.bounds.w + rad or ly > s.bounds.y + s.bounds.h + rad) continue;
-            const reach = if (s.tool == .marker) s.width * 3.2 else s.width * 0.6;
+            const reach = ink.reach(s.tool, s.width);
             if (ink.hits(s.points, reach, lx, ly, rad)) return i;
         }
         return null;

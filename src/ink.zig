@@ -163,6 +163,35 @@ fn disc(gpa: std.mem.Allocator, out: *std.ArrayList([2]f32), x: f32, y: f32, r: 
     }
 }
 
+/// Direction of the calligraphy nib's broad edge: rising 40 degrees to the right (y points down).
+const nib_dir = [2]f32{ 0.766, -0.643 };
+
+/// Radius of `tool` at a point whose pressure factor is `q` (0.35 to 1.25, see `curve`).
+fn radiusOf(tool: doc.Tool, width: f32, q: f32) f32 {
+    return switch (tool) {
+        .marker => width * 3.2,
+        .pen => @max(width * 0.5 * q, 0.45),
+        // a ballpoint barely changes with pressure
+        .ball => @max(width * 0.5 * (0.82 + 0.18 * q), 0.45),
+        // a brush pen swells hard with pressure, from a hairline to a full belly
+        .brush => @max(width * 0.62 * std.math.pow(f32, q, 1.6), 0.3),
+        .pencil => @max(width * 0.5 * (0.7 + 0.3 * q), 0.5),
+        .nib => @max(width * 1.05 * (0.55 + 0.45 * q), 0.6),
+    };
+}
+
+/// How far from its centre line a stroke of `tool` reaches (for hit tests and bounds).
+pub fn reach(tool: doc.Tool, width: f32) f32 {
+    return width * @as(f32, switch (tool) {
+        .marker => 3.2,
+        .pen => 0.6,
+        .ball => 0.55,
+        .brush => 0.9,
+        .pencil => 0.6,
+        .nib => 1.0,
+    });
+}
+
 /// Triangles for a stroke of base width `width`.
 pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool: doc.Tool, out: *std.ArrayList([2]f32)) !void {
     out.clearRetainingCapacity();
@@ -171,23 +200,30 @@ pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool:
     defer refined.deinit(gpa);
     try refine(gpa, pts_in, &refined);
     const pts = refined.items;
-    const marker = tool == .marker;
-    const base = if (marker) width * 3.2 else width * 0.5;
-    const radius = struct {
-        fn f(p: doc.Point, b: f32, m: bool) f32 {
-            return if (m) b else @max(b * p.p, 0.45);
-        }
-    }.f;
+    const flat = tool == .nib;
+    const joins = tool != .marker and !flat;
     if (pts.len == 1) {
-        try disc(gpa, out, pts[0].x, pts[0].y, radius(pts[0], base, marker));
+        const r = radiusOf(tool, width, pts[0].p);
+        try disc(gpa, out, pts[0].x, pts[0].y, if (flat) r * 0.5 else r);
         return;
     }
+    // a brush tapers in and out like a lifted brush; its ends depend on the arc length
+    var total: f32 = 0;
+    if (tool == .brush) {
+        for (1..pts.len) |i| total += @sqrt((pts[i].x - pts[i - 1].x) * (pts[i].x - pts[i - 1].x) + (pts[i].y - pts[i - 1].y) * (pts[i].y - pts[i - 1].y));
+    }
+    const t_in = @min(width * 5, total * 0.3);
+    const t_out = @min(width * 8, total * 0.4);
+    var along: f32 = 0;
     var prev_l: [2]f32 = undefined;
     var prev_r: [2]f32 = undefined;
     var prev_dir: [2]f32 = .{ 0, 0 };
+    var first_r: f32 = 0;
+    var last_r: f32 = 0;
     for (pts, 0..) |p, i| {
         const a = pts[if (i == 0) 0 else i - 1];
         const b = pts[@min(i + 1, pts.len - 1)];
+        if (i > 0) along += @sqrt((p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y));
         var tx = b.x - a.x;
         var ty = b.y - a.y;
         const tl = @sqrt(tx * tx + ty * ty);
@@ -198,25 +234,50 @@ pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool:
             tx /= tl;
             ty /= tl;
         }
-        const r = radius(p, base, marker);
-        const nx = -ty * r;
-        const ny = tx * r;
-        const l = [2]f32{ p.x + nx, p.y + ny };
-        const rr = [2]f32{ p.x - nx, p.y - ny };
+        var r = radiusOf(tool, width, p.p);
+        if (tool == .brush and total > 0) {
+            const k_in = if (t_in > 0) std.math.clamp(along / t_in, 0, 1) else 1;
+            const k_out = if (t_out > 0) std.math.clamp((total - along) / t_out, 0, 1) else 1;
+            const k = @min(k_in * (2 - k_in), k_out * (2 - k_out));
+            r = @max(r * (0.25 + 0.75 * k), 0.3);
+        }
+        if (i == 0) first_r = r;
+        last_r = r;
+        var l: [2]f32 = undefined;
+        var rr: [2]f32 = undefined;
+        if (flat) {
+            // a broad nib: the edge keeps its angle, so the line is thick across it and thin
+            // along it; a thin perpendicular part keeps strokes along the edge visible
+            var nx = -ty;
+            var ny = tx;
+            if (nx * nib_dir[0] + ny * nib_dir[1] < 0) {
+                nx = -nx;
+                ny = -ny;
+            }
+            const thin = @max(width * 0.12, 0.4);
+            l = .{ p.x + nib_dir[0] * r + nx * thin, p.y + nib_dir[1] * r + ny * thin };
+            rr = .{ p.x - nib_dir[0] * r - nx * thin, p.y - nib_dir[1] * r - ny * thin };
+        } else {
+            const nx = -ty * r;
+            const ny = tx * r;
+            l = .{ p.x + nx, p.y + ny };
+            rr = .{ p.x - nx, p.y - ny };
+        }
         if (i > 0) {
             try out.appendSlice(gpa, &.{ prev_l, prev_r, l, prev_r, rr, l });
             // round join where the path turns sharply (the strip would leave a notch)
             const dot = prev_dir[0] * tx + prev_dir[1] * ty;
-            if (dot < 0.86 and !marker) try disc(gpa, out, p.x, p.y, r);
+            if (dot < 0.86 and joins) try disc(gpa, out, p.x, p.y, r);
         }
         prev_l = l;
         prev_r = rr;
         prev_dir = .{ tx, ty };
     }
+    if (flat) return;
     // round caps
-    try disc(gpa, out, pts[0].x, pts[0].y, radius(pts[0], base, marker));
+    try disc(gpa, out, pts[0].x, pts[0].y, first_r);
     const last = pts[pts.len - 1];
-    try disc(gpa, out, last.x, last.y, radius(last, base, marker));
+    try disc(gpa, out, last.x, last.y, last_r);
 }
 
 /// Distance from point to segment.
@@ -234,10 +295,10 @@ fn segDist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) f32 {
 /// True when the stroke passes within `r` of (x, y) (both relative to the stroke origin).
 pub fn hits(pts: []const doc.Point, width: f32, x: f32, y: f32, r: f32) bool {
     if (pts.len == 0) return false;
-    const reach = r + width;
-    if (pts.len == 1) return segDist(x, y, pts[0].x, pts[0].y, pts[0].x, pts[0].y) < reach;
+    const span = r + width;
+    if (pts.len == 1) return segDist(x, y, pts[0].x, pts[0].y, pts[0].x, pts[0].y) < span;
     for (1..pts.len) |i| {
-        if (segDist(x, y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) < reach) return true;
+        if (segDist(x, y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) < span) return true;
     }
     return false;
 }
