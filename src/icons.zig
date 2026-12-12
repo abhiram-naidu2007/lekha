@@ -6,7 +6,7 @@ const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 
-pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, trash, check, lasso };
+pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso };
 
 const P = [2]f32;
 
@@ -60,6 +60,13 @@ fn shapes(i: Icon) []const Shape {
             .{ .loop = &.{ .{ 14, 3.5 }, .{ 20.5, 10 }, .{ 11.5, 19 }, .{ 7.5, 19 }, .{ 3.5, 15 } } },
             .{ .line = &.{ .{ 8.5, 9 }, .{ 15, 15.5 } } },
             .{ .line = &.{ .{ 11.5, 19 }, .{ 20.5, 19 } } },
+        },
+        // the partial eraser: the same block over a cut ground line
+        .eraser_part => &.{
+            .{ .loop = &.{ .{ 14, 3.5 }, .{ 20.5, 10 }, .{ 11.5, 19 }, .{ 7.5, 19 }, .{ 3.5, 15 } } },
+            .{ .line = &.{ .{ 8.5, 9 }, .{ 15, 15.5 } } },
+            .{ .line = &.{ .{ 13.5, 19 }, .{ 15, 19 } } },
+            .{ .line = &.{ .{ 18, 19 }, .{ 20.5, 19 } } },
         },
         .trash => &.{
             .{ .line = &.{ .{ 4, 6.5 }, .{ 20, 6.5 } } },

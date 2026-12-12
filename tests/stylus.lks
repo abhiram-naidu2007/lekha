@@ -1,0 +1,48 @@
+# Stylus: cutting eraser, barrel buttons (hold to erase, drag to scroll, press for the ring)
+type Pen\n
+pen 400 300 500 300 600 300 700 300
+expectstrokes 1
+# the eraser takes whole strokes; again on Alt+E it cuts them
+key alt+e
+key alt+e
+drag 550 260 550 340
+expectstrokes 2
+key ctrl+z
+expectstrokes 1
+# a cut at the end leaves one piece
+drag 700 260 700 340
+expectstrokes 1
+key alt+e
+key alt+p
+# lower button held: the tip erases (whole strokes again)
+pen 420 420 600 420
+expectstrokes 2
+penbutton 1 1
+pen 500 380 500 460
+penbutton 1 0
+expectstrokes 1
+# upper button pressed and released in place: the ring; Escape closes it
+hover 600 500
+penbutton 2 1
+penbutton 2 0
+expectring 1
+key Escape
+expectring 0
+# a pen press anywhere outside the items closes it too
+penbutton 2 1
+penbutton 2 0
+expectring 1
+pen 900 200 905 205
+expectring 0
+expectstrokes 1
+# upper button held while hovering: the page follows the pen
+key ctrl+End
+type line\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\nline\n
+key ctrl+Home
+hover 600 600
+penbutton 2 1
+hover 600 450
+hover 600 300
+penbutton 2 0
+expectring 0
+expectscroll 250

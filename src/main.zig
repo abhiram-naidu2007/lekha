@@ -185,6 +185,20 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 walk(a, nums[0..nn], false);
                 a.button(.left, false, .{});
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "hover") and nn >= 2) {
+                // hover X Y: a tablet pen above the page
+                a.penHover(nums[0], nums[1]);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "penbutton") and nn >= 2) {
+                // penbutton N 1|0: barrel button N (1 lower, 2 upper) pressed or released
+                a.penButton(@intFromFloat(nums[0]), nums[1] != 0);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expectscroll") and nn >= 1) {
+                // expectscroll MIN: the page has scrolled at least MIN pixels
+                if (a.scroll_target < nums[0]) fail(ln_no, "page did not scroll", rest);
+            } else if (std.mem.eql(u8, cmd, "expectring") and nn >= 1) {
+                // expectring 1|0: the tool ring is open or closed
+                if ((a.ring != null) != (nums[0] != 0)) fail(ln_no, "ring state", rest);
             } else if (std.mem.eql(u8, cmd, "brush")) {
                 // brush NAME: the pen's brush (pen, ball, brush, pencil, nib)
                 a.chooseBrush(std.meta.stringToEnum(doc.Tool, rest) orelse fail(ln_no, "unknown brush", rest));

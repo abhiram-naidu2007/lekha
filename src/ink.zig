@@ -180,6 +180,44 @@ fn radiusOf(tool: doc.Tool, width: f32, q: f32) f32 {
     };
 }
 
+/// The radius a stroke of `tool` has at a medium press (for the hover preview).
+pub fn nibRadius(tool: doc.Tool, width: f32) f32 {
+    return radiusOf(tool, width, curve(0.55));
+}
+
+/// Pieces of a stroke left after erasing a disc of radius `r` at (x, y) (stroke-relative):
+/// the points are first made dense (every 1.5 px) so the cut follows the disc, not the
+/// sparse samples. Writes runs as index ranges into `dense`; returns false when the disc
+/// misses the stroke.
+pub fn cut(gpa: std.mem.Allocator, pts: []const doc.Point, x: f32, y: f32, r: f32, dense: *std.ArrayList(doc.Point), runs: *std.ArrayList([2]usize)) !bool {
+    dense.clearRetainingCapacity();
+    runs.clearRetainingCapacity();
+    if (pts.len == 0) return false;
+    try dense.append(gpa, pts[0]);
+    for (1..pts.len) |i| {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const len = @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+        const n: usize = @intFromFloat(@max(1, @min(4096, @ceil(len / 1.5))));
+        for (1..n + 1) |k| {
+            const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
+            try dense.append(gpa, .{ .x = a.x + (b.x - a.x) * t, .y = a.y + (b.y - a.y) * t, .p = a.p + (b.p - a.p) * t });
+        }
+    }
+    var hit = false;
+    var start: ?usize = null;
+    for (dense.items, 0..) |p, i| {
+        const gone = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y) < r * r;
+        if (gone) {
+            hit = true;
+            if (start) |s0| try runs.append(gpa, .{ s0, i });
+            start = null;
+        } else if (start == null) start = i;
+    }
+    if (start) |s0| try runs.append(gpa, .{ s0, dense.items.len });
+    return hit;
+}
+
 /// How far from its centre line a stroke of `tool` reaches (for hit tests and bounds).
 pub fn reach(tool: doc.Tool, width: f32) f32 {
     return width * @as(f32, switch (tool) {
@@ -350,6 +388,23 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) ![]doc.Point {
         try out.append(gpa, .{ .x = @as(f32, @floatFromInt(qx)) / 16, .y = @as(f32, @floatFromInt(qy)) / 16, .p = @as(f32, @floatFromInt(bytes[i + 4])) / 255 * 1.25 });
     }
     return out.toOwnedSlice(gpa);
+}
+
+test "cut splits a line in two around the disc" {
+    const gpa = std.testing.allocator;
+    var dense: std.ArrayList(doc.Point) = .empty;
+    defer dense.deinit(gpa);
+    var runs: std.ArrayList([2]usize) = .empty;
+    defer runs.deinit(gpa);
+    const pts = [_]doc.Point{ .{ .x = 0, .y = 0, .p = 1 }, .{ .x = 100, .y = 0, .p = 1 } };
+    try std.testing.expect(try cut(gpa, &pts, 50, 0, 10, &dense, &runs));
+    try std.testing.expectEqual(@as(usize, 2), runs.items.len);
+    try std.testing.expect(dense.items[runs.items[0][1] - 1].x < 41);
+    try std.testing.expect(dense.items[runs.items[1][0]].x > 59);
+    try std.testing.expect(!try cut(gpa, &pts, 50, 30, 10, &dense, &runs));
+    // erasing an end leaves one piece
+    try std.testing.expect(try cut(gpa, &pts, 0, 0, 10, &dense, &runs));
+    try std.testing.expectEqual(@as(usize, 1), runs.items.len);
 }
 
 test "encode round trip" {

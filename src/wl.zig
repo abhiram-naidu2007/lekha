@@ -531,6 +531,17 @@ const TabletTool = struct {
         const t = tool(data);
         t.on_surface = false;
         t.tip = false;
+        t.w.a.penLeave();
+    }
+    pub fn button(data: ?*anyopaque, _: ?*c.struct_zwp_tablet_tool_v2, _: u32, btn: u32, state: u32) callconv(.c) void {
+        const t = tool(data);
+        const pressed = state == c.ZWP_TABLET_TOOL_V2_BUTTON_STATE_PRESSED;
+        // BTN_STYLUS (lower) erases while held; BTN_STYLUS2 / BTN_STYLUS3 drag the page or open the ring
+        switch (btn) {
+            0x14b => t.w.a.penButton(1, pressed),
+            0x14c, 0x149 => t.w.a.penButton(2, pressed),
+            else => {},
+        }
     }
     pub fn down(data: ?*anyopaque, _: ?*c.struct_zwp_tablet_tool_v2, serial: u32) callconv(.c) void {
         const t = tool(data);
@@ -558,7 +569,7 @@ const TabletTool = struct {
             if (t.moved) a.penMove(t.x, t.y, t.pressure);
             a.penUp();
         } else if (t.moved) {
-            if (t.tip) a.penMove(t.x, t.y, t.pressure) else a.pointerMove(t.x, t.y);
+            if (t.tip) a.penMove(t.x, t.y, t.pressure) else a.penHover(t.x, t.y);
         }
         t.was_tip = t.tip;
         t.moved = false;

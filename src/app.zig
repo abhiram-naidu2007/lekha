@@ -305,6 +305,16 @@ pub const App = struct {
     widths: [brush_count]f32 = default_widths,
     /// the brush card above the palette
     brush_card: bool = false,
+    /// the eraser takes whole strokes (false: it cuts them like a real eraser)
+    erase_whole: bool = true,
+    /// a tablet pen hovers over the window (shows the nib preview)
+    pen_near: bool = false,
+    /// the pen's lower barrel button is held: the tip erases
+    pen_btn1: bool = false,
+    /// the upper barrel button is held: hovering drags the page; a press without a drag opens the ring
+    pen_pan: ?struct { last_y: f32, travel: f32 } = null,
+    /// the radial tool ring, centred here (screen pixels)
+    ring: ?[2]f32 = null,
     builder: ink.Builder,
     drag: Drag = .none,
     erased: bool = false,
@@ -1035,8 +1045,10 @@ pub const App = struct {
         if (a.graph_on) a.drawGraph() else a.drawCanvas();
         if (a.sidebar) a.drawSidebar();
         if (!a.graph_on) {
+            a.drawNibPreview();
             a.drawPalette();
             if (a.brush_card) a.drawBrushCard();
+            if (a.ring != null) a.drawRing();
         }
         if (!a.graph_on and a.find != null) a.drawFindBar();
         if (a.quick != null) a.drawQuick();
@@ -2295,7 +2307,8 @@ pub const App = struct {
             const on = a.tool == t.tool;
             if (on) r.rectR(rc, th.surface2.alpha(0.9), bs / 2) else if (a.hover(rc)) r.rectR(rc, th.surface1.alpha(0.9), bs / 2);
             const col = if (on) (if (t.tool == .pen) th.ink(a.color) else if (t.tool == .marker) th.ink(a.marker_color) else th.fg) else th.subtext;
-            if (t.icon) |ic| a.icon(ic, rc.x, rc.y, bs, col, false) else a.textIcon(rc.x, rc.y, bs, col);
+            const ic_now = if (t.tool == .eraser and !a.erase_whole) icons.Icon.eraser_part else t.icon;
+            if (ic_now) |ic| a.icon(ic, rc.x, rc.y, bs, col, false) else a.textIcon(rc.x, rc.y, bs, col);
             x += a.u(30);
         }
         x += a.u(4);
@@ -2409,6 +2422,147 @@ pub const App = struct {
         };
     }
 
+    // ------------------------------------------------------------ pen hover and ring
+
+    /// Where a hovering pen would touch down: a ring the size and colour of its mark (or of
+    /// the eraser), since on a tablet without a screen the eye never sees the nib.
+    fn drawNibPreview(a: *App) void {
+        if (!a.pen_near or a.ring != null or a.pen_pan != null or a.drag != .none) return;
+        if (!a.canvasRect().contains(a.mx, a.my) or a.paletteRect().contains(a.mx, a.my)) return;
+        const r = a.r;
+        const th = &a.th;
+        const erasing = a.pen_btn1 or a.tool == .eraser;
+        if (erasing) {
+            const rad = a.u(7);
+            r.border(.{ .x = a.mx - rad, .y = a.my - rad, .w = 2 * rad, .h = 2 * rad }, th.bg.alpha(0.25), th.fg.alpha(0.7), 1, rad);
+            return;
+        }
+        if (a.tool != .pen and a.tool != .marker and a.tool != .text) return;
+        const t = a.inkTool();
+        const rad = @max(ink.nibRadius(t, a.widths[@backingInt(t)]), 1.5);
+        const col = page_mod.inkColor(th, if (t == .marker) a.marker_color else a.color, t);
+        r.rect(a.mx - rad, a.my - rad, 2 * rad, 2 * rad, col.alpha(0.55), rad);
+        const o = rad + 2;
+        r.border(.{ .x = a.mx - o, .y = a.my - o, .w = 2 * o, .h = 2 * o }, th.bg.alpha(0), th.fg.alpha(0.35), 1, o);
+    }
+
+    const RingItem = union(enum) { brush: doc.Tool, tool: Tool, color: theme.Ink };
+    const ring_outer = [_]RingItem{
+        .{ .brush = .pen },   .{ .brush = .ball },  .{ .brush = .brush }, .{ .brush = .pencil }, .{ .brush = .nib },
+        .{ .tool = .marker }, .{ .tool = .eraser }, .{ .tool = .lasso },  .{ .tool = .text },
+    };
+
+    /// Item `i` of the ring: outer tools, then inner colours. Centre in screen pixels.
+    fn ringSpot(a: *const App, i: usize) [2]f32 {
+        const c0 = a.ring.?;
+        const n_out = ring_outer.len;
+        const outer = i < n_out;
+        const k = if (outer) i else i - n_out;
+        const n: f32 = @floatFromInt(if (outer) n_out else pal_colors.len);
+        const ang = -std.math.pi / 2.0 + @as(f32, @floatFromInt(k)) / n * std.math.tau;
+        const rad = if (outer) a.u(78) else a.u(40);
+        return .{ c0[0] + @cos(ang) * rad, c0[1] + @sin(ang) * rad };
+    }
+
+    fn ringItem(i: usize) RingItem {
+        return if (i < ring_outer.len) ring_outer[i] else .{ .color = pal_colors[i - ring_outer.len] };
+    }
+
+    fn ringAt(a: *const App, x: f32, y: f32) ?usize {
+        var best: ?usize = null;
+        var bd: f32 = a.u(17) * a.u(17);
+        for (0..ring_outer.len + pal_colors.len) |i| {
+            const p = a.ringSpot(i);
+            const d = (p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y);
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    fn ringPress(a: *App, x: f32, y: f32) void {
+        const hit = a.ringAt(x, y);
+        a.ring = null;
+        a.needs_frame = true;
+        const i = hit orelse return;
+        switch (ringItem(i)) {
+            .brush => |t| a.chooseBrush(t),
+            .tool => |t| a.setTool(t),
+            .color => |ic| {
+                if (a.tool == .lasso and a.ink_sel.items.len > 0) return a.recolorInk(ic);
+                if (a.tool == .marker) a.marker_color = ic else {
+                    a.color = ic;
+                    if (a.tool != .pen) a.setTool(.pen);
+                }
+            },
+        }
+    }
+
+    fn drawRing(a: *App) void {
+        const r = a.r;
+        const th = &a.th;
+        const c0 = a.ring.?;
+        const big = a.u(104);
+        r.shadow(.{ .x = c0[0] - big, .y = c0[1] - big + a.u(3), .w = 2 * big, .h = 2 * big }, th.crust.alpha(if (th.paper) 0.2 else 0.55), big, a.u(14));
+        r.border(.{ .x = c0[0] - big, .y = c0[1] - big, .w = 2 * big, .h = 2 * big }, th.surface.alpha(0.97), th.surface1.alpha(0.9), 1, big);
+        const hot = a.ringAt(a.mx, a.my);
+        var pts: [24]doc.Point = undefined;
+        sampleStroke(&pts, a.scale * 0.42);
+        const bs = a.u(26);
+        for (0..ring_outer.len + pal_colors.len) |i| {
+            const p = a.ringSpot(i);
+            const item = ringItem(i);
+            const on = switch (item) {
+                .brush => |t| a.tool == .pen and a.brush == t,
+                .tool => |t| a.tool == t,
+                .color => |ic| ic == (if (a.tool == .marker) a.marker_color else a.color),
+            };
+            const disc = a.u(15);
+            if (on or hot == i) r.rect(p[0] - disc, p[1] - disc, 2 * disc, 2 * disc, if (on) th.surface2 else th.surface1, disc);
+            switch (item) {
+                .brush => |t| {
+                    ink.mesh(a.gpa, &pts, a.widths[@backingInt(t)], t, &a.page.verts) catch {};
+                    r.streamMesh(a.page.verts.items, p[0], p[1], 1, page_mod.inkColor(th, a.color, t), page_mod.inkFill(t));
+                },
+                .tool => |t| {
+                    const ic: ?icons.Icon = switch (t) {
+                        .marker => .marker,
+                        .eraser => if (a.erase_whole) .eraser else .eraser_part,
+                        .lasso => .lasso,
+                        else => null,
+                    };
+                    const col = if (t == .marker) th.ink(a.marker_color) else th.fg;
+                    if (ic) |icn| a.icon(icn, p[0] - bs / 2, p[1] - bs / 2, bs, col, false) else a.textIcon(p[0] - bs / 2, p[1] - bs / 2, bs, col);
+                },
+                .color => |ic| {
+                    const d = a.u(13);
+                    r.rect(p[0] - d / 2, p[1] - d / 2, d, d, th.ink(ic), d / 2);
+                },
+            }
+        }
+        // the name of what the pen points at, in the middle
+        if (hot) |i| {
+            const name: []const u8 = switch (ringItem(i)) {
+                .brush => |t| for (card_brushes) |cb| {
+                    if (cb.tool == t) break cb.name;
+                } else "",
+                .tool => |t| switch (t) {
+                    .marker => "Highlighter",
+                    .eraser => if (a.erase_whole) "Eraser" else "Cutting eraser",
+                    .lasso => "Lasso",
+                    else => "Text",
+                },
+                .color => |ic| @tagName(ic),
+            };
+            const f_med = a.fonts.fileForWeight(.sans, .medium);
+            const sz = a.u(10.5);
+            const tw = a.textW(name, f_med, sz);
+            _ = a.text(name, c0[0] - tw / 2, c0[1] + sz * 0.36, f_med, sz, th.subtext, null);
+        }
+    }
+
     // ------------------------------------------------------------ input: pointer
 
     pub fn cursor(a: *const App) Cursor {
@@ -2467,6 +2621,7 @@ pub const App = struct {
         if (b != .left) return;
         const x = a.mx;
         const y = a.my;
+        if (a.ring != null) return a.ringPress(x, y);
         if (a.quick != null) {
             if (a.quickRowAt(x, y)) |row| {
                 a.quick.?.sel = row;
@@ -2548,6 +2703,7 @@ pub const App = struct {
                     a.needs_frame = true;
                     return;
                 }
+                if (t.tool == .eraser and a.tool == .eraser) return a.toggleEraser();
                 a.setTool(t.tool);
                 return;
             }
@@ -2880,10 +3036,35 @@ pub const App = struct {
             const ly = p[1] - o[1];
             if (lx < s.bounds.x - rad or ly < s.bounds.y - rad or lx > s.bounds.x + s.bounds.w + rad or ly > s.bounds.y + s.bounds.h + rad) continue;
             const reach = ink.reach(s.tool, s.width);
-            if (ink.hits(s.points, reach, lx, ly, rad)) {
+            if (!ink.hits(s.points, reach, lx, ly, rad)) continue;
+            if (a.erase_whole) {
                 a.d.deleteStroke(i) catch {};
                 a.erased = true;
+                continue;
             }
+            a.cutStroke(i, lx, ly, rad + ink.nibRadius(s.tool, s.width) * 0.5);
+        }
+        a.needs_frame = true;
+    }
+
+    /// Replaces stroke `i` with the pieces left after erasing a disc (stroke-relative).
+    fn cutStroke(a: *App, i: usize, lx: f32, ly: f32, r: f32) void {
+        var dense: std.ArrayList(doc.Point) = .empty;
+        defer dense.deinit(a.gpa);
+        var runs: std.ArrayList([2]usize) = .empty;
+        defer runs.deinit(a.gpa);
+        const s = a.d.strokes.items[i];
+        if (!(ink.cut(a.gpa, s.points, lx, ly, r, &dense, &runs) catch false)) return;
+        const keep: doc.SavedStroke = .{ .id = 0, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = &.{} };
+        a.d.deleteStroke(i) catch return;
+        a.erased = true;
+        for (runs.items) |piece_run| {
+            // crumbs shorter than a few pixels go with the cut
+            if (piece_run[1] - piece_run[0] < 3) continue;
+            var piece = keep;
+            piece.id = sys.newId();
+            piece.points = dense.items[piece_run[0]..piece_run[1]];
+            a.d.addStroke(piece) catch {};
         }
         a.needs_frame = true;
     }
@@ -2924,8 +3105,9 @@ pub const App = struct {
             a.button(.left, true, .{});
             return;
         }
+        if (a.ring != null) return a.ringPress(x, y);
         const p = a.toPage(x, y);
-        switch (kind) {
+        switch (if (a.pen_btn1) .eraser else kind) {
             .eraser => {
                 a.d.begin(a.sel, .other);
                 a.drag = .erase;
@@ -2953,6 +3135,51 @@ pub const App = struct {
 
     pub fn penUp(a: *App) void {
         a.endDrag();
+        a.needs_frame = true;
+    }
+
+    /// The pen moves above the tablet without touching it.
+    pub fn penHover(a: *App, x: f32, y: f32) void {
+        a.pen_near = true;
+        if (a.pen_pan) |*pp| {
+            // the upper button held: the page follows the pen, like paper slid under it
+            const dy = y - pp.last_y;
+            pp.last_y = y;
+            pp.travel += @abs(dy);
+            a.scrollBy(0, -dy, false);
+            a.mx = x;
+            a.my = y;
+            a.needs_frame = true;
+            return;
+        }
+        a.pointerMove(x, y);
+        a.needs_frame = true;
+    }
+
+    pub fn penLeave(a: *App) void {
+        a.pen_near = false;
+        a.pen_btn1 = false;
+        a.pen_pan = null;
+        a.needs_frame = true;
+    }
+
+    /// A barrel button: 1 is the lower (erase while held), 2 the upper (drag to move the
+    /// page, press and release in place for the tool ring).
+    pub fn penButton(a: *App, which: u8, down: bool) void {
+        a.needs_frame = true;
+        switch (which) {
+            1 => a.pen_btn1 = down,
+            else => if (down) {
+                a.pen_pan = .{ .last_y = a.my, .travel = 0 };
+            } else if (a.pen_pan) |pp| {
+                a.pen_pan = null;
+                if (pp.travel < 6) a.ring = if (a.ring == null) .{ a.mx, a.my } else null;
+            },
+        }
+    }
+
+    fn toggleEraser(a: *App) void {
+        a.erase_whole = !a.erase_whole;
         a.needs_frame = true;
     }
 
@@ -3005,7 +3232,7 @@ pub const App = struct {
                 c.XKB_KEY_t => return a.setTool(.text),
                 c.XKB_KEY_p => return if (a.tool == .pen) a.chooseBrush(nextBrush(a.brush)) else a.setTool(.pen),
                 c.XKB_KEY_h => return a.setTool(.marker),
-                c.XKB_KEY_e => return a.setTool(.eraser),
+                c.XKB_KEY_e => return if (a.tool == .eraser) a.toggleEraser() else a.setTool(.eraser),
                 c.XKB_KEY_l => return a.setTool(.lasso),
                 c.XKB_KEY_bracketleft => return a.stepDaily(-1),
                 c.XKB_KEY_bracketright => return a.stepDaily(1),
@@ -3013,6 +3240,14 @@ pub const App = struct {
             }
         }
         if (a.tool == .lasso and !(a.find != null and a.find.?.focus) and a.lassoKey(sym, m)) return;
+        if (sym == c.XKB_KEY_Escape and a.ring != null) {
+            a.ring = null;
+            return;
+        }
+        if (sym == c.XKB_KEY_Escape and a.brush_card) {
+            a.brush_card = false;
+            return;
+        }
         if (sym == c.XKB_KEY_Escape and a.find != null) return a.closeFind();
         if (sym == c.XKB_KEY_Escape) {
             if (a.tool != .text) a.setTool(.text) else if (!a.sel.empty()) {
