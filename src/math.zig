@@ -1305,3 +1305,24 @@ pub fn draw(r: *gl.Renderer, fonts: *font.Fonts, f: *const Formula, x: f32, base
         fonts.draw(r, &one, x + it.x * k, baseline + it.y * k, if (it.err) err_col else col);
     }
 }
+
+test "fuzz: TeX parser never crashes" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x7e7);
+    const r = prng.random();
+    const pieces = [_][]const u8{ "\\frac", "{", "}", "^", "_", "\\sqrt", "[", "]", "\\left(", "\\right)", "\\begin{pmatrix}", "\\end{pmatrix}", "&", "\\\\", "x", "2", "\\alpha", "\\sum", "\\int", "'", "\\text{a b}", "\\hat", "\\mathbb", "\\not", "=", "\\big(", "\\left.", "\\unknown", " ", "\\", "\\begin{cases}" };
+    var buf: [512]u8 = undefined;
+    for (0..4000) |_| {
+        var n: usize = 0;
+        const parts = r.uintLessThan(usize, 24);
+        for (0..parts) |_| {
+            const p = pieces[r.uintLessThan(usize, pieces.len)];
+            if (n + p.len > buf.len) break;
+            @memcpy(buf[n .. n + p.len], p);
+            n += p.len;
+        }
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var p: Parser = .{ .al = arena.allocator(), .s = buf[0..n] };
+        _ = try p.list("");
+    }
+}

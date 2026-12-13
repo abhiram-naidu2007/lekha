@@ -246,14 +246,15 @@ fn wrapLabel(al: Allocator, m: *Measure, label: []const u8, max_w: f32) ![]const
         var i: usize = 0;
         while (i <= part.len) : (i += 1) {
             if (i < part.len and part[i] != ' ') continue;
-            if (m.width(part[start..i], label_size) <= max_w or last_fit == start) {
+            if (i <= start) continue;
+            if (m.width(part[start..i], label_size) <= max_w or last_fit <= start) {
                 last_fit = i;
             } else {
                 try out.append(al, part[start..last_fit]);
                 if (out.items.len == 4) return out.items;
                 start = last_fit + 1;
                 while (start < part.len and part[start] == ' ') start += 1;
-                last_fit = i;
+                last_fit = @max(i, start);
             }
         }
         if (start < part.len) try out.append(al, part[start..]);

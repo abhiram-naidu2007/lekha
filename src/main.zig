@@ -1016,6 +1016,8 @@ fn writePng(gpa: std.mem.Allocator, off: *gl.Offscreen, path: []const u8) !void 
 
 test {
     _ = @import("xopp.zig");
+    _ = @import("fuzz_test.zig");
+    _ = @import("math.zig");
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(app.App);
     std.testing.refAllDecls(page.Page);

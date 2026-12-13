@@ -489,7 +489,6 @@ pub const Replay = struct {
         var pb: [4096]u8 = undefined;
         const p = try std.fmt.bufPrint(&pb, "{s}/" ++ file_name, .{dir});
         const data = try sys.readFile(gpa, p, 1 << 30);
-        errdefer gpa.free(data);
         var rp: Replay = .{ .gpa = gpa, .data = data, .d = target };
         errdefer rp.deinit();
         try rp.index();
@@ -522,7 +521,7 @@ pub const Replay = struct {
             if (r.b.len - r.i >= 12 and std.mem.eql(u8, r.b[r.i..][0..4], &seg_marker)) {
                 r.i += 4;
                 const nt: i64 = @bitCast(try r.u64f());
-                if (started) act += @min(gap_cap, @max(0, nt - t));
+                if (started) act +|= @min(gap_cap, @max(0, nt -| t));
                 t = nt;
                 started = true;
                 seg = @intCast(rp.ids.items.len);
@@ -535,8 +534,8 @@ pub const Replay = struct {
                 continue;
             }
             const dt: i64 = @intCast(@min(try r.varint(), 1 << 40));
-            t += dt;
-            act += @min(dt, gap_cap);
+            t +|= dt;
+            act +|= @min(dt, gap_cap);
             if (kind == .run) {
                 runIndex(&r, rp, at, seg, &t, &act) catch {
                     const next = std.mem.indexOfPos(u8, r.b, at + 1, &seg_marker) orelse break;
@@ -556,7 +555,9 @@ pub const Replay = struct {
         // each change gets its own instant (changes within one ms would otherwise share a
         // position, and stepping or seeking could not tell them apart)
         const ev = rp.events.items;
-        for (1..ev.len) |i| ev[i].act = @max(ev[i].act, ev[i - 1].act + 1);
+        if (ev.len > 1) for (1..ev.len) |i| {
+            ev[i].act = @max(ev[i].act, ev[i - 1].act +| 1);
+        };
     }
 
     /// A typing run: one event per insert, each at its own time.
@@ -568,8 +569,8 @@ pub const Replay = struct {
         while (i < n) : (i += 1) {
             if (i > 0) {
                 const dt: i64 = @intCast(@min(try r.varint(), 1 << 40));
-                t.* += dt;
-                act.* += @min(dt, gap_cap);
+                t.* +|= dt;
+                act.* +|= @min(dt, gap_cap);
             } else _ = try r.byte();
             _ = try r.bytes(try r.byte());
             try rp.events.append(rp.gpa, .{ .t = t.*, .act = act.*, .off = @intCast(at), .seg = seg, .kind = .run, .sub = i });
