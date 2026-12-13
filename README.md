@@ -14,17 +14,21 @@ It's written in Zig and draws everything itself with OpenGL, straight on Wayland
 
 ## What you can do with it
 
-Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing. Misspelt words get a dotted red line, and right-clicking one offers fixes, using the Hunspell dictionary that's already on most Linux systems.
+Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing. Misspelt words get a dotted red line, and right-clicking one offers fixes, using the Hunspell dictionary that's already on most Linux systems. Text can be coloured, headings fold away with the little arrow next to them, and Ctrl and the plus key zooms in (a pinch on the trackpad does too).
 
-Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you want your handwriting as text, lasso it and press Ctrl+Shift+T. It does well with neat handwriting. Doctor's-prescription handwriting, less so.
+Maths works the way it does on most of the internet: type `$$ ` for a formula on its own line, or put `$x^2$` inside a sentence. It's typeset properly, fractions and square roots and all, with the STIX Two Math font that comes inside the app.
 
-Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides.
+Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you stop for a second, a small chip above your writing shows what it thinks you wrote, and tapping it swaps the ink for text. Lasso something and press Ctrl+Shift+T if you'd rather choose yourself. It does well with neat handwriting. Doctor's-prescription handwriting, less so. Search finds words in your handwriting too, even the ones you never converted.
+
+Lasso some ink to move it, scale it from a corner or turn it with the knob on top. Draw a few boxes and arrows, lasso them and press Ctrl+Shift+D, and they become a proper flowchart with your handwriting as the labels. Drag in the thin strip at the left edge to make room in the middle of a page. Hold Alt to erase without switching tools, and Ctrl+click any ink to pick up its colour and pen, like the eyedropper in Procreate.
+
+Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides, and search finds the words inside it. Xournal++ files open too. When you're done, any note exports as a PDF with real text you can select, or prints. F5 makes the note fill the screen with a laser pointer, for when you have to explain it to someone.
 
 Charts and diagrams are written as a few lines of plain text and drawn while you type, a bit like Mermaid. Flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards and export any of it as a PNG or SVG.
 
-Notes link to each other with `[[double brackets]]` and #tags, there's a graph of everything, and Ctrl+click on a link opens that note beside the one you're in. lekha also remembers how each note was written, so you can replay it and bring back the paragraph you deleted at 2 am and regretted at 9.
+Notes link to each other with `[[double brackets]]` and #tags, there's a graph of everything, and Ctrl+click on a link opens that note beside the one you're in. lekha also remembers how each note was written, so you can replay it and bring back the paragraph you deleted at 2 am and regretted at 9. Deleted notes wait in Recently Deleted for 30 days, like on a phone.
 
-You don't need to read any of this, honestly. F1 shows every feature and its key, and Ctrl+P finds any command by name.
+You don't need to read any of this, honestly. F1 shows every feature and its key, Ctrl+P finds any command by name, and if you don't like a key you can change it in `~/.config/lekha/keys.conf`.
 
 ## How fast it is
 
@@ -53,7 +57,7 @@ tools/get-htr.sh      # if you want handwriting to text
 
 The two scripts download PDFium and the handwriting model and check them against fixed hashes. lekha only loads them the first time you open a PDF or convert handwriting, so you can skip either one.
 
-Your notes live in `~/Documents/Notes`, one folder per note, with the text in a JSON file and any pictures next to it. There's no database, no account, and nothing leaves your computer. Set `LEKHA_DIR` if you'd like them somewhere else.
+Your notes live in `~/Documents/Notes`, one folder per note, with the text in a JSON file and any pictures next to it. Each stroke keeps when it was drawn, down to every point, the way Apple's PencilKit does, so replays and handwriting reading know how you actually wrote it. There's no database, no account, and nothing leaves your computer. Set `LEKHA_DIR` if you'd like them somewhere else.
 
 ## Tests
 
@@ -66,14 +70,16 @@ Each test is a short script in `tests/` that types, clicks and draws in an invis
 
 ## What it can't do yet
 
-There's no zoom, so you can't pinch in to write somewhere small. Handwriting recognition only knows English, gets about one character in sixteen wrong, and waits for you to ask instead of converting as you write. You can't search the text inside PDFs. And since it's a project I work on in my spare time, the note format might still change.
+Handwriting recognition only knows English and gets about one character in sixteen wrong. There are no layers, and no audio recording that plays back with your notes the way Notability does it. And since it's a project I work on in my spare time, the note format might still change.
 
 I'd also love to say it's been tested with lots of tablets. So far the pen side has only met a mouse and my test scripts, because the tablet is still on its way.
 
 ## Thanks
 
-lekha borrows ideas from a lot of people's work. Apple Notes and GoodNotes showed me what a notes app should feel like, and Procreate showed how little interface a drawing app actually needs. Ink & Switch's Muse convinced me to keep modes and chrome out of the way. Steve Ruiz's perfect-freehand taught me a lot about how a stroke should start and end, and Rnote and Xournal++ proved this kind of app can be done on Linux.
+lekha borrows ideas from a lot of people's work. Apple Notes and GoodNotes showed me what a notes app should feel like, and Procreate showed how little interface a drawing app actually needs. Ink & Switch's Muse convinced me to keep modes and chrome out of the way. Steve Ruiz's perfect-freehand taught me a lot about how a stroke should start and end, and Rnote and Xournal++ proved this kind of app can be done on Linux. I read through both of their source code more than once. The selection handles, the laser, isometric paper, dashed lines and the Xournal++ import all started there.
 
 Handwriting recognition uses [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, based on Google's paper on fast LSTM handwriting recognition (Carbune et al., 2020). The model was trained on the IAM-OnDB dataset, which only allows non-commercial use, so the same goes for the model. The download script fetches it from the author's page; it isn't part of this repository.
+
+Maths is set in [STIX Two Math](https://github.com/stipub/stixfonts), under the SIL Open Font License (its licence sits next to it in `assets/fonts`).
 
 PDFs are drawn by Google's [PDFium](https://pdfium.googlesource.com/pdfium/), using [Benoit Blanchon's builds](https://github.com/bblanchon/pdfium-binaries).
