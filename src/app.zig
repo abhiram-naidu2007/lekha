@@ -161,6 +161,7 @@ pub const Cmd = enum {
     laser,
     present,
     line_solid,
+    ink_to_diagram,
     line_dashed,
     line_dotted,
     print,
@@ -286,6 +287,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
     .{ .cmd = .present, .name = "Present: full screen with the laser", .keys = "F5" },
     .{ .cmd = .line_solid, .name = "Pen line: solid", .keys = "" },
+    .{ .cmd = .ink_to_diagram, .name = "Turn the lassoed drawing into a diagram", .keys = "Ctrl Shift D" },
     .{ .cmd = .line_dashed, .name = "Pen line: dashed", .keys = "" },
     .{ .cmd = .line_dotted, .name = "Pen line: dotted", .keys = "" },
     .{ .cmd = .print, .name = "Print note", .keys = "" },
@@ -1327,6 +1329,7 @@ pub const App = struct {
         const on_page = x > a.sidebarW() and y > a.headerH() and (a.side == null or x < a.sideRect().x);
         if (a.tool == .lasso and a.ink_sel.items.len > 0) {
             ctxAdd(&m, .{ .label = "Turn into text", .keys = "Ctrl Shift T", .act = .{ .cmd = .ink_to_text } });
+            ctxAdd(&m, .{ .label = "Turn into a diagram", .keys = "Ctrl Shift D", .act = .{ .cmd = .ink_to_diagram } });
             ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy_ink });
             ctxAdd(&m, .{ .label = "Delete", .keys = "Del", .act = .delete_ink });
         } else if (on_page) {
@@ -4385,6 +4388,7 @@ pub const App = struct {
             .trash_open => a.openTrash(),
             .present => a.togglePresent(),
             .line_solid => a.setDash(0),
+            .ink_to_diagram => a.diagramFromInk(),
             .line_dashed => a.setDash(1),
             .line_dotted => a.setDash(2),
             .print => a.printNote(),
@@ -7524,6 +7528,7 @@ pub const App = struct {
         if (m.ctrl and !m.alt and (sym == c.XKB_KEY_minus or sym == c.XKB_KEY_KP_Subtract)) return a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2);
         if (m.ctrl and !m.alt and (sym == c.XKB_KEY_0 or sym == c.XKB_KEY_KP_0)) return a.setZoom(1, a.width / 2, a.height / 2);
         if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_T or sym == c.XKB_KEY_t)) return a.inkToText();
+        if (m.ctrl and m.shift and !m.alt and a.tool == .lasso and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.diagramFromInk();
         if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
         if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);
         if (a.menu != null and a.menuKey(sym, utf8)) return;
@@ -7949,6 +7954,163 @@ pub const App = struct {
         a.d.commit(a.sel);
         a.ink_move = .{ 0, 0 };
         a.changed();
+    }
+
+    fn diagramFromInk(a: *App) void {
+        if (a.ink_sel.items.len == 0) return a.say("Circle the drawing with the lasso first (Alt L)");
+        const Node = struct { x0: f32, y0: f32, x1: f32, y1: f32, kind: shapes.Kind, words: std.ArrayList(u64) = .empty, label: []u8 = &.{} };
+        const Edge = struct { a: [2]f32, b: [2]f32, arrow: bool };
+        var nodes: std.ArrayList(Node) = .empty;
+        var edges: std.ArrayList(Edge) = .empty;
+        var loose: std.ArrayList(u64) = .empty;
+        defer {
+            for (nodes.items) |*n| {
+                n.words.deinit(a.gpa);
+                a.gpa.free(n.label);
+            }
+            nodes.deinit(a.gpa);
+            edges.deinit(a.gpa);
+            loose.deinit(a.gpa);
+        }
+        const pv = a.pg();
+        for (a.ink_sel.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            const s = &a.d.strokes.items[i];
+            const o = pv.strokeOrigin(&a.d, s);
+            const sh = shapes.recognize(a.gpa, s.points) orelse {
+                loose.append(a.gpa, id) catch {};
+                continue;
+            };
+            switch (sh.kind) {
+                .line, .arrow => edges.append(a.gpa, .{ .a = .{ o[0] + sh.pts[0][0], o[1] + sh.pts[0][1] }, .b = .{ o[0] + sh.pts[1][0], o[1] + sh.pts[1][1] }, .arrow = sh.kind == .arrow }) catch {},
+                else => {
+                    var x0: f32 = std.math.inf(f32);
+                    var y0: f32 = std.math.inf(f32);
+                    var x1: f32 = -std.math.inf(f32);
+                    var y1: f32 = -std.math.inf(f32);
+                    for (s.points) |p| {
+                        x0 = @min(x0, o[0] + p.x);
+                        y0 = @min(y0, o[1] + p.y);
+                        x1 = @max(x1, o[0] + p.x);
+                        y1 = @max(y1, o[1] + p.y);
+                    }
+                    if (x1 - x0 < a.u(14) or y1 - y0 < a.u(10)) {
+                        loose.append(a.gpa, id) catch {};
+                        continue;
+                    }
+                    nodes.append(a.gpa, .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .kind = sh.kind }) catch {};
+                },
+            }
+        }
+        if (nodes.items.len == 0) return a.say("No boxes or circles found in the drawing");
+        for (loose.items) |id| {
+            const i = a.d.strokeIndex(id) orelse continue;
+            const s = &a.d.strokes.items[i];
+            const b = s.bounds;
+            const o = pv.strokeOrigin(&a.d, s);
+            const cx = o[0] + b.x + b.w / 2;
+            const cy = o[1] + b.y + b.h / 2;
+            var best: ?usize = null;
+            var area: f32 = std.math.inf(f32);
+            for (nodes.items, 0..) |n, k| if (cx > n.x0 and cx < n.x1 and cy > n.y0 and cy < n.y1) {
+                const ar = (n.x1 - n.x0) * (n.y1 - n.y0);
+                if (ar < area) {
+                    area = ar;
+                    best = k;
+                }
+            };
+            if (best) |k| nodes.items[k].words.append(a.gpa, id) catch {};
+        }
+        std.mem.sort(Node, nodes.items, {}, struct {
+            fn lt(_: void, x: Node, y: Node) bool {
+                if (@abs(x.y0 - y.y0) > 20) return x.y0 < y.y0;
+                return x.x0 < y.x0;
+            }
+        }.lt);
+        for (nodes.items, 0..) |*n, k| {
+            var texts: std.ArrayList([]u8) = .empty;
+            defer {
+                for (texts.items) |t| a.gpa.free(t);
+                texts.deinit(a.gpa);
+            }
+            var my: f32 = 0;
+            if (n.words.items.len > 0) _ = a.readInk(n.words.items, &texts, &my);
+            var lb: std.ArrayList(u8) = .empty;
+            for (texts.items, 0..) |t, ti| {
+                if (ti > 0) lb.append(a.gpa, ' ') catch {};
+                for (t) |ch| lb.append(a.gpa, if (ch == '[' or ch == ']' or ch == '(' or ch == ')' or ch == '{' or ch == '}' or ch == '"') ' ' else ch) catch {};
+            }
+            if (lb.items.len == 0) lb.print(a.gpa, "Box {d}", .{k + 1}) catch {};
+            n.label = lb.toOwnedSlice(a.gpa) catch &.{};
+        }
+        const Near = struct {
+            fn of(ns: []const Node, p: [2]f32, reach: f32) ?usize {
+                var best: ?usize = null;
+                var bd: f32 = reach;
+                for (ns, 0..) |n, k| {
+                    const dx = @max(n.x0 - p[0], 0, p[0] - n.x1);
+                    const dy = @max(n.y0 - p[1], 0, p[1] - n.y1);
+                    const d = @sqrt(dx * dx + dy * dy);
+                    if (d < bd) {
+                        bd = d;
+                        best = k;
+                    }
+                }
+                return best;
+            }
+        };
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a.gpa);
+        out.appendSlice(a.gpa, "flow") catch return;
+        const reach = a.u(48);
+        var linked = a.gpa.alloc(bool, nodes.items.len) catch return;
+        defer a.gpa.free(linked);
+        @memset(linked, false);
+        const Fmt = struct {
+            fn node(o: *std.ArrayList(u8), g: std.mem.Allocator, k: usize, n: Node) void {
+                const shape: [2][]const u8 = switch (n.kind) {
+                    .ellipse => .{ "((", "))" },
+                    .diamond => .{ "{", "}" },
+                    else => .{ "[", "]" },
+                };
+                o.print(g, "n{d}{s}{s}{s}", .{ k + 1, shape[0], n.label, shape[1] }) catch {};
+            }
+        };
+        var ne: usize = 0;
+        for (edges.items) |e| {
+            const ka = Near.of(nodes.items, e.a, reach) orelse continue;
+            const kb = Near.of(nodes.items, e.b, reach) orelse continue;
+            if (ka == kb) continue;
+            out.append(a.gpa, '\n') catch return;
+            Fmt.node(&out, a.gpa, ka, nodes.items[ka]);
+            out.appendSlice(a.gpa, if (e.arrow) " -> " else " --- ") catch return;
+            Fmt.node(&out, a.gpa, kb, nodes.items[kb]);
+            linked[ka] = true;
+            linked[kb] = true;
+            ne += 1;
+        }
+        for (nodes.items, 0..) |n, k| if (!linked[k]) {
+            out.append(a.gpa, '\n') catch return;
+            Fmt.node(&out, a.gpa, k, n);
+        };
+        var top: f32 = std.math.inf(f32);
+        for (nodes.items) |n| top = @min(top, n.y0);
+        const bi = pv.blockAt(top);
+        a.d.begin(a.sel, .other);
+        for (a.ink_sel.items) |id| if (a.d.strokeIndex(id)) |i| a.d.deleteStroke(i) catch {};
+        const reuse = bi > 0 and a.d.blocks.items[bi].len() == 0 and a.d.blocks.items[bi].attrs.kind == .p;
+        const at_b: u32 = @intCast(if (reuse) bi else bi + 1);
+        if (reuse) {
+            a.d.replace(at_b, 0, 0, out.items, 0) catch {};
+            a.d.setAttrs(at_b, .{ .kind = .chart });
+        } else _ = a.d.insertBlock(at_b, .{ .kind = .chart }, out.items) catch {};
+        a.sel = doc.Sel.caret(.{ .block = at_b, .off = 0 });
+        a.d.commit(a.sel);
+        a.ink_sel.clearRetainingCapacity();
+        a.setTool(.text);
+        a.changed();
+        var mb: [96]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Diagram with {d} boxes and {d} links. Ctrl Z brings the ink back", .{ nodes.items.len, ne }) catch "Diagram made");
     }
 
     fn setDash(a: *App, d: u8) void {

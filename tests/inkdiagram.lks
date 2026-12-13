@@ -1,0 +1,16 @@
+# Hand-drawn diagram: lasso boxes and the lines between them, Ctrl Shift D makes a flowchart block (labels come from handwriting in the boxes); one undo brings the ink back
+type Sketch\n
+key alt+p
+pendwell 420 200 540 202 538 260 422 258 421 201
+pendwell 420 360 540 362 538 420 422 418 421 361
+pendwell 480 265 481 355
+expectstrokes 3
+key alt+l
+key ctrl+a
+key ctrl+shift+d
+expectstrokes 0
+expectkind 1 chart
+expectchart 1 flow
+expecthas 1 n1[Box 1] --- n2[Box 2]
+key ctrl+z
+expectstrokes 3

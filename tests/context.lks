@@ -19,7 +19,8 @@ pen 450 250 500 280 550 250
 key alt+l
 drag 420 230 600 230 600 300 420 300 420 230
 rightclick 500 270
-expectctx 4
+expectctx 5
+key Down
 key Down
 key Down
 key Down
