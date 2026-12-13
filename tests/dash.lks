@@ -1,0 +1,16 @@
+# Dashed and dotted pen lines (from Xournal++), saved with the stroke
+type Lines\n
+key ctrl+p
+type pen line dashed
+key Return
+pen 400 200 520 240 640 200
+key ctrl+p
+type pen line dotted
+key Return
+pen 400 300 520 340 640 300
+save
+expectfile Lines.lekha/note.json|"line": "dashed"
+expectfile Lines.lekha/note.json|"line": "dotted"
+reopen
+save
+expectfile Lines.lekha/note.json|"line": "dotted"

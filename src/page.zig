@@ -373,13 +373,13 @@ pub const Page = struct {
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
         const paper0 = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
         if (r.vec) |vv| {
-            ink.mesh(p.gpa, s.points, s.width, s.tool, &p.verts) catch return;
+            ink.meshStyled(p.gpa, s.points, s.width, s.tool, s.dash, &p.verts) catch return;
             vv.mesh(p.verts.items, v.ox + o[0], v.oy + o[1], 1, paperInk(th, s.color, s.tool, paper0));
             s.mesh_dirty = true;
             return;
         }
         if (s.mesh_dirty) {
-            ink.mesh(p.gpa, s.points, s.width, s.tool, &p.verts) catch return;
+            ink.meshStyled(p.gpa, s.points, s.width, s.tool, s.dash, &p.verts) catch return;
             s.mesh.upload(p.verts.items);
             s.mesh_dirty = false;
         }

@@ -242,6 +242,74 @@ pub fn reach(tool: doc.Tool, width: f32) f32 {
     });
 }
 
+/// Triangles for a dashed (1) or dotted (2) stroke: pieces of the line along its length.
+pub fn meshStyled(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool: doc.Tool, dash: u8, out: *std.ArrayList([2]f32)) !void {
+    if (dash == 0 or pts_in.len < 2) return mesh(gpa, pts_in, width, tool, out);
+    out.clearRetainingCapacity();
+    var refined: std.ArrayList(doc.Point) = .empty;
+    defer refined.deinit(gpa);
+    try refine(gpa, pts_in, &refined);
+    const pts = refined.items;
+    const w = @max(width, 0.8);
+    if (dash == 2) {
+        const gap = w * 3.2;
+        var next: f32 = 0;
+        var along: f32 = 0;
+        for (1..pts.len) |i| {
+            const a = pts[i - 1];
+            const b = pts[i];
+            const seg = @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+            while (next <= along + seg) : (next += gap) {
+                const f = if (seg > 0) (next - along) / seg else 0;
+                const pr = a.p + (b.p - a.p) * f;
+                try disc(gpa, out, a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, @max(radiusOf(tool, width, pr) * 1.1, 0.9));
+            }
+            along += seg;
+        }
+        return;
+    }
+    const on: f32 = w * 4.5;
+    const period: f32 = if (dash == 1) w * 8 else w * 3;
+    var piece: std.ArrayList(doc.Point) = .empty;
+    defer piece.deinit(gpa);
+    var part: std.ArrayList([2]f32) = .empty;
+    defer part.deinit(gpa);
+    var along: f32 = 0;
+    var drawing = true;
+    try piece.append(gpa, pts[0]);
+    for (1..pts.len) |i| {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const seg = @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+        var t: f32 = 0;
+        while (t < seg) {
+            const phase = @mod(along, period);
+            const limit = if (drawing) on - phase else period - phase;
+            const step = @min(@max(limit, 0.001), seg - t);
+            t += step;
+            along += step;
+            const f = if (seg > 0) t / seg else 1;
+            const q: doc.Point = .{ .x = a.x + (b.x - a.x) * f, .y = a.y + (b.y - a.y) * f, .p = a.p + (b.p - a.p) * f };
+            if (drawing) try piece.append(gpa, q);
+            const now_on = @mod(along, period) < on and @mod(along, period) > 0.0005;
+            if (drawing and !now_on) {
+                try mesh(gpa, piece.items, width, tool, &part);
+                try out.appendSlice(gpa, part.items);
+                piece.clearRetainingCapacity();
+                drawing = false;
+            } else if (!drawing and now_on) {
+                drawing = true;
+                piece.clearRetainingCapacity();
+                try piece.append(gpa, q);
+            }
+        }
+    }
+    if (drawing and piece.items.len > 0) {
+        try mesh(gpa, piece.items, width, tool, &part);
+        try out.appendSlice(gpa, part.items);
+    }
+}
+
 /// Triangles for a stroke of base width `width`.
 pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool: doc.Tool, out: *std.ArrayList([2]f32)) !void {
     out.clearRetainingCapacity();

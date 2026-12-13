@@ -160,6 +160,9 @@ pub const Cmd = enum {
     fold_section,
     laser,
     present,
+    line_solid,
+    line_dashed,
+    line_dotted,
     print,
     ink_front,
     ink_back,
@@ -282,6 +285,9 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .fold_section, .name = "Fold or unfold the section under this heading", .keys = "" },
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
     .{ .cmd = .present, .name = "Present: full screen with the laser", .keys = "F5" },
+    .{ .cmd = .line_solid, .name = "Pen line: solid", .keys = "" },
+    .{ .cmd = .line_dashed, .name = "Pen line: dashed", .keys = "" },
+    .{ .cmd = .line_dotted, .name = "Pen line: dotted", .keys = "" },
     .{ .cmd = .print, .name = "Print note", .keys = "" },
     .{ .cmd = .ink_front, .name = "Bring chosen ink to the front", .keys = "Ctrl ]" },
     .{ .cmd = .ink_back, .name = "Send chosen ink to the back", .keys = "Ctrl [" },
@@ -516,6 +522,7 @@ pub const App = struct {
     space_armed: bool = false,
     xf: ?Xform = null,
     shape_edit: ?ShapeEdit = null,
+    dash: u8 = 0,
     trashed: std.ArrayList(Trashed) = .empty,
     trash_purged: bool = false,
     started_ms: i64 = 0,
@@ -4377,6 +4384,9 @@ pub const App = struct {
             } else a.say("Pick a folder in the sidebar first"),
             .trash_open => a.openTrash(),
             .present => a.togglePresent(),
+            .line_solid => a.setDash(0),
+            .line_dashed => a.setDash(1),
+            .line_dotted => a.setDash(2),
             .print => a.printNote(),
             .ink_front => a.restackInk(true),
             .ink_back => a.restackInk(false),
@@ -7214,6 +7224,7 @@ pub const App = struct {
             .points = pts,
             .t0 = a.ink_started_wall,
             .ms = a.tw.stroke_ms,
+            .dash = if (a.builder.tool == .marker) 0 else a.dash,
         }) catch {};
         a.d.commit(a.sel);
         if (a.shape_edit) |*se| se.ver = a.d.version;
@@ -7938,6 +7949,31 @@ pub const App = struct {
         a.d.commit(a.sel);
         a.ink_move = .{ 0, 0 };
         a.changed();
+    }
+
+    fn setDash(a: *App, d: u8) void {
+        if (a.tool == .lasso and a.ink_sel.items.len > 0) {
+            a.d.begin(a.sel, .other);
+            for (a.ink_sel.items) |id| {
+                const i = a.d.strokeIndex(id) orelse continue;
+                var sv = a.d.savedOf(i);
+                sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+                defer a.gpa.free(sv.points);
+                sv.dash = d;
+                a.d.deleteStroke(i) catch continue;
+                a.d.addStroke(sv) catch {};
+            }
+            a.d.commit(a.sel);
+            a.changed();
+        } else {
+            a.dash = d;
+            if (a.tool == .text or a.tool == .marker) a.setTool(.pen);
+        }
+        a.say(switch (d) {
+            0 => "Solid lines",
+            1 => "Dashed lines",
+            else => "Dotted lines",
+        });
     }
 
     fn restackInk(a: *App, front: bool) void {

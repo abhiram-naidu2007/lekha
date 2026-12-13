@@ -575,6 +575,9 @@ pub const Store = struct {
                 .width = std.math.clamp(num(so.get("width")), 0.3, 60),
                 .points = pts,
             };
+            if (so.get("line")) |lv| if (lv == .string) {
+                st.dash = if (std.mem.eql(u8, lv.string, "dashed")) 1 else if (std.mem.eql(u8, lv.string, "dotted")) 2 else 0;
+            };
             if (so.get("times")) |tv| if (tv == .string) {
                 if (std.base64.standard.Decoder.calcSizeForSlice(tv.string)) |n| {
                     const tb = try gpa.alloc(u8, n);
@@ -658,6 +661,7 @@ pub const Store = struct {
             const inv = 1 / d.ink_scale;
             try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, ", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
             if (s.t0 != 0) try w.fmt("\"t\": {d}, \"ms\": {d}, ", .{ s.t0, s.ms });
+            if (s.dash != 0) try w.raw(if (s.dash == 1) "\"line\": \"dashed\", " else "\"line\": \"dotted\", ");
             if (ink.hasTimes(s.points)) {
                 const traw = try ink.encodeTimes(gpa, s.points);
                 defer gpa.free(traw);
