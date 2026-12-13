@@ -793,6 +793,12 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 if (bi >= a.d.blocks.items.len) fail(ln_no, "no block", rest);
                 const got = a.page.lay(&a.d.blocks.items[bi]).maths.items.len;
                 if (got != want) fail(ln_no, "inline maths differ", rest);
+            } else if (std.mem.eql(u8, cmd, "expectselsize") and nn >= 2) {
+                const b = a.inkSelBoxPub() orelse fail(ln_no, "nothing chosen", rest);
+                if (@abs(b.w - nums[0]) > 6 or @abs(b.h - nums[1]) > 6) {
+                    std.log.err("script line {d}: chosen ink is {d:.0}x{d:.0}", .{ ln_no, b.w, b.h });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "loadkeys")) {
                 a.loadKeys();
             } else if (std.mem.eql(u8, cmd, "expectctx") and nn >= 1) {

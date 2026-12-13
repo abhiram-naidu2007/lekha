@@ -1,0 +1,8 @@
+# Laser pointer: drawing shows red ink that fades and is never saved
+type L\n
+key ctrl+p
+type laser pointer
+key Return
+drag 400 300 450 330 500 300 560 340
+expectstrokes 0
+expecttoast Laser on

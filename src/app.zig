@@ -156,6 +156,7 @@ pub const Cmd = enum {
     color_none,
     export_pdf,
     insert_space,
+    laser,
     sort_edited,
     sort_created,
     sort_title,
@@ -270,6 +271,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
     .{ .cmd = .export_pdf, .name = "Export note as PDF", .keys = "" },
     .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
+    .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
     .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
     .{ .cmd = .sort_created, .name = "Sort notes by date created", .keys = "" },
     .{ .cmd = .sort_title, .name = "Sort notes by title", .keys = "" },
@@ -362,7 +364,16 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note, xform_ink, laser };
+
+const Xform = struct {
+    rotate: bool,
+    anchor: [2]f32,
+    start: [2]f32,
+    orig: std.ArrayList(doc.SavedStroke) = .empty,
+    k: f32 = 1,
+    ang: f32 = 0,
+};
 
 const DgDrag = struct { block: u32 = 0, node: u16 = 0, x0: f32 = 0, y0: f32 = 0, nx: f32 = 0, ny: f32 = 0, dx: f32 = 0, dy: f32 = 0, k: f32 = 1, moved: bool = false };
 
@@ -476,6 +487,11 @@ pub const App = struct {
     ctx: ?Ctx = null,
     zoom: f32 = 1,
     space_armed: bool = false,
+    xf: ?Xform = null,
+    laser: bool = false,
+    laser_pts: std.ArrayList(doc.Point) = .empty,
+    laser_cuts: std.ArrayList(usize) = .empty,
+    laser_last: i64 = 0,
     note_press: ?struct { ni: usize, x: f32, y: f32 } = null,
     folder_edit: ?struct { fi: usize, field: Field, fresh: bool = true } = null,
     space_y0: f32 = 0,
@@ -630,6 +646,8 @@ pub const App = struct {
         a.dropLabelCache();
         a.label_cache.deinit(a.gpa);
         a.binds.deinit(a.gpa);
+        a.laser_pts.deinit(a.gpa);
+        a.laser_cuts.deinit(a.gpa);
         if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
         a.help_q.text.deinit(a.gpa);
@@ -2823,7 +2841,37 @@ pub const App = struct {
                     var x = v.ox + @ceil((x0 - v.ox) / gap) * gap;
                     while (x < x1) : (x += gap) r.rect(@round(x) - 1, y - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
                 },
-                .plain => {},
+                .plain, .iso_dots, .iso_grid => {},
+            }
+        }
+        if (a.cfg.paper == .iso_dots or a.cfg.paper == .iso_grid) {
+            const w = gap * 0.8660254;
+            var k: i32 = @intFromFloat(@floor((x0 - v.ox) / w));
+            const k1: i32 = @intFromFloat(@ceil((x1 - v.ox) / w));
+            if (a.cfg.paper == .iso_dots) {
+                while (k <= k1) : (k += 1) {
+                    const x = v.ox + @as(f32, @floatFromInt(k)) * w;
+                    const off: f32 = if (@mod(k, 2) == 0) 0 else gap / 2;
+                    var yy = @floor(v.y0 / gap) * gap + off;
+                    while (yy < v.y1) : (yy += gap) r.rect(@round(x) - 1, @round(v.oy + yy) - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
+                }
+            } else {
+                a.gverts.clearRetainingCapacity();
+                while (k <= k1) : (k += 1) {
+                    const x = v.ox + @as(f32, @floatFromInt(k)) * w;
+                    a.gverts.appendSlice(a.gpa, &.{ .{ x, v.clip.y }, .{ x, v.clip.y + v.clip.h } }) catch return;
+                }
+                const t30: f32 = 0.57735027;
+                const span = (x1 - x0) * t30;
+                for ([_]f32{ 1, -1 }) |sg| {
+                    var n = @floor((v.y0 - span) / gap) * gap;
+                    while (n < v.y1 + span) : (n += gap) {
+                        const ya = v.oy + n + sg * (x0 - v.ox) * t30;
+                        const yb = v.oy + n + sg * (x1 - v.ox) * t30;
+                        a.gverts.appendSlice(a.gpa, &.{ .{ x0, ya }, .{ x1, yb } }) catch return;
+                    }
+                }
+                r.streamLines(a.gverts.items, col.alpha(0.6));
             }
         }
         if (a.cfg.paper == .grid) {
@@ -2852,6 +2900,7 @@ pub const App = struct {
         if (a.rewind != null) a.drawRewindStroke(view);
         a.drawLasso(o);
         a.drawSpace(o);
+        a.drawLaser(o);
         if (a.tool == .text and a.d.blocks.items[a.sel.head.block].attrs.kind == .image) {
             const rc = a.pg().imageRect(&a.d, a.sel.head.block);
             const k = a.u(2.5);
@@ -4058,6 +4107,11 @@ pub const App = struct {
                 if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
                 a.say("Folder deleted");
             } else a.say("Pick a folder in the sidebar first"),
+            .laser => {
+                a.laser = !a.laser;
+                if (a.laser and a.tool == .text) a.setTool(.pen);
+                a.say(if (a.laser) "Laser on: draw to point, it fades. Run it again to stop" else "Laser off");
+            },
             .insert_space => {
                 a.space_armed = true;
                 a.say("Drag down from where the room should go. With an ink tool, the left margin does this too");
@@ -5230,7 +5284,7 @@ pub const App = struct {
                 var widths: [names.len]f32 = undefined;
                 var tw: f32 = 0;
                 inline for (names, 0..) |nm, vi| {
-                    widths[vi] = a.textW(nm, f_reg, fs) + a.u(22);
+                    widths[vi] = a.textW(nm, f_reg, fs) + a.u(18);
                     tw += widths[vi];
                 }
                 const seg: Rect = .{ .x = right - tw - a.u(4), .y = cy - a.u(13), .w = tw + a.u(4), .h = a.u(26) };
@@ -5245,6 +5299,9 @@ pub const App = struct {
                     const n = @min(nm.len, cap.len);
                     @memcpy(cap[0..n], nm[0..n]);
                     cap[0] = std.ascii.toUpper(cap[0]);
+                    for (cap[0..n]) |*ch| if (ch.* == '_') {
+                        ch.* = ' ';
+                    };
                     _ = a.text(cap[0..n], cell.x + a.u(11), cell.y + cell.h / 2 + fs * 0.36, f_reg, fs, if (on) th.fg else th.subtext, null);
                     a.panelHit(cell, .{ .set = .{ ri, vi } });
                     x += widths[vi];
@@ -5732,7 +5789,7 @@ pub const App = struct {
         return switch (a.tool) {
             .text => .text,
             .pen, .marker, .eraser => .crosshair,
-            .lasso => if (a.drag == .move_ink or @constCast(a).overInkSel(a.mx, a.my)) .move else .crosshair,
+            .lasso => if (a.drag == .xform_ink or (a.drag == .none and @constCast(a).knobAt(a.toPage(a.mx, a.my)[0], a.toPage(a.mx, a.my)[1]) != null)) .pointer else if (a.drag == .move_ink or @constCast(a).overInkSel(a.mx, a.my)) .move else .crosshair,
         };
     }
 
@@ -5776,13 +5833,19 @@ pub const App = struct {
             .scrub => a.scrubMove(x),
             .dg_node => a.diagramMove(x, y),
             .thumb => if (a.thumbRect()) |rc| a.thumbMove(y, a.canvasRect().h - a.headerH() - a.u(8), rc.h),
-            .lasso, .move_ink => {
+            .lasso, .move_ink, .xform_ink => {
                 const p = a.toPage(x, y);
                 a.lassoMove(p[0], p[1]);
             },
             .space => {
                 const p = a.toPage(x, y);
                 a.space_dy = p[1] - a.space_y0;
+            },
+            .laser => {
+                const p = a.toPage(x, y);
+                const l = a.laser_pts.items[a.laser_pts.items.len - 1];
+                if (@abs(p[0] - l.x) + @abs(p[1] - l.y) >= 1.5) a.laser_pts.append(a.gpa, .{ .x = p[0], .y = p[1], .p = 1 }) catch {};
+                a.laser_last = sys.nowMs();
             },
             .none => if (a.note_press) |np| {
                 if (@abs(x - np.x) + @abs(y - np.y) > a.u(8)) a.drag = .note;
@@ -5929,6 +5992,27 @@ pub const App = struct {
         a.changed();
     }
 
+    fn drawLaser(a: *App, o: [2]f32) void {
+        if (a.laser_pts.items.len == 0) return;
+        const age: f32 = if (a.drag == .laser) 0 else @floatFromInt(sys.nowMs() - a.laser_last);
+        const fade = std.math.clamp(1 - (age - 900) / 500, 0, 1);
+        if (fade <= 0) {
+            a.laser_pts.clearRetainingCapacity();
+            a.laser_cuts.clearRetainingCapacity();
+            return;
+        }
+        a.needs_frame = true;
+        const red = a.th.ink(.red);
+        for (a.laser_cuts.items, 0..) |st, i| {
+            const en = if (i + 1 < a.laser_cuts.items.len) a.laser_cuts.items[i + 1] else a.laser_pts.items.len;
+            const seg = a.laser_pts.items[st..en];
+            ink.mesh(a.gpa, seg, a.u(7), .pen, &a.page.verts) catch continue;
+            a.r.streamMesh(a.page.verts.items, o[0], o[1], 1, red.alpha(0.25 * fade), .solid);
+            ink.mesh(a.gpa, seg, a.u(2.6), .pen, &a.page.verts) catch continue;
+            a.r.streamMesh(a.page.verts.items, o[0], o[1], 1, red.mix(theme.Color{ .r = 1, .g = 1, .b = 1 }, 0.35).alpha(fade), .solid);
+        }
+    }
+
     fn drawSpace(a: *App, o: [2]f32) void {
         if (a.drag != .space) return;
         const r = a.r;
@@ -6035,6 +6119,17 @@ pub const App = struct {
         if (y < a.headerH()) return;
         if (a.thumbPress(x, y)) return;
         const p = a.toPage(x, y);
+        if (a.laser and a.tool != .text) {
+            if (sys.nowMs() - a.laser_last > 1400) {
+                a.laser_pts.clearRetainingCapacity();
+                a.laser_cuts.clearRetainingCapacity();
+            }
+            a.laser_cuts.append(a.gpa, a.laser_pts.items.len) catch {};
+            a.laser_pts.append(a.gpa, .{ .x = p[0], .y = p[1], .p = 1 }) catch {};
+            a.laser_last = sys.nowMs();
+            a.drag = .laser;
+            return;
+        }
         if (a.space_armed or a.inGutter(x, y)) {
             a.space_armed = false;
             a.drag = .space;
@@ -6789,6 +6884,7 @@ pub const App = struct {
             },
             .lasso => a.finishLasso(),
             .move_ink => a.finishMoveInk(),
+            .xform_ink => a.xformEnd(),
             .space => {
                 a.drag = .none;
                 return a.insertSpace(a.space_y0, a.space_dy);
@@ -6797,6 +6893,7 @@ pub const App = struct {
                 a.drag = .none;
                 return a.dropNote();
             },
+            .laser => a.laser_last = sys.nowMs(),
             .dg_node => {
                 a.drag = .none;
                 return a.diagramRelease();
@@ -6839,6 +6936,7 @@ pub const App = struct {
             return;
         }
         if (a.ring != null) return a.ringPress(x, y);
+        if (a.laser and kind == .pen and !a.pen_btn1) return a.button(.left, true, .{});
         const p = a.toPage(x, y);
         switch (if (a.pen_btn1 or (a.held.alt and a.tool != .lasso)) .eraser else kind) {
             .eraser => {
@@ -6862,7 +6960,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
-            .select, .lasso, .move_ink, .space, .note => a.pointerMove(x, y),
+            .select, .lasso, .move_ink, .space, .note, .xform_ink, .laser => a.pointerMove(x, y),
             else => {},
         }
     }
@@ -7074,6 +7172,10 @@ pub const App = struct {
     }
 
     /// The box around the chosen strokes (page coordinates); drops ids that are gone.
+    pub fn inkSelBoxPub(a: *App) ?Rect {
+        return a.inkSelBox();
+    }
+
     fn inkSelBox(a: *App) ?Rect {
         var x0: f32 = std.math.inf(f32);
         var y0: f32 = std.math.inf(f32);
@@ -7163,9 +7265,92 @@ pub const App = struct {
     }
 
     /// Press with the lasso: grab the chosen ink, grab a stroke, or start a loop.
+    fn knobAt(a: *App, px: f32, py: f32) ?struct { rotate: bool, anchor: [2]f32 } {
+        const b = a.inkSelBox() orelse return null;
+        const r = a.u(9);
+        const rot: [2]f32 = .{ b.x + b.w / 2, b.y - a.u(22) };
+        if (@abs(px - rot[0]) < r and @abs(py - rot[1]) < r) return .{ .rotate = true, .anchor = .{ b.x + b.w / 2, b.y + b.h / 2 } };
+        const cs = [_][2]f32{ .{ b.x, b.y }, .{ b.x + b.w, b.y }, .{ b.x, b.y + b.h }, .{ b.x + b.w, b.y + b.h } };
+        for (cs, 0..) |cp, i| if (@abs(px - cp[0]) < r and @abs(py - cp[1]) < r) return .{ .rotate = false, .anchor = cs[3 - i] };
+        return null;
+    }
+
+    fn xformPoint(xf: *const Xform, p: [2]f32) [2]f32 {
+        const dx = p[0] - xf.anchor[0];
+        const dy = p[1] - xf.anchor[1];
+        if (!xf.rotate) return .{ xf.anchor[0] + dx * xf.k, xf.anchor[1] + dy * xf.k };
+        const cs = @cos(xf.ang);
+        const sn = @sin(xf.ang);
+        return .{ xf.anchor[0] + dx * cs - dy * sn, xf.anchor[1] + dx * sn + dy * cs };
+    }
+
+    fn xformApply(a: *App, into_doc: bool) void {
+        const xf = &a.xf.?;
+        for (xf.orig.items) |o| {
+            const i = a.d.strokeIndex(o.id) orelse continue;
+            const s = &a.d.strokes.items[i];
+            const org = a.pg().strokeOrigin(&a.d, s);
+            for (o.points, 0..) |p, k| {
+                const q = xformPoint(xf, .{ org[0] + p.x, org[1] + p.y });
+                s.points[k] = .{ .x = q[0] - org[0], .y = q[1] - org[1], .p = p.p };
+            }
+            s.width = if (xf.rotate) o.width else std.math.clamp(o.width * xf.k, 0.3, 60);
+            s.computeBounds();
+            s.mesh_dirty = true;
+        }
+        a.d.ink_version += 1;
+        if (!into_doc) return;
+        var moved: std.ArrayList(doc.SavedStroke) = .empty;
+        defer {
+            for (moved.items) |m| a.gpa.free(m.points);
+            moved.deinit(a.gpa);
+        }
+        for (xf.orig.items) |o| {
+            const i = a.d.strokeIndex(o.id) orelse continue;
+            var sv = a.d.savedOf(i);
+            sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+            moved.append(a.gpa, sv) catch a.gpa.free(sv.points);
+            const s = &a.d.strokes.items[i];
+            @memcpy(s.points, o.points);
+            s.width = o.width;
+            s.computeBounds();
+            s.mesh_dirty = true;
+        }
+        a.d.begin(a.sel, .other);
+        for (moved.items) |m| {
+            const i = a.d.strokeIndex(m.id) orelse continue;
+            a.d.deleteStroke(i) catch continue;
+            a.d.addStroke(m) catch {};
+        }
+        a.d.commit(a.sel);
+        a.changed();
+    }
+
+    fn xformEnd(a: *App) void {
+        if (a.xf) |*xf| {
+            const changed_any = if (xf.rotate) @abs(xf.ang) > 0.001 else @abs(xf.k - 1) > 0.001;
+            if (changed_any) a.xformApply(true);
+            for (xf.orig.items) |o| a.gpa.free(o.points);
+            xf.orig.deinit(a.gpa);
+        }
+        a.xf = null;
+    }
+
     fn lassoPress(a: *App, px: f32, py: f32) void {
         a.lasso_last = .{ px, py };
         a.ink_move = .{ 0, 0 };
+        if (a.knobAt(px, py)) |kn| {
+            var xf: Xform = .{ .rotate = kn.rotate, .anchor = kn.anchor, .start = .{ px, py } };
+            for (a.ink_sel.items) |id| {
+                const i = a.d.strokeIndex(id) orelse continue;
+                var sv = a.d.savedOf(i);
+                sv.points = a.gpa.dupe(doc.Point, sv.points) catch continue;
+                xf.orig.append(a.gpa, sv) catch a.gpa.free(sv.points);
+            }
+            a.xf = xf;
+            a.drag = .xform_ink;
+            return;
+        }
         if (a.inkSelBox()) |b| if (b.contains(px, py)) {
             a.drag = .move_ink;
             return;
@@ -7184,6 +7369,19 @@ pub const App = struct {
 
     fn lassoMove(a: *App, px: f32, py: f32) void {
         switch (a.drag) {
+            .xform_ink => if (a.xf) |*xf| {
+                if (xf.rotate) {
+                    const a0 = std.math.atan2(xf.start[1] - xf.anchor[1], xf.start[0] - xf.anchor[0]);
+                    const a1 = std.math.atan2(py - xf.anchor[1], px - xf.anchor[0]);
+                    var ang = a1 - a0;
+                    if (a.held.shift) ang = @round(ang / (std.math.pi / 12.0)) * (std.math.pi / 12.0);
+                    xf.ang = ang;
+                } else {
+                    const d0 = @max(std.math.hypot(xf.start[0] - xf.anchor[0], xf.start[1] - xf.anchor[1]), 1);
+                    xf.k = std.math.clamp(std.math.hypot(px - xf.anchor[0], py - xf.anchor[1]) / d0, 0.1, 10);
+                }
+                a.xformApply(false);
+            },
             .lasso => {
                 const l = a.lasso_pts.items[a.lasso_pts.items.len - 1];
                 if (@abs(px - l[0]) + @abs(py - l[1]) >= 2) a.lasso_pts.append(a.gpa, .{ px, py }) catch {};
@@ -7457,6 +7655,10 @@ pub const App = struct {
             for ([_][2]f32{ .{ sb.x, sb.y }, .{ sb.x + sb.w, sb.y }, .{ sb.x, sb.y + sb.h }, .{ sb.x + sb.w, sb.y + sb.h } }) |cp| {
                 r.border(.{ .x = cp[0] - k / 2, .y = cp[1] - k / 2, .w = k, .h = k }, th.bg, acc, 1.2, k / 2);
             }
+            const rx = sb.x + sb.w / 2;
+            const ry = sb.y - a.u(22);
+            r.rect(rx - 0.6, ry + k / 2, 1.2, sb.y - ry - k / 2, acc.alpha(0.6), 0);
+            r.border(.{ .x = rx - k * 0.7, .y = ry - k * 0.7, .w = k * 1.4, .h = k * 1.4 }, acc, acc, 1.2, k * 0.7);
         }
     }
 

@@ -1,0 +1,8 @@
+# Isometric dots and grid paper (from Rnote); option names read as words in Settings
+type Iso\n
+key ctrl+comma
+click 913 274
+expectsetting paper iso_grid
+click 843 274
+expectsetting paper iso_dots
+key Escape

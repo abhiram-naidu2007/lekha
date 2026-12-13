@@ -7,7 +7,7 @@ pub const Theme = enum { desktop, light, dark };
 pub const Level = enum { light, normal, strong };
 pub const Feel = enum { soft, normal, firm };
 pub const Width = enum { narrow, wide };
-pub const Paper = enum { plain, lines, dots, grid };
+pub const Paper = enum { plain, lines, dots, grid, iso_dots, iso_grid };
 pub const Sort = enum { edited, created, title };
 
 pub const Settings = struct {

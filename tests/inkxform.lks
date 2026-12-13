@@ -1,0 +1,17 @@
+# Lasso selection: drag a corner to scale (opposite corner stays), the top knob to rotate (Shift: 15 degree steps); one undo step each
+type Xf\n
+key alt+p
+pen 400 200 450 230 500 200
+key alt+l
+key ctrl+a
+expectselsize 120 44
+drag 509 233 560 260 628 276
+expectselsize 225 72
+hold shift
+drag 510 172 580 180 620 233
+hold none
+expectselsize 72 225
+key ctrl+z
+expectselsize 225 72
+key ctrl+z
+expectselsize 120 44
