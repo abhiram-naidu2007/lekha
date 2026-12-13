@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lekha, a notes app for Linux</title>
+<meta name="description" content="A notes app for Linux where you type and write with a pen on the same page. Fast, local, no account.">
+<style>
+:root { --fg: #111; --mid: #555; --soft: #8a8a8a; --line: #e5e5e5; --bg: #fff; --code: #f6f6f6; }
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #ececec; --mid: #a6a6a6; --soft: #777; --line: #262626; --bg: #0f0f0f; --code: #191919; }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 72px 24px 96px; }
+header p { color: var(--mid); margin: 6px 0 0; font-size: 19px; }
+h1 { font-size: 34px; letter-spacing: -0.02em; margin: 0; font-weight: 650; }
+h1 span { color: var(--soft); font-weight: 400; margin-left: 10px; font-size: 26px; }
+h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--soft); font-weight: 600; margin: 64px 0 14px; }
+p { margin: 0 0 14px; }
+a { color: var(--fg); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+nav { margin-top: 22px; display: flex; gap: 22px; font-size: 15px; }
+nav a { color: var(--mid); text-decoration: none; }
+nav a:hover { color: var(--fg); }
+figure { margin: 40px -96px 8px; }
+figure img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 10px; }
+figcaption { color: var(--soft); font-size: 14px; margin-top: 10px; text-align: center; }
+@media (max-width: 920px) { figure { margin: 32px 0 8px; } }
+ul.plain { list-style: none; padding: 0; margin: 0; }
+ul.plain li { padding: 12px 0; border-top: 1px solid var(--line); }
+ul.plain li b { font-weight: 600; }
+ul.plain li span { color: var(--mid); }
+pre, code { font: 14px/1.55 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { background: var(--code); padding: 16px 18px; border-radius: 8px; overflow-x: auto; margin: 0 0 14px; }
+code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre code { background: none; padding: 0; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+td { padding: 9px 0; border-top: 1px solid var(--line); vertical-align: top; }
+td:first-child { white-space: nowrap; padding-right: 24px; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+kbd { font: 13px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+footer { margin-top: 72px; color: var(--soft); font-size: 14px; border-top: 1px solid var(--line); padding-top: 20px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>lekha<span>లేఖ</span></h1>
+<p>A notes app for Linux where you type and write with a pen on the same page.</p>
+<nav><a href="https://github.com/abhiram-naidu2007/lekha">Source</a><a href="#install">Install</a><a href="#keys">Keys</a><a href="#files">Your files</a></nav>
+</header>
+
+<figure>
+<picture><source srcset="shot-dark.png" media="(prefers-color-scheme: dark)"><img src="shot-light.png" alt="A lekha note with a heading, inline maths, a displayed formula, a checklist and a flowchart" width="1400" height="900"></picture>
+<figcaption>Text, maths, a checklist and a diagram written as three lines of text.</figcaption>
+</figure>
+
+<h2>Why</h2>
+<p>I wanted to write on my laptop with a pen the way people do on an iPad, without an app that takes two seconds to open or ships a web browser to show three checkboxes. So I wrote one. It draws everything itself with OpenGL on Wayland and opens in about 30 ms.</p>
+
+<h2>What it does</h2>
+<ul class="plain">
+<li><b>Type.</b> <span>Headings, lists, checklists, tables, code, colours, folding sections, Markdown as you type, spell check.</span></li>
+<li><b>Write.</b> <span>Pressure, five pens and a highlighter, shapes that snap and can be reshaped, scale and rotate, dashed lines, a laser for presenting.</span></li>
+<li><b>Read handwriting.</b> <span>Pause and a chip offers your writing as text. Search finds handwritten words you never converted.</span></li>
+<li><b>Maths.</b> <span><code>$x^2$</code> inline and <code>$$</code> blocks, typeset from the font's own maths tables.</span></li>
+<li><b>Diagrams.</b> <span>Flowcharts, mind maps, sequence and Gantt from a few lines of text, or draw boxes and arrows and turn them into one.</span></li>
+<li><b>PDFs.</b> <span>Write on lecture slides, search inside them, export any note as a PDF with real text. Xournal++ files open too.</span></li>
+<li><b>Link and look back.</b> <span><code>[[links]]</code>, #tags, a graph of everything, and a replay of how each note was written.</span></li>
+</ul>
+
+<figure>
+<picture><source srcset="shot-ink-dark.png" media="(prefers-color-scheme: dark)"><img src="shot-ink.png" alt="Handwriting in lekha with a chip above it showing the recognised text" width="1400" height="900"></picture>
+<figcaption>Stop writing for a second and it offers the text. Tap to swap.</figcaption>
+</figure>
+
+<h2>Numbers</h2>
+<p>Measured on my laptop (Intel Core i5-13420H, built-in graphics), release build.</p>
+<table>
+<tr><td>Open, to first frame</td><td class="num">30 ms</td></tr>
+<tr><td>Key press to pixels, 2,000-paragraph note</td><td class="num">2.9 ms</td></tr>
+<tr><td>One frame of scrolling that note</td><td class="num">0.7 ms</td></tr>
+<tr><td>Reading one line of handwriting</td><td class="num">3–7 ms</td></tr>
+<tr><td>Memory with a note open</td><td class="num">about 93 MB</td></tr>
+</table>
+
+<h2 id="install">Install</h2>
+<p>You need Zig 0.17.1 and the usual Wayland desktop libraries.</p>
+<pre><code>git clone https://github.com/abhiram-naidu2007/lekha
+cd lekha
+zig build -Doptimize=ReleaseFast --prefix ~/.local
+tools/get-pdfium.sh   # PDFs, optional
+tools/get-htr.sh      # handwriting to text, optional</code></pre>
+
+<h2 id="keys">A few keys</h2>
+<table>
+<tr><td><kbd>Ctrl</kbd> <kbd>P</kbd></td><td>Every command, by name</td></tr>
+<tr><td><kbd>F1</kbd></td><td>Every feature and its key</td></tr>
+<tr><td><kbd>Alt</kbd> <kbd>P</kbd> / <kbd>Alt</kbd> <kbd>L</kbd></td><td>Pen / lasso</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> / <kbd>D</kbd></td><td>Lassoed ink to text / to a diagram</td></tr>
+<tr><td><kbd>F5</kbd></td><td>Present with the laser</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></td><td>Zoom</td></tr>
+</table>
+<p style="margin-top:14px">Any key can be changed in <code>~/.config/lekha/keys.conf</code>.</p>
+
+<h2 id="files">Your files</h2>
+<p>Notes live in <code>~/Documents/Notes</code>, one folder per note: <code>note.json</code> for the text and ink, pictures and PDFs beside it, and a small replay file. No database, no account, nothing leaves your computer. Every stroke keeps when each point was drawn, so replays and handwriting reading know how you actually wrote.</p>
+
+<h2>Thanks</h2>
+<p>Ideas from Apple Notes, GoodNotes, Procreate, Rnote, Xournal++, Krita and Ink &amp; Switch's Muse. Handwriting model from <a href="https://github.com/PellelNitram/OnlineHTR">OnlineHTR</a> (non-commercial). PDFs by <a href="https://pdfium.googlesource.com/pdfium/">PDFium</a>. Maths set in <a href="https://github.com/stipub/stixfonts">STIX Two Math</a>.</p>
+
+<footer>lekha is a spare-time project. The note format may still change.</footer>
+</main>
+</body>
+</html>

@@ -85,11 +85,11 @@ pub const Theme = struct {
         .surface = Color.hex("202020").?,
         .surface1 = Color.hex("303030").?,
         .surface2 = Color.hex("454545").?,
-        .fg = Color.hex("e9dee1").?,
-        .subtext = Color.hex("c7babd").?,
-        .dim = Color.hex("948488").?,
-        .accent = Color.hex("bebebe").?,
-        .accent2 = Color.hex("f19e9a").?,
+        .fg = Color.hex("e7e7ea").?,
+        .subtext = Color.hex("b4b4bb").?,
+        .dim = Color.hex("7c7c85").?,
+        .accent = Color.hex("8ab0ff").?,
+        .accent2 = Color.hex("8ab0ff").?,
         .red = Color.hex("f69a9d").?,
         .green = Color.hex("8aca8b").?,
         .yellow = Color.hex("d5b360").?,
@@ -101,17 +101,17 @@ pub const Theme = struct {
 
     /// A fixed light theme (paper), for when the desktop palette is not wanted.
     pub const light: Theme = .{
-        .crust = Color.hex("c9c4bb").?,
-        .mantle = Color.hex("efebe4").?,
-        .bg = Color.hex("fbf9f5").?,
-        .surface = Color.hex("f0ece5").?,
-        .surface1 = Color.hex("e2ddd4").?,
-        .surface2 = Color.hex("cfc9be").?,
-        .fg = Color.hex("2a2624").?,
-        .subtext = Color.hex("5c5550").?,
-        .dim = Color.hex("8f8780").?,
-        .accent = Color.hex("3d5a80").?,
-        .accent2 = Color.hex("b5523b").?,
+        .crust = Color.hex("c8c8cc").?,
+        .mantle = Color.hex("f4f4f5").?,
+        .bg = Color.hex("ffffff").?,
+        .surface = Color.hex("f1f1f3").?,
+        .surface1 = Color.hex("e4e4e7").?,
+        .surface2 = Color.hex("d4d4d8").?,
+        .fg = Color.hex("18181b").?,
+        .subtext = Color.hex("52525b").?,
+        .dim = Color.hex("8a8a93").?,
+        .accent = Color.hex("1f4fbf").?,
+        .accent2 = Color.hex("1f4fbf").?,
         .red = Color.hex("c0392b").?,
         .green = Color.hex("3f8f4f").?,
         .yellow = Color.hex("c79a1e").?,
@@ -135,7 +135,7 @@ pub const Theme = struct {
     }
 
     /// Highlighter ink: on paper the ink hues are dark, so the marker uses a light tint of them,
-    /// like a real highlighter on cream paper.
+    /// like a real highlighter on paper.
     pub fn marker(t: *const Theme, i: Ink) Color {
         const col = t.ink(i);
         if (t.paper) return col.mix(.{ .r = 1, .g = 0.97, .b = 0.6 }, if (i == .yellow) 0.55 else 0.4).alpha(0.6);
