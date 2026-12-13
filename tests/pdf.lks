@@ -1,11 +1,23 @@
-# Import a PDF: one picture block per page (portrait and landscape keep their shape), ink stays on the page
+# Import a PDF: one picture block per page, ink stays on the page, text selection, in-PDF search, vector PDF export
 importpdf tests/two-pages.pdf
 expect 0 two-pages
 expectblocks 4
 expectkind 1 image
 expectkind 2 image
+dblclick 465 197
+expectpdfsel 1
+copy
+key Escape
+expectpdfsel 0
+key ctrl+f
+type Page
+expectpdfhits 1
+key Escape
 key alt+p
 pen 500 300 600 320 700 300
 expectstrokes 1
+exportpdf
+expecttoast pages)
+expectfile .exports/two-pages.pdf %PDF-1.
 reopen
 expectblocks 4

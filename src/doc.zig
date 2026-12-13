@@ -36,6 +36,7 @@ pub const Kind = enum(u8) {
     image,
     /// a table: rows split by '\n', cells by '\t'
     table,
+    page_break,
 
     pub fn isList(k: Kind) bool {
         return k == .bullet or k == .number or k == .check;

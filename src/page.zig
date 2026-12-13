@@ -41,17 +41,26 @@ pub fn inkFill(tool: doc.Tool) gl.Fill {
     };
 }
 
+pub const Sheet = struct { y: f32, h: f32 };
+
 pub const Page = struct {
     gpa: std.mem.Allocator,
     layouts: std.AutoHashMapUnmanaged(u64, layout.Layout) = .empty,
     /// top of block i in page coordinates (parallel to doc.blocks), plus one entry for the end
     tops: std.ArrayList(f32) = .empty,
+    sheets: std.ArrayList(Sheet) = .empty,
     text_h: f32 = 0,
+    ink_left: f32 = 0,
+    ink_right: f32 = 0,
+    ink_top: f32 = 0,
     ink_bottom: f32 = 0,
     /// room the app draws below the note (backlinks)
     extra_h: f32 = 0,
     width: f32 = 600,
     scale: f32 = 1,
+    paged: bool = false,
+    laid_paged: bool = false,
+    pdf_overlay: bool = false,
     verts: std.ArrayList([2]f32) = .empty,
     /// glyph ranges not drawn this block (formulas shown as values)
     hide: std.ArrayList([2]u32) = .empty,
@@ -88,6 +97,7 @@ pub const Page = struct {
         while (it.next()) |l| l.deinit(p.gpa);
         p.layouts.deinit(p.gpa);
         p.tops.deinit(p.gpa);
+        p.sheets.deinit(p.gpa);
         p.fill_verts.deinit(p.gpa);
         p.hidden.deinit(p.gpa);
         p.verts.deinit(p.gpa);
@@ -113,7 +123,7 @@ pub const Page = struct {
     /// geometry query after an edit must come after this.
     pub fn sync(p: *Page, eng: *layout.Engine, d: *doc.Doc, width: f32, scale: f32) void {
         const vg = if (p.vault) |v| v.gen else 0;
-        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1 and p.laid_open == p.open_chart and p.laid_caret == p.caret_id) return;
+        if (p.doc_version == d.version and p.vault_gen == vg and p.width == width and p.scale == scale and p.key_gen == eng.fonts.generation and p.tops.items.len == d.blocks.items.len + 1 and p.laid_open == p.open_chart and p.laid_caret == p.caret_id and p.laid_paged == p.paged) return;
         p.update(eng, d, width, scale);
     }
 
@@ -151,7 +161,7 @@ pub const Page = struct {
                     env.endGroup();
                     continue;
                 },
-                .code, .chart, .table, .image => continue,
+                .code, .chart, .table, .image, .page_break => continue,
                 else => {},
             }
             if (b.len() == 0) {
@@ -212,9 +222,11 @@ pub const Page = struct {
         p.doc_version = d.version;
         p.laid_open = p.open_chart;
         p.laid_caret = p.caret_id;
+        p.laid_paged = p.paged;
         p.key_gen = eng.fonts.generation;
         p.vault_gen = if (p.vault) |v| v.gen else 0;
         p.tops.clearRetainingCapacity();
+        p.sheets.clearRetainingCapacity();
         // checklist counts for "progress tasks"
         var ctx: chart.Ctx = .{ .vault = p.vault, .fonts = eng.fonts };
         for (d.blocks.items) |*b| if (b.attrs.kind == .check) {
@@ -222,7 +234,14 @@ pub const Page = struct {
         };
         p.index.clearRetainingCapacity();
         p.index.ensureTotalCapacity(p.gpa, @intCast(d.blocks.items.len)) catch {};
-        var y: f32 = 0;
+        const s_px = scale * layout.pt_px;
+        const pad_x = 36 * s_px;
+        const pad_y = 40 * s_px;
+        const a4_h = @round((width + 2 * pad_x) * 1.41421356);
+        const gap = 28 * s_px;
+        var sheet_y: f32 = 0;
+        var cur_h: f32 = a4_h;
+        var y: f32 = if (p.paged) pad_y else 0;
         p.hidden.clearRetainingCapacity();
         var hide_level: u8 = 0;
         for (d.blocks.items, 0..) |*b, bi| {
@@ -248,14 +267,54 @@ pub const Page = struct {
                     ch.parse(b.text.items, ctx);
                     ch.key = key;
                 }
-                lead = ch.height(p.chartW(b), scale * layout.pt_px) + 14 * scale * layout.pt_px;
+                lead = ch.height(p.chartW(b), s_px) + 14 * s_px;
             }
-            if (b.attrs.kind == .image) lead = p.imageSize(b)[1] + 6 * scale * layout.pt_px;
+            if (b.attrs.kind == .image) lead = p.imageSize(b)[1] + 6 * s_px;
             const fold = b.attrs.kind == .chart and b.id != p.open_chart and b.len() > 0;
             eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead, fold, b.id != p.caret_id) catch {};
-            p.tops.append(p.gpa, y) catch {};
+            if (b.attrs.kind == .page_break) gop.value_ptr.height = if (p.paged) 0 else 24 * s_px;
             p.index.putAssumeCapacity(b.id, @intCast(bi));
-            if (!hid) y += gop.value_ptr.height;
+            if (hid) {
+                p.tops.append(p.gpa, y) catch {};
+                continue;
+            }
+            if (p.paged) {
+                if (b.attrs.kind == .page_break) {
+                    p.tops.append(p.gpa, y) catch {};
+                    p.sheets.append(p.gpa, .{ .y = sheet_y, .h = cur_h }) catch {};
+                    sheet_y += cur_h + gap;
+                    cur_h = a4_h;
+                    y = sheet_y + pad_y;
+                    continue;
+                }
+                const bh = gop.value_ptr.height;
+                if (b.attrs.kind == .image and b.attrs.page > 0) {
+                    if (y > sheet_y + pad_y + 1) {
+                        p.sheets.append(p.gpa, .{ .y = sheet_y, .h = cur_h }) catch {};
+                        sheet_y += cur_h + gap;
+                        y = sheet_y + pad_y;
+                    }
+                    cur_h = @max(a4_h, bh + 2 * pad_y);
+                    p.tops.append(p.gpa, y) catch {};
+                    y += bh;
+                    continue;
+                }
+                const trailing_pdf_p = b.len() == 0 and b.attrs.kind == .p and bi + 1 == d.blocks.items.len and bi > 0 and d.blocks.items[bi - 1].attrs.page > 0;
+                if (!trailing_pdf_p and y > sheet_y + pad_y + 1 and y + bh > sheet_y + cur_h - pad_y) {
+                    p.sheets.append(p.gpa, .{ .y = sheet_y, .h = cur_h }) catch {};
+                    sheet_y += cur_h + gap;
+                    cur_h = a4_h;
+                    y = sheet_y + pad_y;
+                }
+                p.tops.append(p.gpa, y) catch {};
+                y += bh;
+            } else {
+                p.tops.append(p.gpa, y) catch {};
+                y += gop.value_ptr.height;
+            }
+        }
+        if (p.paged) {
+            p.sheets.append(p.gpa, .{ .y = sheet_y, .h = @max(cur_h, y - sheet_y + pad_y) }) catch {};
         }
         p.tops.append(p.gpa, y) catch {};
         p.text_h = y;
@@ -268,10 +327,22 @@ pub const Page = struct {
             p.layouts.deinit(p.gpa);
             p.layouts = keep;
         }
+        p.ink_left = 0;
+        p.ink_right = width;
+        p.ink_top = 0;
         p.ink_bottom = 0;
-        for (d.strokes.items) |s| {
-            const o = p.strokeOrigin(d, &s);
-            p.ink_bottom = @max(p.ink_bottom, o[1] + s.bounds.y + s.bounds.h);
+        for (d.strokes.items) |st| {
+            const o = p.strokeOrigin(d, &st);
+            p.ink_left = @min(p.ink_left, o[0] + st.bounds.x);
+            p.ink_right = @max(p.ink_right, o[0] + st.bounds.x + st.bounds.w);
+            p.ink_top = @min(p.ink_top, o[1] + st.bounds.y);
+            p.ink_bottom = @max(p.ink_bottom, o[1] + st.bounds.y + st.bounds.h);
+        }
+        if (p.paged and p.sheets.items.len > 0) {
+            while (p.ink_bottom > p.sheets.items[p.sheets.items.len - 1].y + p.sheets.items[p.sheets.items.len - 1].h - pad_y and p.sheets.items.len < 500) {
+                const last = p.sheets.items[p.sheets.items.len - 1];
+                p.sheets.append(p.gpa, .{ .y = last.y + last.h + gap, .h = a4_h }) catch break;
+            }
         }
     }
 
@@ -293,7 +364,11 @@ pub const Page = struct {
 
     /// Height of the page: text and ink, with room below to keep writing.
     pub fn height(p: *const Page, view_h: f32) f32 {
-        return @max(p.text_h, p.ink_bottom) + p.extra_h + view_h * 0.45;
+        const sh_bot: f32 = if (p.paged and p.sheets.items.len > 0) blk: {
+            const last = p.sheets.items[p.sheets.items.len - 1];
+            break :blk last.y + last.h;
+        } else 0;
+        return @max(@max(p.text_h, p.ink_bottom), sh_bot) + p.extra_h + view_h * 0.45;
     }
 
     /// Block under page y (the last block when below the text).
@@ -509,6 +584,7 @@ pub const Page = struct {
                     r.shadow(sr, th.crust.alpha(0.25), 3 * s, 8 * s);
                     const pimg: ?*const images.Img = if (p.images) |ims| ims.getPage(p.dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(rc.w)), @intFromFloat(@ceil(rc.h))) else null;
                     if (r.vec) |vv| {
+                        if (p.pdf_overlay) return;
                         var pb: [4096]u8 = undefined;
                         const pw: u32 = @intFromFloat(@min(2400, @ceil(rc.w * 3)));
                         const ph: u32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(pw)) * rc.h / @max(rc.w, 1)));
@@ -544,6 +620,16 @@ pub const Page = struct {
                 const band_y = y + t.before + l.lead - 4 * s;
                 r.rect(card.x + 1, band_y, card.w - 2, card.y + card.h - band_y - 1, th.surface.alpha(0.55), 0);
                 fg = th.subtext;
+            },
+            .page_break => {
+                if (!p.paged and r.vec == null) {
+                    const my = @round(y + l.height / 2);
+                    var dx: f32 = 0;
+                    while (dx < p.width) : (dx += 10 * s) {
+                        r.rect(x + dx, my, @min(5 * s, p.width - dx), 1, th.surface2.alpha(0.75), 0);
+                    }
+                }
+                return;
             },
             else => {},
         }

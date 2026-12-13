@@ -270,6 +270,9 @@ pub fn open(a: *App, index_in: usize) void {
     a.imgs.clear();
     a.scroll = 0;
     a.scroll_target = 0;
+    a.scroll_x = 0;
+    a.scroll_x_target = 0;
+    a.clearPdfSel();
     const last: u32 = @intCast(a.d.blocks.items.len - 1);
     a.sel = doc.Sel.caret(.{ .block = last, .off = a.d.blocks.items[last].len() });
     a.goal_x = null;
@@ -289,7 +292,7 @@ pub fn open(a: *App, index_in: usize) void {
 
 pub fn noteIsEmpty(a: *const App) bool {
     if (a.note == null or a.d.strokes.items.len > 0 or a.d.recordings.items.len > 0 or a.d.blocks.items.len > 2) return false;
-    for (a.d.blocks.items) |b| if (b.text.items.len > 0 or b.attrs.kind == .image or b.attrs.kind == .chart or b.attrs.kind == .table) return false;
+    for (a.d.blocks.items) |b| if (b.text.items.len > 0 or b.attrs.kind == .image or b.attrs.kind == .chart or b.attrs.kind == .table or b.attrs.kind == .page_break) return false;
     return true;
 }
 
@@ -324,6 +327,9 @@ pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
     a.imgs.clear();
     a.scroll = 0;
     a.scroll_target = 0;
+    a.scroll_x = 0;
+    a.scroll_x_target = 0;
+    a.clearPdfSel();
     a.sel = .{};
     a.tool = .text;
     a.search.clear();

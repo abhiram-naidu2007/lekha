@@ -7,6 +7,7 @@ pub const Theme = enum { desktop, light, dark };
 pub const Level = enum { light, normal, strong };
 pub const Feel = enum { soft, normal, firm };
 pub const Width = enum { narrow, wide };
+pub const Canvas = enum { continuous, pages, infinite };
 pub const Paper = enum { plain, lines, dots, grid, iso_dots, iso_grid };
 pub const Sort = enum { edited, created, title };
 
@@ -19,6 +20,7 @@ pub const Settings = struct {
     sidebar: bool = true,
     /// the page under the writing: plain, ruled lines, a dot grid or squares
     paper: Paper = .plain,
+    canvas: Canvas = .continuous,
     /// how much the pen's line is smoothed (light keeps every wobble, strong irons them out)
     smoothing: Level = .normal,
     /// how hard you press for a thick line: soft gives width early, firm needs a hard press

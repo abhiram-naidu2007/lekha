@@ -145,16 +145,22 @@ pub const Doc = struct {
     }
 
     pub fn beginPage(d: *Doc, margin: f64, k: f64, cw: f64, ch: f64, top: f64, bg: theme.Color, w_pt: f64, h_pt: f64) void {
+        d.beginPageAt(margin, margin, k, 0, top, cw, ch, bg, w_pt, h_pt);
+    }
+
+    pub fn beginPageAt(d: *Doc, mx: f64, my: f64, k: f64, left: f64, top: f64, cw: f64, ch: f64, bg: theme.Color, w_pt: f64, h_pt: f64) void {
         const a = d.a;
         a.save(d.cr);
-        d.color(bg);
-        a.rectangle(d.cr, 0, 0, w_pt, h_pt);
-        a.fill(d.cr);
-        a.translate(d.cr, margin, margin);
+        if (bg.a > 0) {
+            d.color(bg);
+            a.rectangle(d.cr, 0, 0, w_pt, h_pt);
+            a.fill(d.cr);
+        }
+        a.translate(d.cr, mx, my);
         a.scale(d.cr, k, k);
-        a.rectangle(d.cr, -margin / k, 0, cw + 2 * margin / k, ch);
+        a.rectangle(d.cr, -mx / k, 0, cw + 2 * mx / k, ch);
         a.clip(d.cr);
-        a.translate(d.cr, 0, -top);
+        a.translate(d.cr, -left, -top);
     }
 
     pub fn endPage(d: *Doc) void {

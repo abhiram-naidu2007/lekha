@@ -226,6 +226,31 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
             } else if (std.mem.eql(u8, cmd, "expectscroll") and nn >= 1) {
                 // expectscroll MIN: the page has scrolled at least MIN pixels
                 if (a.scroll_target < nums[0]) fail(ln_no, "page did not scroll", rest);
+            } else if (std.mem.eql(u8, cmd, "scrollx") and nn >= 1) {
+                a.scrollBy(nums[0], 0, false);
+                settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "expectscrollx") and nn >= 1) {
+                if (@abs(a.scroll_x - nums[0]) > 20) {
+                    std.log.err("script line {d}: scroll_x is {d:.1}, expected ~{d:.1}", .{ ln_no, a.scroll_x, nums[0] });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectsheets") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.page.sheets.items.len != want) {
+                    std.log.err("script line {d}: {d} sheets, expected {d}", .{ ln_no, a.page.sheets.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectpdfhits") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                const got: usize = if (a.find) |f| f.pdf_hits.items.len else 0;
+                if (got != want) {
+                    std.log.err("script line {d}: {d} pdf hits, expected {d}", .{ ln_no, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectpdfsel") and nn >= 1) {
+                const want_on = nums[0] != 0;
+                const got_on = a.pdf_sel != null and a.pdf_sel.?.rects.items.len > 0;
+                if (got_on != want_on) fail(ln_no, "pdf selection state", rest);
             } else if (std.mem.eql(u8, cmd, "expectring") and nn >= 1) {
                 // expectring 1|0: the tool ring is open or closed
                 if ((a.ring != null) != (nums[0] != 0)) fail(ln_no, "ring state", rest);

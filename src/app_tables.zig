@@ -439,7 +439,7 @@ pub fn revealCaret(a: *App) void {
     const vh = a.viewH();
     if (cb.y - a.scroll_target < a.u(20)) a.scroll_target = cb.y - a.u(20);
     if (cb.y + cb.h - a.scroll_target > vh - a.u(70)) a.scroll_target = cb.y + cb.h - vh + a.u(70);
-    a.scroll_target = std.math.clamp(a.scroll_target, 0, a.maxScroll());
+    a.scroll_target = std.math.clamp(a.scroll_target, a.minScroll(), a.maxScroll());
 }
 
 pub fn vertical(a: *App, dir: i32, extend: bool) void {

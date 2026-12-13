@@ -133,6 +133,7 @@ pub const Win = struct {
     title_len: usize = 0,
 
     // pointer scroll accumulation for one wl_pointer.frame
+    scroll_dx: f32 = 0,
     scroll_dy: f32 = 0,
     scroll_wheel: bool = false,
 
@@ -371,17 +372,19 @@ const Pointer = struct {
     pub fn axis(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, ax: u32, value: c.wl_fixed_t) callconv(.c) void {
         const w = win(data);
         if (ax == c.WL_POINTER_AXIS_VERTICAL_SCROLL) w.scroll_dy += fixed(value);
+        if (ax == c.WL_POINTER_AXIS_HORIZONTAL_SCROLL) w.scroll_dx += fixed(value);
     }
     pub fn axis_source(data: ?*anyopaque, _: ?*c.struct_wl_pointer, source: u32) callconv(.c) void {
         win(data).scroll_wheel = source == c.WL_POINTER_AXIS_SOURCE_WHEEL;
     }
     pub fn frame(data: ?*anyopaque, _: ?*c.struct_wl_pointer) callconv(.c) void {
         const w = win(data);
-        if (w.scroll_dy != 0) {
+        if (w.scroll_dx != 0 or w.scroll_dy != 0) {
             // a wheel notch (15 logical px) scrolls about three lines; fingers move 1:1
             const k: f32 = if (w.scroll_wheel) 3.4 else 1;
-            w.a.scrollBy(0, w.scroll_dy * k * w.scale, w.scroll_wheel);
+            w.a.scrollBy(w.scroll_dx * k * w.scale, w.scroll_dy * k * w.scale, w.scroll_wheel);
         }
+        w.scroll_dx = 0;
         w.scroll_dy = 0;
         w.scroll_wheel = false;
     }

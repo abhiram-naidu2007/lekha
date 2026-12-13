@@ -67,6 +67,7 @@ pub fn closeFind(a: *App) void {
 /// Smart case: lower-case queries ignore case.
 pub fn findAll(a: *App, f: *Find) void {
     f.hits.clearRetainingCapacity();
+    f.pdf_hits.clearRetainingCapacity();
     f.version = a.d.version;
     const q = f.query.text.items;
     f.qlen = q.len;
@@ -75,7 +76,20 @@ pub fn findAll(a: *App, f: *Find) void {
     for (q) |ch| if (std.ascii.isUpper(ch)) {
         exact = true;
     };
+    var boxes: std.ArrayList(app.pdf_mod.TextBox) = .empty;
+    defer boxes.deinit(a.gpa);
     for (a.d.blocks.items, 0..) |*b, bi| {
+        if (b.attrs.kind == .image and b.attrs.page > 0) {
+            var pb: [4096]u8 = undefined;
+            if (a.pdfPathForBlock(&pb, @intCast(bi))) |path| {
+                boxes.clearRetainingCapacity();
+                app.pdf_mod.findRects(a.gpa, path, b.attrs.page - 1, q, &boxes);
+                for (boxes.items) |bx| {
+                    f.pdf_hits.append(a.gpa, .{ .block = @intCast(bi), .box = bx }) catch break;
+                }
+            }
+            continue;
+        }
         const t = b.text.items;
         if (t.len < q.len) continue;
         var i: usize = 0;
@@ -94,33 +108,55 @@ pub fn findAll(a: *App, f: *Find) void {
 pub fn findRefresh(a: *App, jump: bool) void {
     const f = &(a.find orelse return);
     a.findAll(f);
-    if (f.hits.items.len == 0) return;
+    const total = f.hits.items.len + f.pdf_hits.items.len;
+    if (total == 0) return;
     if (jump) {
         const at = a.sel.start();
         f.cur = 0;
+        var found = false;
         for (f.hits.items, 0..) |h, i| if (h[0] > at.block or (h[0] == at.block and h[1] >= at.off)) {
             f.cur = i;
+            found = true;
             break;
         };
+        if (!found and f.pdf_hits.items.len > 0) {
+            f.cur = f.hits.items.len;
+            for (f.pdf_hits.items, 0..) |ph, i| if (ph.block >= at.block) {
+                f.cur = f.hits.items.len + i;
+                break;
+            };
+        }
         a.findSelect();
     }
-    f.cur = @min(f.cur, f.hits.items.len - 1);
+    f.cur = @min(f.cur, total - 1);
 }
 
 pub fn findSelect(a: *App) void {
     const f = &(a.find orelse return);
-    if (f.hits.items.len == 0) return;
-    const h = f.hits.items[f.cur];
-    a.sel = .{ .anchor = .{ .block = h[0], .off = h[1] }, .head = .{ .block = h[0], .off = h[1] + @as(u32, @intCast(f.qlen)) } };
-    a.goal_x = null;
-    a.pending_style = null;
-    a.revealCaret();
+    const total = f.hits.items.len + f.pdf_hits.items.len;
+    if (total == 0) return;
+    if (f.cur < f.hits.items.len) {
+        const h = f.hits.items[f.cur];
+        a.sel = .{ .anchor = .{ .block = h[0], .off = h[1] }, .head = .{ .block = h[0], .off = h[1] + @as(u32, @intCast(f.qlen)) } };
+        a.goal_x = null;
+        a.pending_style = null;
+        a.revealCaret();
+    } else {
+        const ph = f.pdf_hits.items[f.cur - f.hits.items.len];
+        const rc = a.pg().imageRect(&a.d, ph.block);
+        const y = rc.y + ph.box.y0 * rc.h;
+        const vh = a.viewH();
+        if (y - a.scroll_target < a.u(20) or y - a.scroll_target > vh - a.u(70)) {
+            a.scroll_target = std.math.clamp(y - vh * 0.35, a.minScroll(), a.maxScroll());
+        }
+        a.sel = doc.Sel.caret(.{ .block = ph.block, .off = 0 });
+    }
 }
 
 pub fn findStep(a: *App, dir: i32) void {
     const f = &(a.find orelse return);
     if (f.version != a.d.version or f.qlen != f.query.text.items.len) a.findAll(f);
-    const n = f.hits.items.len;
+    const n = f.hits.items.len + f.pdf_hits.items.len;
     if (n == 0) return;
     f.cur = @intCast(@mod(@as(i64, @intCast(@min(f.cur, n - 1))) + dir, @as(i64, @intCast(n))));
     a.findSelect();
@@ -258,7 +294,7 @@ pub fn findClick(a: *App, x: f32, y: f32) bool {
 pub fn drawFindHits(a: *App, v: page_mod.Page.View) void {
     const f = &(a.find orelse return);
     if (f.version != a.d.version or f.qlen != f.query.text.items.len) a.findAll(f);
-    if (f.hits.items.len == 0) return;
+    if (f.hits.items.len == 0 and f.pdf_hits.items.len == 0) return;
     const r = a.r;
     r.clip(v.clip);
     defer r.clip(null);
@@ -271,6 +307,12 @@ pub fn drawFindHits(a: *App, v: page_mod.Page.View) void {
         a.pg().rangeRects(&a.d, h[0], h[1], h[1] + @as(u32, @intCast(f.qlen)), &rects, false);
         const col = if (i == f.cur) a.th.ink(.accent).alpha(0.45) else a.th.yellow.alpha(if (a.th.paper) 0.35 else 0.25);
         for (rects.items) |rc| r.rect(v.ox + rc.x - 1, v.oy + rc.y + 1, rc.w + 2, rc.h - 2, col, 3);
+    }
+    for (f.pdf_hits.items, 0..) |ph, i| {
+        if (a.page.tops.items[ph.block + 1] < v.y0 or a.page.tops.items[ph.block] > v.y1) continue;
+        const rc = a.pg().imageRect(&a.d, ph.block);
+        const col = if (f.hits.items.len + i == f.cur) a.th.ink(.accent).alpha(0.45) else a.th.yellow.alpha(if (a.th.paper) 0.35 else 0.25);
+        r.rect(v.ox + rc.x + ph.box.x0 * rc.w, v.oy + rc.y + ph.box.y0 * rc.h, (ph.box.x1 - ph.box.x0) * rc.w, (ph.box.y1 - ph.box.y0) * rc.h, col, 2);
     }
 }
 
@@ -306,7 +348,7 @@ pub fn drawFindBar(a: *App) void {
         }
         if (i == 0) {
             var cb: [32]u8 = undefined;
-            const n = f.hits.items.len;
+            const n = f.hits.items.len + f.pdf_hits.items.len;
             const label = if (f.query.text.items.len == 0) "" else if (n == 0) "No matches" else std.fmt.bufPrint(&cb, "{d} of {d}", .{ @min(f.cur + 1, n), n }) catch "";
             const lw = a.textW(label, f_reg, a.u(10.5));
             _ = a.text(label, bs[0].x - a.u(6) - lw, base, f_reg, a.u(10.5), if (n == 0) th.red else th.dim, null);
@@ -391,6 +433,14 @@ pub fn insertText(a: *App, s: []const u8) void {
     defer a.d.commit(a.sel);
     var pos = a.sel.head;
     if (!a.sel.empty()) pos = a.deleteSel() catch return;
+    if (a.blk(pos.block).attrs.kind == .page_break) {
+        if (pos.block + 1 < a.d.blocks.items.len and a.blk(pos.block + 1).attrs.kind == .p) {
+            pos = .{ .block = pos.block + 1, .off = 0 };
+        } else {
+            _ = a.d.insertBlock(pos.block + 1, .{}, "") catch return;
+            pos = .{ .block = pos.block + 1, .off = 0 };
+        }
+    }
     const st = a.styleAt(pos);
     a.d.replace(pos.block, pos.off, 0, s, st) catch return;
     pos.off += @intCast(s.len);
@@ -533,6 +583,14 @@ pub fn enter(a: *App, soft: bool) void {
     defer a.d.commit(a.sel);
     var pos = a.sel.head;
     if (!a.sel.empty()) pos = a.deleteSel() catch return;
+    if (a.blk(pos.block).attrs.kind == .page_break) {
+        if (pos.block + 1 < a.d.blocks.items.len and a.blk(pos.block + 1).attrs.kind == .p) {
+            pos = .{ .block = pos.block + 1, .off = 0 };
+        } else {
+            _ = a.d.insertBlock(pos.block + 1, .{}, "") catch return;
+            pos = .{ .block = pos.block + 1, .off = 0 };
+        }
+    }
     const b = a.blk(pos.block);
     const literal = b.attrs.kind == .code or b.attrs.kind == .chart;
     if (soft or (literal and !(pos.off == b.len() and b.len() > 0 and b.text.items[b.len() - 1] == '\n'))) {
@@ -557,7 +615,7 @@ pub fn enter(a: *App, soft: bool) void {
     }
     var next = b.attrs;
     next.checked = false;
-    if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or next.kind == .image or literal) next = .{};
+    if (next.kind == .h1 or next.kind == .h2 or next.kind == .h3 or next.kind == .image or next.kind == .page_break or literal) next = .{};
     // Enter at the very start of a non-empty block pushes it down instead
     if (pos.off == 0 and b.len() > 0) {
         _ = a.d.insertBlock(pos.block, if (b.attrs.kind.isList()) next else .{}, "") catch return;
@@ -601,6 +659,13 @@ pub fn backspace(a: *App, word: bool) void {
         // the picture goes; its caption stays as plain text (undo brings the picture back)
         if (b.attrs.kind == .image) {
             a.d.setAttrs(pos.block, .{});
+            a.changed();
+            return;
+        }
+        if (pos.block > 0 and a.blk(pos.block - 1).attrs.kind == .page_break) {
+            const prev = pos.block - 1;
+            a.d.removeBlock(prev, b.id, a.pg().tops.items[prev] - a.pg().tops.items[pos.block]) catch return;
+            a.sel = doc.Sel.caret(.{ .block = prev, .off = 0 });
             a.changed();
             return;
         }

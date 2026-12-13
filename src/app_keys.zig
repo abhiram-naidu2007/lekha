@@ -65,7 +65,12 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (sym == c.XKB_KEY_F11) return a.toggleTablet();
     if (m.ctrl and !m.alt and (sym == c.XKB_KEY_equal or sym == c.XKB_KEY_plus or sym == c.XKB_KEY_KP_Add)) return a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2);
     if (m.ctrl and !m.alt and (sym == c.XKB_KEY_minus or sym == c.XKB_KEY_KP_Subtract)) return a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2);
-    if (m.ctrl and !m.alt and (sym == c.XKB_KEY_0 or sym == c.XKB_KEY_KP_0)) return a.setZoom(1, a.width / 2, a.height / 2);
+    if (m.ctrl and !m.alt and (sym == c.XKB_KEY_0 or sym == c.XKB_KEY_KP_0)) {
+        a.scroll_x_target = 0;
+        a.scroll_x = 0;
+        return a.setZoom(1, a.width / 2, a.height / 2);
+    }
+    if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.addPage();
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_T or sym == c.XKB_KEY_t)) return a.inkToText();
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_A or sym == c.XKB_KEY_a)) return a.toggleRecord();
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_O or sym == c.XKB_KEY_o)) return a.openQuick(.headings);
@@ -135,6 +140,7 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     }
     if (sym == c.XKB_KEY_Escape and a.find != null) return a.closeFind();
     if (sym == c.XKB_KEY_Escape) {
+        a.clearPdfSel();
         if (a.tool != .text) a.setTool(.text) else if (!a.sel.empty()) {
             a.sel = doc.Sel.caret(a.sel.head);
         }

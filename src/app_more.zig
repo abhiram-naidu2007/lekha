@@ -85,19 +85,37 @@ pub fn tickedToBottom(a: *App) void {
     a.changed();
 }
 
+pub fn addPage(a: *App) void {
+    a.setTool(.text);
+    a.d.begin(a.sel, .other);
+    defer a.d.commit(a.sel);
+    var pos = a.sel.head;
+    if (!a.sel.empty()) pos = a.deleteSel() catch return;
+    const at = pos.block + 1;
+    _ = a.d.insertBlock(at, .{ .kind = .page_break }, "") catch return;
+    _ = a.d.insertBlock(at + 1, .{}, "") catch return;
+    a.sel = doc.Sel.caret(.{ .block = at + 1, .off = 0 });
+    a.changed();
+    a.revealCaret();
+}
+
 pub fn exportXopp(a: *App) void {
     var db: [1024]u8 = undefined;
     const dir = App.pdfDir(&db);
     sys.makePath(dir) catch return a.say("Cannot make the export folder");
     var xml: std.ArrayList(u8) = .empty;
     defer xml.deinit(a.gpa);
-    const k: f32 = 595.0 / @max(a.u(640), 1);
     const pv = a.pg();
+    var min_x: f32 = 0;
+    var max_x: f32 = pv.width;
     var bottom: f32 = pv.tops.items[pv.tops.items.len - 1];
     for (a.d.strokes.items) |*s| {
         const o = pv.strokeOrigin(&a.d, s);
+        min_x = @min(min_x, o[0] + s.bounds.x);
+        max_x = @max(max_x, o[0] + s.bounds.x + s.bounds.w);
         bottom = @max(bottom, o[1] + s.bounds.y + s.bounds.h);
     }
+    const k: f32 = 595.0 / @max(a.u(640), max_x - min_x, 1);
     xml.print(a.gpa, "<?xml version=\"1.0\" standalone=\"no\"?>\n<xournal creator=\"lekha\" fileversion=\"4\">\n<page width=\"595.0\" height=\"{d:.1}\">\n<background type=\"solid\" color=\"#ffffffff\" style=\"plain\"/>\n<layer>\n", .{@max(842, bottom * k + 40)}) catch return;
     const light = theme.Theme.light;
     for (a.d.strokes.items) |*s| {
@@ -112,12 +130,12 @@ pub fn exportXopp(a: *App) void {
             if (s.fill) " fill=\"56\"" else "",
             s.width * k * (if (s.tool == .marker) @as(f32, 3.2) else 1),
         }) catch return;
-        for (s.points) |p| xml.print(a.gpa, "{d:.2} {d:.2} ", .{ (o[0] + p.x) * k, (o[1] + p.y) * k }) catch return;
+        for (s.points) |p| xml.print(a.gpa, "{d:.2} {d:.2} ", .{ (o[0] + p.x - min_x) * k, (o[1] + p.y) * k }) catch return;
         xml.appendSlice(a.gpa, "</stroke>\n") catch return;
     }
     for (a.d.blocks.items, 0..) |b, bi| {
         if (b.text.items.len == 0) continue;
-        xml.print(a.gpa, "<text font=\"Sans\" size=\"12\" x=\"0\" y=\"{d:.1}\" color=\"#000000ff\">", .{pv.tops.items[bi] * k}) catch return;
+        xml.print(a.gpa, "<text font=\"Sans\" size=\"12\" x=\"{d:.1}\" y=\"{d:.1}\" color=\"#000000ff\">", .{ -min_x * k, pv.tops.items[bi] * k }) catch return;
         for (b.text.items) |ch| switch (ch) {
             '<' => xml.appendSlice(a.gpa, "&lt;") catch return,
             '>' => xml.appendSlice(a.gpa, "&gt;") catch return,

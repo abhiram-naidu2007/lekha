@@ -186,6 +186,12 @@ pub const Cmd = enum {
     export_xopp,
     ticked_down,
     go_heading,
+    canvas_continuous,
+    canvas_pages,
+    canvas_infinite,
+    add_page,
+    center_page,
+    pdf_highlight,
     present,
     line_solid,
     ink_to_diagram,
@@ -320,6 +326,12 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .export_xopp, .name = "Export note as a Xournal++ file", .keys = "" },
     .{ .cmd = .ticked_down, .name = "Move ticked items to the bottom of their list", .keys = "" },
     .{ .cmd = .go_heading, .name = "Go to a heading in this note", .keys = "Ctrl Shift O" },
+    .{ .cmd = .canvas_continuous, .name = "Canvas: continuous vertical note", .keys = "" },
+    .{ .cmd = .canvas_pages, .name = "Canvas: separate A4 pages", .keys = "" },
+    .{ .cmd = .canvas_infinite, .name = "Canvas: infinite 2D canvas", .keys = "" },
+    .{ .cmd = .add_page, .name = "New page (insert a page break)", .keys = "Ctrl Shift Enter" },
+    .{ .cmd = .center_page, .name = "Center the page horizontally", .keys = "" },
+    .{ .cmd = .pdf_highlight, .name = "Highlight chosen PDF text", .keys = "" },
     .{ .cmd = .present, .name = "Present: full screen with the laser", .keys = "F5" },
     .{ .cmd = .line_solid, .name = "Pen line: solid", .keys = "" },
     .{ .cmd = .ink_to_diagram, .name = "Turn the lassoed drawing into a diagram", .keys = "Ctrl Shift D" },
@@ -399,6 +411,15 @@ pub const InkGrid = struct {
     }
 };
 
+pub const PdfHit = struct { block: u32, box: pdf_mod.TextBox };
+
+pub const PdfSel = struct {
+    block: u32,
+    anchor: u32,
+    head: u32,
+    rects: std.ArrayList(pdf_mod.TextBox) = .empty,
+};
+
 pub const Find = struct {
     query: Field = .{},
     repl: Field = .{},
@@ -407,6 +428,7 @@ pub const Find = struct {
     focus: bool = true,
     in_repl: bool = false,
     hits: std.ArrayList([2]u32) = .empty,
+    pdf_hits: std.ArrayList(PdfHit) = .empty,
     cur: usize = 0,
     /// what the hits were found in
     version: u64 = std.math.maxInt(u64),
@@ -416,13 +438,14 @@ pub const Find = struct {
         f.query.text.deinit(gpa);
         f.repl.text.deinit(gpa);
         f.hits.deinit(gpa);
+        f.pdf_hits.deinit(gpa);
     }
 };
 pub const TagCount = struct { name: []u8, count: u32 };
 
 pub const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-pub const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note, xform_ink, laser, shape_vertex };
+pub const Drag = enum { none, select, pdf_select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, hthumb, pan, space, note, xform_ink, laser, shape_vertex };
 
 pub const ShapeEdit = struct {
     id: u64,
@@ -497,7 +520,14 @@ pub const App = struct {
 
     scroll: f32 = 0,
     scroll_target: f32 = 0,
+    scroll_x: f32 = 0,
+    scroll_x_target: f32 = 0,
+    pan_x0: f32 = 0,
+    pan_y0: f32 = 0,
+    pan_sx0: f32 = 0,
+    pan_sy0: f32 = 0,
     list_scroll: f32 = 0,
+    pdf_sel: ?PdfSel = null,
 
     tool: Tool = .text,
     color: theme.Ink = .ink,
@@ -755,6 +785,7 @@ pub const App = struct {
         a.line.deinit(a.gpa);
         a.painter.deinit();
         a.closeQuick();
+        a.clearPdfSel();
         if (a.find) |*f| f.deinit(a.gpa);
         a.imgs.deinit();
         a.lasso_pts.deinit(a.gpa);
@@ -811,6 +842,7 @@ pub const App = struct {
     pub const addAxes = app_more.addAxes;
     pub const exportXopp = app_more.exportXopp;
     pub const tickedToBottom = app_more.tickedToBottom;
+    pub const addPage = app_more.addPage;
 
     pub fn ioFail(a: *App, what: []const u8, e: anyerror) void {
         std.log.warn("could not {s}: {s}", .{ what, @errorName(e) });
@@ -848,15 +880,18 @@ pub const App = struct {
         const z = std.math.clamp(z_in, 0.5, 3.0);
         if (@abs(z - a.zoom) < 0.001) return;
         const o = a.pageOrigin();
+        const px = ax - o[0];
         const py = ay - o[1];
         const k = z / a.zoom;
+        const old_w = a.columnW();
         a.zoom = z;
         a.page.reset();
         a.syncInk();
-        const cv = a.canvasRect();
-        _ = cv;
-        _ = ax;
-        a.scroll_target = @max(0, a.scroll + py * (k - 1));
+        const new_w = a.columnW();
+        const xr = a.scrollRangeX();
+        a.scroll_x_target = std.math.clamp(a.scroll_x + px * (k - 1) - (new_w - old_w) * 0.5, xr[0], xr[1]);
+        a.scroll_x = a.scroll_x_target;
+        a.scroll_target = std.math.clamp(a.scroll + py * (k - 1), a.minScroll(), a.maxScroll());
         a.scroll = a.scroll_target;
         a.needs_frame = true;
         var mb: [40]u8 = undefined;
@@ -1069,13 +1104,13 @@ pub const App = struct {
 
     pub fn columnW(a: *const App) f32 {
         const cv = a.canvasRect();
-        return @min(cv.w - 2 * a.u(34), a.u(if (a.cfg.page == .wide) 860 else 640) * a.zoom);
+        return @min(cv.w - 2 * a.u(34), a.u(if (a.cfg.page == .wide) 860 else 640)) * a.zoom;
     }
 
     /// Screen position of page (0, 0).
     pub fn pageOrigin(a: *const App) [2]f32 {
         const cv = a.canvasRect();
-        return .{ @round(cv.x + (cv.w - a.columnW()) / 2), cv.y + a.headerH() + a.u(18) - @round(a.scroll) };
+        return .{ @round(cv.x + (cv.w - a.columnW()) / 2 - a.scroll_x), cv.y + a.headerH() + a.u(18) - @round(a.scroll) };
     }
 
     /// The page, laid out for the current document.
@@ -1408,6 +1443,9 @@ pub const App = struct {
             ctxAdd(&m, .{ .label = "Turn into a diagram", .keys = "Ctrl Shift D", .act = .{ .cmd = .ink_to_diagram } });
             ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy_ink });
             ctxAdd(&m, .{ .label = "Delete", .keys = "Del", .act = .delete_ink });
+        } else if (a.pdf_sel != null and a.pdf_sel.?.rects.items.len > 0) {
+            ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy });
+            ctxAdd(&m, .{ .label = "Highlight", .act = .{ .cmd = .pdf_highlight } });
         } else if (on_page) {
             const p = a.toPage(x, y);
             const pos = a.pg().hit(&a.d, p[0], p[1]);
@@ -1819,6 +1857,9 @@ pub const App = struct {
         a.saveNow();
         a.scroll = 0;
         a.scroll_target = 0;
+        a.scroll_x = 0;
+        a.scroll_x_target = 0;
+        a.clearPdfSel();
         var txt: std.ArrayList(u8) = .empty;
         defer txt.deinit(a.gpa);
         if (pdf_mod.allText(a.gpa, path, &txt)) {
@@ -2087,47 +2128,167 @@ pub const App = struct {
         const h_pt: f64 = 841.89;
         const margin: f64 = 54;
         const saved_zoom = a.zoom;
+        const saved_paged = a.page.paged;
         a.zoom = 1;
         a.syncInk();
         const cw = a.u(640);
         a.page.caret_id = 0;
+        a.page.paged = a.cfg.canvas == .pages;
         a.page.sync(&a.eng, &a.d, cw, a.scale);
         defer {
             a.zoom = saved_zoom;
+            a.page.paged = saved_paged;
+            a.page.pdf_overlay = false;
             a.syncInk();
             a.page.reset();
             a.needs_frame = true;
         }
-        const k: f64 = (w_pt - 2 * margin) / cw;
-        const ch: f32 = @floatCast((h_pt - 2 * margin) / k);
         const tops = a.page.tops.items;
+        var min_x: f32 = 0;
+        var max_x: f32 = cw;
         var bottom: f32 = tops[tops.len - 1];
         for (a.d.strokes.items) |*s| {
             const o = a.page.strokeOrigin(&a.d, s);
+            min_x = @min(min_x, o[0] + s.bounds.x);
+            max_x = @max(max_x, o[0] + s.bounds.x + s.bounds.w);
             bottom = @max(bottom, o[1] + s.bounds.y + s.bounds.h);
         }
-        const out = vecout.Doc.open(a.gpa, path, w_pt, h_pt, title_z, a.fonts.ftLib()) catch return a.say("Cannot write the PDF");
+        const eff_w: f64 = @max(cw, max_x - min_x);
+        const k: f64 = (w_pt - 2 * margin) / eff_w;
+        const ch: f32 = @floatCast((h_pt - 2 * margin) / k);
+        var has_pdf = false;
+        for (a.d.blocks.items) |b| if (b.attrs.kind == .image and b.attrs.page > 0) {
+            has_pdf = true;
+            break;
+        };
+        const use_compose = has_pdf and pdf_mod.canCompose();
+        var ov_pb: [1320]u8 = undefined;
+        const ov_path: [:0]const u8 = if (use_compose) (std.fmt.bufPrintSentinel(&ov_pb, "{s}.ov.pdf", .{path}, 0) catch path) else path;
+        const do_compose = use_compose and ov_path.ptr != path.ptr;
+        a.page.pdf_overlay = do_compose;
+        const out = vecout.Doc.open(a.gpa, ov_path, w_pt, h_pt, title_z, a.fonts.ftLib()) catch return a.say("Cannot write the PDF");
         const light = theme.Theme.light;
         a.r.vec = out;
-        var top: f32 = 0;
+        var compose_pages: std.ArrayList(pdf_mod.ComposePage) = .empty;
+        defer compose_pages.deinit(a.gpa);
+        var placements: std.ArrayList(pdf_mod.ComposePlacement) = .empty;
+        defer {
+            for (placements.items) |pl| a.gpa.free(pl.src_path);
+            placements.deinit(a.gpa);
+        }
         var pages: u32 = 0;
-        while (top < bottom - 1 and pages < 2000) : (pages += 1) {
-            var next = top + ch;
-            if (next < bottom) {
-                var best: f32 = 0;
-                for (tops) |t| if (t > top + ch * 0.55 and t <= next) {
-                    best = t;
-                };
-                if (best > 0) next = best;
+        if (a.page.paged and a.page.sheets.items.len > 0) {
+            for (a.page.sheets.items) |sh| {
+                const top = sh.y;
+                const next = sh.y + sh.h;
+                const pg_h_pt = @max(h_pt, margin * 2 + @as(f64, sh.h) * k);
+                out.beginPageAt(margin, margin, k, min_x, top, eff_w, next - top, light.bg.alpha(0), w_pt, pg_h_pt);
+                const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
+                a.page.draw(a.r, a.fonts, &a.d, &light, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
+                out.endPage();
+                if (do_compose) {
+                    compose_pages.append(a.gpa, .{ .w_pt = w_pt, .h_pt = pg_h_pt }) catch {};
+                    for (a.d.blocks.items, 0..) |b, bi| {
+                        if (b.attrs.kind != .image or b.attrs.page == 0) continue;
+                        const rc = a.page.imageRect(&a.d, @intCast(bi));
+                        if (rc.y + rc.h <= top or rc.y >= next) continue;
+                        var spb: [4096]u8 = undefined;
+                        if (a.pdfPathForBlock(&spb, @intCast(bi))) |sp| {
+                            const spz = a.gpa.dupeSentinel(u8, sp, 0) catch continue;
+                            placements.append(a.gpa, .{
+                                .out_page = pages,
+                                .src_path = spz,
+                                .src_page = b.attrs.page - 1,
+                                .x_pt = margin + k * (rc.x - min_x),
+                                .y_bottom_pt = pg_h_pt - (margin + k * (rc.y - top) + k * rc.h),
+                                .w_pt = k * rc.w,
+                                .h_pt = k * rc.h,
+                            }) catch a.gpa.free(spz);
+                        }
+                    }
+                }
+                pages += 1;
             }
-            out.beginPage(margin, k, cw, next - top, top, light.bg.alpha(0), w_pt, h_pt);
-            const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
-            a.page.draw(a.r, a.fonts, &a.d, &light, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
-            out.endPage();
-            top = next;
+        } else {
+            var top: f32 = 0;
+            while (top < bottom - 1 and pages < 2000) : (pages += 1) {
+                var next = top + ch;
+                if (next < bottom) {
+                    var best: f32 = 0;
+                    for (tops, 0..) |t, bi| {
+                        if (bi < a.d.blocks.items.len and a.d.blocks.items[bi].attrs.kind == .page_break and t > top + 4 and t <= next) {
+                            best = t;
+                            break;
+                        }
+                        if (bi < a.d.blocks.items.len and a.d.blocks.items[bi].attrs.kind == .image and a.d.blocks.items[bi].attrs.page > 0 and t > top + 4 and t <= next and tops[bi + 1] > next) {
+                            best = t;
+                            break;
+                        }
+                        if (t > top + ch * 0.55 and t <= next) best = t;
+                    }
+                    if (best > 0) next = best;
+                }
+                out.beginPageAt(margin, margin, k, min_x, top, eff_w, next - top, light.bg.alpha(0), w_pt, h_pt);
+                const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
+                a.page.draw(a.r, a.fonts, &a.d, &light, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
+                out.endPage();
+                if (do_compose) {
+                    compose_pages.append(a.gpa, .{ .w_pt = w_pt, .h_pt = h_pt }) catch {};
+                    for (a.d.blocks.items, 0..) |b, bi| {
+                        if (b.attrs.kind != .image or b.attrs.page == 0) continue;
+                        const rc = a.page.imageRect(&a.d, @intCast(bi));
+                        if (rc.y + rc.h <= top or rc.y >= next) continue;
+                        var spb: [4096]u8 = undefined;
+                        if (a.pdfPathForBlock(&spb, @intCast(bi))) |sp| {
+                            const spz = a.gpa.dupeSentinel(u8, sp, 0) catch continue;
+                            placements.append(a.gpa, .{
+                                .out_page = pages,
+                                .src_path = spz,
+                                .src_page = b.attrs.page - 1,
+                                .x_pt = margin + k * (rc.x - min_x),
+                                .y_bottom_pt = h_pt - (margin + k * (rc.y - top) + k * rc.h),
+                                .w_pt = k * rc.w,
+                                .h_pt = k * rc.h,
+                            }) catch a.gpa.free(spz);
+                        }
+                    }
+                }
+                top = next;
+            }
         }
         a.r.vec = null;
-        if (!out.close()) return a.say("The PDF could not be finished");
+        if (!out.close()) {
+            if (do_compose) sys.removeFile(ov_path) catch {};
+            return a.say("The PDF could not be finished");
+        }
+        if (do_compose) {
+            const ok = pdf_mod.composePdf(a.gpa, ov_path, compose_pages.items, placements.items, path);
+            sys.removeFile(ov_path) catch {};
+            if (!ok) {
+                a.page.pdf_overlay = false;
+                const fallback = vecout.Doc.open(a.gpa, path, w_pt, h_pt, title_z, a.fonts.ftLib()) catch return a.say("Cannot write the PDF");
+                a.r.vec = fallback;
+                var top2: f32 = 0;
+                var p2: u32 = 0;
+                while (top2 < bottom - 1 and p2 < 2000) : (p2 += 1) {
+                    var next2 = top2 + ch;
+                    if (next2 < bottom) {
+                        var best2: f32 = 0;
+                        for (tops) |t| if (t > top2 + ch * 0.55 and t <= next2) {
+                            best2 = t;
+                        };
+                        if (best2 > 0) next2 = best2;
+                    }
+                    fallback.beginPageAt(margin, margin, k, min_x, top2, eff_w, next2 - top2, light.bg.alpha(0), w_pt, h_pt);
+                    const v2: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top2, .y1 = next2, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
+                    a.page.draw(a.r, a.fonts, &a.d, &light, v2, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
+                    fallback.endPage();
+                    top2 = next2;
+                }
+                a.r.vec = null;
+                if (!fallback.close()) return a.say("The PDF could not be finished");
+            }
+        }
         if (dest != null) return;
         var mb: [1400]u8 = undefined;
         a.say(std.fmt.bufPrint(&mb, "Saved {s}.pdf ({d} page{s}) in {s}", .{ std.fs.path.stem(path), pages, if (pages == 1) "" else "s", dir }) catch "PDF saved");
@@ -2336,6 +2497,7 @@ pub const App = struct {
     pub fn pg(a: *App) *page_mod.Page {
         a.page.open_chart = a.openChart();
         a.page.caret_id = if (a.rewind == null and a.sel.head.block < a.d.blocks.items.len) a.d.blocks.items[a.sel.head.block].id else 0;
+        a.page.paged = a.cfg.canvas == .pages;
         a.syncInk();
         a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
         return &a.page;
@@ -2347,14 +2509,16 @@ pub const App = struct {
     }
 
     pub fn thumbRect(a: *const App) ?Rect {
+        const mn = a.minScroll();
         const mx = a.maxScroll();
-        if (mx < 1) return null;
+        const span = mx - mn;
+        if (span < 1) return null;
         const cv = a.canvasRect();
         const top = cv.y + a.headerH() + a.u(4);
         const track = cv.h - a.headerH() - a.u(8);
         const vh = a.viewH();
-        const th = @max(a.u(36), track * vh / (vh + mx));
-        const y = top + (track - th) * std.math.clamp(a.scroll / mx, 0, 1);
+        const th = @max(a.u(36), track * vh / (vh + span));
+        const y = top + (track - th) * std.math.clamp((a.scroll - mn) / span, 0, 1);
         return .{ .x = cv.x + cv.w - a.u(11), .y = y, .w = a.u(7), .h = th };
     }
 
@@ -2392,17 +2556,169 @@ pub const App = struct {
     pub fn thumbMove(a: *App, y: f32, track: f32, th: f32) void {
         const top = a.canvasRect().y + a.headerH() + a.u(4);
         const f = std.math.clamp((y - a.thumb_grab - top) / @max(track - th, 1), 0, 1);
-        a.scroll_target = f * a.maxScroll();
+        const mn = a.minScroll();
+        a.scroll_target = mn + f * (a.maxScroll() - mn);
         a.scroll = a.scroll_target;
         a.needs_frame = true;
+    }
+
+    pub fn clearPdfSel(a: *App) void {
+        if (a.pdf_sel) |*ps| ps.rects.deinit(a.gpa);
+        a.pdf_sel = null;
+    }
+
+    pub fn pdfPathForBlock(a: *const App, buf: []u8, bi: u32) ?[]const u8 {
+        const i = a.note orelse return null;
+        if (bi >= a.d.blocks.items.len) return null;
+        const b = a.d.blocks.items[bi];
+        if (b.attrs.kind != .image or b.attrs.page == 0) return null;
+        return images_mod.pdfName(buf, a.st.notes.items[i].dir, b.attrs.media) catch null;
+    }
+
+    pub fn refreshPdfSel(a: *App) void {
+        const ps = &(a.pdf_sel orelse return);
+        var pb: [4096]u8 = undefined;
+        const path = a.pdfPathForBlock(&pb, ps.block) orelse return;
+        const lo = @min(ps.anchor, ps.head);
+        const hi = @max(ps.anchor, ps.head);
+        pdf_mod.textRects(a.gpa, path, a.d.blocks.items[ps.block].attrs.page - 1, lo, hi, &ps.rects);
+    }
+
+    pub fn pdfSelectedText(a: *const App) ?[]u8 {
+        const ps = a.pdf_sel orelse return null;
+        var pb: [4096]u8 = undefined;
+        const path = a.pdfPathForBlock(&pb, ps.block) orelse return null;
+        const lo = @min(ps.anchor, ps.head);
+        const hi = @max(ps.anchor, ps.head);
+        if (hi <= lo) return null;
+        return pdf_mod.textSlice(a.gpa, path, a.d.blocks.items[ps.block].attrs.page - 1, lo, hi) catch null;
+    }
+
+    pub fn highlightPdfSel(a: *App) void {
+        const ps = a.pdf_sel orelse return a.say("Select PDF text first");
+        if (ps.rects.items.len == 0) return;
+        const rc = a.pg().imageRect(&a.d, ps.block);
+        const top = a.pg().tops.items[ps.block];
+        a.d.begin(a.sel, .other);
+        for (ps.rects.items) |bx| {
+            const y_mid = rc.y - top + (bx.y0 + bx.y1) * 0.5 * rc.h;
+            const x0 = rc.x + bx.x0 * rc.w;
+            const x1 = rc.x + bx.x1 * rc.w;
+            const h = @max((bx.y1 - bx.y0) * rc.h * 0.72, 8);
+            var pts = [_]doc.Point{
+                .{ .x = 0, .y = 0, .p = 0.7 },
+                .{ .x = @max(x1 - x0, 2), .y = 0, .p = 0.7 },
+            };
+            a.d.addStroke(.{
+                .id = sys.newId(),
+                .block = a.d.blocks.items[ps.block].id,
+                .x = x0,
+                .y = y_mid,
+                .tool = .marker,
+                .color = a.marker_color,
+                .width = h,
+                .points = &pts,
+            }) catch {};
+        }
+        a.d.commit(a.sel);
+        a.clearPdfSel();
+        a.changed();
+    }
+
+    pub fn drawPdfSel(a: *App, v: page_mod.Page.View) void {
+        const ps = a.pdf_sel orelse return;
+        if (ps.rects.items.len == 0 or ps.block >= a.d.blocks.items.len) return;
+        const rc = a.pg().imageRect(&a.d, ps.block);
+        const col = a.th.selection();
+        a.r.clip(v.clip);
+        defer a.r.clip(null);
+        for (ps.rects.items) |bx| {
+            a.r.rect(v.ox + rc.x + bx.x0 * rc.w, v.oy + rc.y + bx.y0 * rc.h, (bx.x1 - bx.x0) * rc.w, (bx.y1 - bx.y0) * rc.h, col, 2);
+        }
     }
 
     pub fn viewH(a: *const App) f32 {
         return a.height - a.headerH() - a.u(18);
     }
 
+    pub fn minScroll(a: *const App) f32 {
+        if (a.cfg.canvas != .infinite) return 0;
+        return @min(0, a.page.ink_top - a.u(40));
+    }
+
     pub fn maxScroll(a: *const App) f32 {
-        return @max(0, a.page.height(a.viewH()) - a.viewH());
+        const base = @max(0, a.page.height(a.viewH()) - a.viewH());
+        if (a.cfg.canvas == .infinite) return @max(base, a.scroll_target);
+        return base;
+    }
+
+    pub fn scrollRangeX(a: *const App) [2]f32 {
+        const cv = a.canvasRect();
+        const col = a.columnW();
+        const pad = a.u(48);
+        const min_c = @min(0, a.page.ink_left);
+        const max_c = @max(col, a.page.ink_right);
+        const left_ov = @max(0, (col / 2 - min_c) + pad - cv.w / 2);
+        const right_ov = @max(0, (max_c - col / 2) + pad - cv.w / 2);
+        if (a.cfg.canvas == .infinite) {
+            const extra = cv.w * 0.85;
+            return .{
+                @min(-left_ov - extra, a.scroll_x_target),
+                @max(right_ov + extra, a.scroll_x_target),
+            };
+        }
+        return .{ -left_ov, right_ov };
+    }
+
+    pub fn hthumbRect(a: *const App) ?Rect {
+        const xr = a.scrollRangeX();
+        const span = xr[1] - xr[0];
+        if (span < 2) return null;
+        const cv = a.canvasRect();
+        const left = cv.x + a.u(8);
+        const track = cv.w - a.u(24);
+        const tw = @max(a.u(36), track * cv.w / (cv.w + span));
+        const f = std.math.clamp((a.scroll_x - xr[0]) / span, 0, 1);
+        return .{ .x = left + (track - tw) * f, .y = cv.y + cv.h - a.u(11), .w = tw, .h = a.u(7) };
+    }
+
+    pub fn hbarVisible(a: *const App) bool {
+        if (a.drag == .hthumb) return true;
+        if (sys.nowMs() < a.bar_until) return true;
+        const cv = a.canvasRect();
+        return a.my > cv.y + cv.h - a.u(22) and a.my < cv.y + cv.h and a.mx > cv.x;
+    }
+
+    pub fn drawHScrollbar(a: *App) void {
+        if (a.graph_on or a.tablet) return;
+        const rc = a.hthumbRect() orelse return;
+        if (!a.hbarVisible()) return;
+        const near = a.drag == .hthumb or (a.my > rc.y - a.u(8) and a.my < rc.y + rc.h + a.u(4));
+        a.r.rect(rc.x, rc.y, rc.w, rc.h, a.th.fg.alpha(if (near) 0.38 else 0.2), rc.h / 2);
+    }
+
+    pub fn hthumbPress(a: *App, x: f32, y: f32) bool {
+        if (a.graph_on or a.tablet or !a.hbarVisible()) return false;
+        const rc = a.hthumbRect() orelse return false;
+        if (y < rc.y - a.u(8) or y > rc.y + rc.h + a.u(4)) return false;
+        const track = a.canvasRect().w - a.u(24);
+        if (x >= rc.x and x <= rc.x + rc.w) {
+            a.thumb_grab = x - rc.x;
+        } else {
+            a.thumb_grab = rc.w / 2;
+            a.hthumbMove(x, track, rc.w);
+        }
+        a.drag = .hthumb;
+        return true;
+    }
+
+    pub fn hthumbMove(a: *App, x: f32, track: f32, tw: f32) void {
+        const xr = a.scrollRangeX();
+        const left = a.canvasRect().x + a.u(8);
+        const f = std.math.clamp((x - a.thumb_grab - left) / @max(track - tw, 1), 0, 1);
+        a.scroll_x_target = xr[0] + f * (xr[1] - xr[0]);
+        a.scroll_x = a.scroll_x_target;
+        a.needs_frame = true;
     }
 
     pub fn title(a: *App) [:0]const u8 {

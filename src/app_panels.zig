@@ -462,6 +462,7 @@ pub const set_rows = [_]SetRow{
     .{ .section = "Appearance", .name = "theme", .title = "Colours", .note = "Desktop follows your wallpaper palette" },
     .{ .name = "page", .title = "Page width", .note = "How wide the text column may grow" },
     .{ .name = "paper", .title = "Paper", .note = "Lines, dots, squares or isometric guides under the writing" },
+    .{ .name = "canvas", .title = "Canvas", .note = "Continuous scroll, separate A4 pages, or infinite 2D canvas" },
     .{ .section = "Pen and tablet", .name = "smoothing", .title = "Smoothing", .note = "Strong irons out a shaky hand; light keeps every detail" },
     .{ .name = "pressure", .title = "Pressure feel", .note = "Soft: thick lines come easily · firm: press hard for them" },
     .{ .name = "erase_whole", .title = "Eraser takes whole strokes", .note = "Off: it removes only what it touches" },

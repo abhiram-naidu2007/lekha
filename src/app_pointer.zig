@@ -135,6 +135,7 @@ pub fn cursor(a: *const App) Cursor {
     if (a.paletteRect().contains(a.mx, a.my) or (a.brush_card and a.brushCardRect().contains(a.mx, a.my))) return .pointer;
     if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
     if (a.my < a.headerH()) return .default;
+    if (a.drag == .pan) return .move;
     if (a.drag == .space or a.space_armed or @constCast(a).inGutter(a.mx, a.my)) return .row_resize;
     return switch (a.tool) {
         .text => .text,
@@ -183,6 +184,28 @@ pub fn pointerMove(a: *App, x: f32, y: f32) void {
         .scrub => a.scrubMove(x),
         .dg_node => a.diagramMove(x, y),
         .thumb => if (a.thumbRect()) |rc| a.thumbMove(y, a.canvasRect().h - a.headerH() - a.u(8), rc.h),
+        .hthumb => if (a.hthumbRect()) |rc| a.hthumbMove(x, a.canvasRect().w - a.u(24), rc.w),
+        .pan => {
+            const xr = a.scrollRangeX();
+            a.scroll_x_target = std.math.clamp(a.pan_sx0 - (x - a.pan_x0), xr[0], xr[1]);
+            a.scroll_x = a.scroll_x_target;
+            a.scroll_target = std.math.clamp(a.pan_sy0 - (y - a.pan_y0), a.minScroll(), a.maxScroll());
+            a.scroll = a.scroll_target;
+            a.bar_until = sys.nowMs() + 900;
+        },
+        .pdf_select => if (a.pdf_sel) |*ps| {
+            const p = a.toPage(x, y);
+            const rc = a.pg().imageRect(&a.d, ps.block);
+            const nx = std.math.clamp((p[0] - rc.x) / @max(rc.w, 1), 0, 1);
+            const ny = std.math.clamp((p[1] - rc.y) / @max(rc.h, 1), 0, 1);
+            var pb: [4096]u8 = undefined;
+            if (a.pdfPathForBlock(&pb, ps.block)) |path| {
+                if (app.pdf_mod.hitChar(path, a.d.blocks.items[ps.block].attrs.page - 1, nx, ny)) |idx| {
+                    ps.head = idx;
+                    a.refreshPdfSel();
+                }
+            }
+        },
         .lasso, .move_ink, .xform_ink => {
             const p = a.toPage(x, y);
             a.lassoMove(p[0], p[1]);
@@ -411,6 +434,16 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         }
         return a.openContext(a.mx, a.my);
     }
+    if (b == .middle) {
+        if (a.mx >= a.sidebarW() and a.my >= a.headerH() and !a.graph_on and a.panel == .none and a.quick == null) {
+            a.pan_x0 = a.mx;
+            a.pan_y0 = a.my;
+            a.pan_sx0 = a.scroll_x;
+            a.pan_sy0 = a.scroll;
+            a.drag = .pan;
+        }
+        return;
+    }
     if (b != .left) return;
     const x = a.mx;
     const y = a.my;
@@ -480,6 +513,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     };
     if (y < a.headerH()) return;
     if (a.thumbPress(x, y)) return;
+    if (a.hthumbPress(x, y)) return;
     const p = a.toPage(x, y);
     if (a.axes_armed) {
         a.axes_armed = false;
@@ -818,6 +852,39 @@ pub fn textClick(a: *App, px: f32, py: f32, mods: Mods) void {
     const pos = a.pg().hit(&a.d, px, py);
     // checkbox?
     const b = &a.d.blocks.items[pos.block];
+    if (b.attrs.kind == .image and b.attrs.page > 0 and !mods.ctrl) {
+        const rc = a.pg().imageRect(&a.d, pos.block);
+        if (rc.contains(px, py)) {
+            var pb: [4096]u8 = undefined;
+            if (a.pdfPathForBlock(&pb, pos.block)) |path| {
+                const nx = (px - rc.x) / @max(rc.w, 1);
+                const ny = (py - rc.y) / @max(rc.h, 1);
+                if (app.pdf_mod.hitChar(path, b.attrs.page - 1, nx, ny)) |idx| {
+                    a.sel = doc.Sel.caret(.{ .block = pos.block, .off = 0 });
+                    if (a.clicked.count >= 2) {
+                        const wr = app.pdf_mod.wordRange(a.gpa, path, b.attrs.page - 1, idx);
+                        a.clearPdfSel();
+                        a.pdf_sel = .{ .block = pos.block, .anchor = wr[0], .head = wr[1] };
+                        a.refreshPdfSel();
+                        a.drag = .none;
+                    } else if (mods.shift and a.pdf_sel != null and a.pdf_sel.?.block == pos.block) {
+                        a.pdf_sel.?.head = idx;
+                        a.refreshPdfSel();
+                        a.drag = .pdf_select;
+                    } else {
+                        a.clearPdfSel();
+                        a.pdf_sel = .{ .block = pos.block, .anchor = idx, .head = idx + 1 };
+                        a.refreshPdfSel();
+                        a.pdf_sel.?.head = idx;
+                        a.drag = .pdf_select;
+                    }
+                    a.needs_frame = true;
+                    return;
+                }
+            }
+        }
+    }
+    if (!mods.shift) a.clearPdfSel();
     if (b.attrs.kind == .check and a.clicked.count == 1) {
         const l = a.pg().lay(b);
         const top = a.pg().tops.items[pos.block];
@@ -1359,7 +1426,6 @@ pub fn endDrag(a: *App) void {
 }
 
 pub fn scrollBy(a: *App, dx: f32, dy: f32, smooth: bool) void {
-    _ = dx;
     a.needs_frame = true;
     if (a.panel != .none) {
         a.panel_scroll = std.math.clamp(a.panel_scroll + dy, 0, a.panel_max);
@@ -1375,9 +1441,20 @@ pub fn scrollBy(a: *App, dx: f32, dy: f32, smooth: bool) void {
     };
     if (a.graph_on) return a.graphZoom(a.mx, a.my, @exp(-dy * 0.0025));
     if (a.held.ctrl) return a.setZoom(a.zoom * @exp(-dy * 0.004), a.mx, a.my);
-    a.scroll_target = std.math.clamp(a.scroll_target + dy, 0, a.maxScroll());
+    var ddx = dx;
+    var ddy = dy;
+    if (a.held.shift and ddx == 0) {
+        ddx = dy;
+        ddy = 0;
+    }
+    const xr = a.scrollRangeX();
+    a.scroll_x_target = std.math.clamp(a.scroll_x_target + ddx, xr[0], xr[1]);
+    a.scroll_target = std.math.clamp(a.scroll_target + ddy, a.minScroll(), a.maxScroll());
     a.bar_until = sys.nowMs() + 900;
-    if (!smooth) a.scroll = a.scroll_target;
+    if (!smooth) {
+        a.scroll = a.scroll_target;
+        a.scroll_x = a.scroll_x_target;
+    }
 }
 
 /// Pen and eraser from a tablet. A pen always writes, whatever tool is chosen; the eraser

@@ -38,6 +38,7 @@ pub fn typo(kind: doc.Kind, scale: f32) Typo {
         .chart => .{ .size = 11 * s, .line = 1.45, .family = .mono, .before = 4 * s, .after = 4 * s },
         .image => .{ .size = 11 * s, .line = 1.4, .family = .sans, .before = 6 * s, .after = 6 * s },
         .table => .{ .size = 12 * s, .line = 1.85, .family = .sans, .before = 6 * s, .after = 6 * s },
+        .page_break => .{ .size = 11 * s, .line = 1.0, .family = .sans },
         .p => .{ .size = 13 * s, .line = 1.45, .family = .sans, .after = 5 * s },
         else => .{ .size = 13 * s, .line = 1.45, .family = .sans },
     };
@@ -562,7 +563,7 @@ pub const Engine = struct {
 
 pub fn hasInlineMath(b: *const doc.Block) bool {
     switch (b.attrs.kind) {
-        .code, .chart, .table, .image => return false,
+        .code, .chart, .table, .image, .page_break => return false,
         else => {},
     }
     var it: MathIter = .{ .text = b.text.items, .styles = b.styles.items };

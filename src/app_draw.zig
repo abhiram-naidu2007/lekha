@@ -121,14 +121,21 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
     a.page.vault = &a.vault;
     a.page.open_chart = a.openChart();
     a.page.caret_id = if (a.rewind == null and a.sel.head.block < a.d.blocks.items.len) a.d.blocks.items[a.sel.head.block].id else 0;
+    a.page.paged = a.cfg.canvas == .pages;
     a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
     a.page.extra_h = a.backHeight();
     // smooth scrolling toward the target
-    a.scroll_target = std.math.clamp(a.scroll_target, 0, a.maxScroll());
+    a.scroll_target = std.math.clamp(a.scroll_target, a.minScroll(), a.maxScroll());
     if (@abs(a.scroll_target - a.scroll) > 0.5) {
         a.scroll += (a.scroll_target - a.scroll) * 0.35;
         a.anim = true;
     } else a.scroll = a.scroll_target;
+    const xr = a.scrollRangeX();
+    a.scroll_x_target = std.math.clamp(a.scroll_x_target, xr[0], xr[1]);
+    if (@abs(a.scroll_x_target - a.scroll_x) > 0.5) {
+        a.scroll_x += (a.scroll_x_target - a.scroll_x) * 0.35;
+        a.anim = true;
+    } else a.scroll_x = a.scroll_x_target;
 
     if (!a.graph_on) a.prefetchPages();
     if (a.graph_on) a.drawGraph() else a.drawCanvas();
@@ -162,24 +169,19 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
     a.imgs.endFrame();
 }
 
-/// Ruled lines, dots or squares under the writing (Settings: Paper). They scroll with the
-/// page and run a little past the text column, where the pen often goes.
-pub fn drawPaper(a: *App, v: page_mod.Page.View) void {
-    if (a.cfg.paper == .plain or a.graph_on) return;
+fn drawPaperLines(a: *App, ox: f32, oy: f32, x0: f32, x1: f32, y0: f32, y1: f32, clip_top: f32, clip_h: f32) void {
+    if (a.cfg.paper == .plain or x1 <= x0 or y1 <= y0) return;
     const r = a.r;
     const gap = a.u(26);
-    const x0 = @max(v.clip.x, v.ox - a.u(40));
-    const x1 = @min(v.clip.x + v.clip.w, v.ox + a.page.width + a.u(40));
     const col = a.th.surface1.alpha(if (a.th.paper) 0.9 else 0.55);
-    // first line below the title: the page's own y, so lines move with it
-    var py = @ceil(v.y0 / gap) * gap;
-    while (py < v.y1) : (py += gap) {
-        const y = @round(v.oy + py);
+    var py = @ceil(y0 / gap) * gap;
+    while (py < y1) : (py += gap) {
+        const y = @round(oy + py);
         switch (a.cfg.paper) {
             .lines => r.rect(x0, y, x1 - x0, 1, col, 0),
             .grid => r.rect(x0, y, x1 - x0, 1, col.alpha(0.6), 0),
             .dots => {
-                var x = v.ox + @ceil((x0 - v.ox) / gap) * gap;
+                var x = ox + @ceil((x0 - ox) / gap) * gap;
                 while (x < x1) : (x += gap) r.rect(@round(x) - 1, y - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
             },
             .plain, .iso_dots, .iso_grid => {},
@@ -187,28 +189,28 @@ pub fn drawPaper(a: *App, v: page_mod.Page.View) void {
     }
     if (a.cfg.paper == .iso_dots or a.cfg.paper == .iso_grid) {
         const w = gap * 0.8660254;
-        var k: i32 = @intFromFloat(@floor((x0 - v.ox) / w));
-        const k1: i32 = @intFromFloat(@ceil((x1 - v.ox) / w));
+        var k: i32 = @intFromFloat(@floor((x0 - ox) / w));
+        const k1: i32 = @intFromFloat(@ceil((x1 - ox) / w));
         if (a.cfg.paper == .iso_dots) {
             while (k <= k1) : (k += 1) {
-                const x = v.ox + @as(f32, @floatFromInt(k)) * w;
+                const x = ox + @as(f32, @floatFromInt(k)) * w;
                 const off: f32 = if (@mod(k, 2) == 0) 0 else gap / 2;
-                var yy = @floor(v.y0 / gap) * gap + off;
-                while (yy < v.y1) : (yy += gap) r.rect(@round(x) - 1, @round(v.oy + yy) - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
+                var yy = @floor(y0 / gap) * gap + off;
+                while (yy < y1) : (yy += gap) r.rect(@round(x) - 1, @round(oy + yy) - 1, 2.2, 2.2, col.alpha(1.4), 1.1);
             }
         } else {
             a.gverts.clearRetainingCapacity();
             while (k <= k1) : (k += 1) {
-                const x = v.ox + @as(f32, @floatFromInt(k)) * w;
-                a.gverts.appendSlice(a.gpa, &.{ .{ x, v.clip.y }, .{ x, v.clip.y + v.clip.h } }) catch return;
+                const x = ox + @as(f32, @floatFromInt(k)) * w;
+                a.gverts.appendSlice(a.gpa, &.{ .{ x, clip_top }, .{ x, clip_top + clip_h } }) catch return;
             }
             const t30: f32 = 0.57735027;
             const span = (x1 - x0) * t30;
             for ([_]f32{ 1, -1 }) |sg| {
-                var n = @floor((v.y0 - span) / gap) * gap;
-                while (n < v.y1 + span) : (n += gap) {
-                    const ya = v.oy + n + sg * (x0 - v.ox) * t30;
-                    const yb = v.oy + n + sg * (x1 - v.ox) * t30;
+                var n = @floor((y0 - span) / gap) * gap;
+                while (n < y1 + span) : (n += gap) {
+                    const ya = oy + n + sg * (x0 - ox) * t30;
+                    const yb = oy + n + sg * (x1 - ox) * t30;
                     a.gverts.appendSlice(a.gpa, &.{ .{ x0, ya }, .{ x1, yb } }) catch return;
                 }
             }
@@ -216,9 +218,45 @@ pub fn drawPaper(a: *App, v: page_mod.Page.View) void {
         }
     }
     if (a.cfg.paper == .grid) {
-        var x = v.ox + @ceil((x0 - v.ox) / gap) * gap;
-        while (x < x1) : (x += gap) r.rect(@round(x), v.clip.y, 1, v.clip.h, col.alpha(0.6), 0);
+        var x = ox + @ceil((x0 - ox) / gap) * gap;
+        while (x < x1) : (x += gap) r.rect(@round(x), clip_top, 1, clip_h, col.alpha(0.6), 0);
     }
+}
+
+pub fn drawPaper(a: *App, v: page_mod.Page.View) void {
+    if (a.graph_on) return;
+    if (a.cfg.canvas == .pages) {
+        const r = a.r;
+        const th = &a.th;
+        r.clip(v.clip);
+        defer r.clip(null);
+        r.rect(v.clip.x, v.clip.y, v.clip.w, v.clip.h, th.bg.mix(th.crust, if (th.paper) 0.08 else 0.35), 0);
+        const pad_x = a.u(36);
+        const f = a.fonts.fileForWeight(.sans, .regular);
+        const sz = a.u(10);
+        for (a.page.sheets.items, 0..) |sh, si| {
+            if (sh.y + sh.h < v.y0 or sh.y > v.y1) continue;
+            const sr: Rect = .{ .x = v.ox - pad_x, .y = v.oy + sh.y, .w = a.page.width + 2 * pad_x, .h = sh.h };
+            r.shadow(sr, th.crust.alpha(if (th.paper) 0.16 else 0.45), a.u(4), a.u(10));
+            r.border(sr, th.bg, th.surface1.alpha(0.9), 1, a.u(4));
+            const sx0 = @max(v.clip.x, sr.x + a.u(12));
+            const sx1 = @min(v.clip.x + v.clip.w, sr.x + sr.w - a.u(12));
+            const sy0 = @max(v.y0, sh.y + a.u(12));
+            const sy1 = @min(v.y1, sh.y + sh.h - a.u(12));
+            const cy0 = @max(v.clip.y, sr.y);
+            const cy1 = @min(v.clip.y + v.clip.h, sr.y + sr.h);
+            drawPaperLines(a, v.ox, v.oy, sx0, sx1, sy0, sy1, cy0, @max(0, cy1 - cy0));
+            var pb: [16]u8 = undefined;
+            const num = std.fmt.bufPrint(&pb, "{d}", .{si + 1}) catch "";
+            const nw = a.textW(num, f, sz);
+            _ = a.text(num, sr.x + sr.w - nw - a.u(14), sr.y + sr.h - a.u(12), f, sz, th.dim.alpha(0.7), null);
+        }
+        return;
+    }
+    if (a.cfg.paper == .plain) return;
+    const x0 = if (a.cfg.canvas == .infinite) v.clip.x else @max(v.clip.x, v.ox - a.u(40));
+    const x1 = if (a.cfg.canvas == .infinite) v.clip.x + v.clip.w else @min(v.clip.x + v.clip.w, v.ox + a.page.width + a.u(40));
+    drawPaperLines(a, v.ox, v.oy, x0, x1, v.y0, v.y1, v.clip.y, v.clip.h);
 }
 
 pub fn drawCanvas(a: *App) void {
@@ -238,6 +276,7 @@ pub fn drawCanvas(a: *App) void {
     a.drawPaper(view);
     a.drawFindHits(view);
     a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
+    a.drawPdfSel(view);
     if (a.rewind != null) a.drawRewindStroke(view);
     a.drawLasso(o);
     a.drawShapeHandles(o);
@@ -267,6 +306,7 @@ pub fn drawCanvas(a: *App) void {
     a.drawBacklinks(view);
     a.drawEmptyHint();
     a.drawScrollbar();
+    a.drawHScrollbar();
 
     // header: the note's date, quiet
     const hh = a.headerH();
@@ -274,7 +314,16 @@ pub fn drawCanvas(a: *App) void {
     if (a.note != null and !a.tablet) {
         const i = a.note.?;
         var buf: [64]u8 = undefined;
-        const date = if (a.capture) "Quick note · Ctrl Enter or Esc files it" else formatDate(&buf, a.st.notes.items[i].modified, true);
+        const date_base = if (a.capture) "Quick note · Ctrl Enter or Esc files it" else formatDate(&buf, a.st.notes.items[i].modified, true);
+        var pbuf: [96]u8 = undefined;
+        const date = if (!a.capture and a.cfg.canvas == .pages and a.page.sheets.items.len > 1) blk_pg: {
+            const probe = a.scroll + a.viewH() * 0.35;
+            var cur_pg: usize = 1;
+            for (a.page.sheets.items, 0..) |sh, si| {
+                if (probe >= sh.y) cur_pg = si + 1;
+            }
+            break :blk_pg std.fmt.bufPrint(&pbuf, "{s}  ·  Page {d}/{d}", .{ date_base, cur_pg, a.page.sheets.items.len }) catch date_base;
+        } else date_base;
         const f = a.fonts.fileForWeight(.sans, .regular);
         const sz = a.u(10.5);
         const tw = a.textW(date, f, sz);

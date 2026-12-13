@@ -564,7 +564,11 @@ pub fn run(a: *App, cmd: Cmd) void {
         .edit_keys => a.editKeys(),
         .zoom_in => a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2),
         .zoom_out => a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2),
-        .zoom_reset => a.setZoom(1, a.width / 2, a.height / 2),
+        .zoom_reset => {
+            a.scroll_x_target = 0;
+            a.scroll_x = 0;
+            a.setZoom(1, a.width / 2, a.height / 2);
+        },
         .color_red => a.setTextColor(1),
         .color_orange => a.setTextColor(2),
         .color_yellow => a.setTextColor(3),
@@ -602,6 +606,27 @@ pub fn run(a: *App, cmd: Cmd) void {
         .export_xopp => a.exportXopp(),
         .ticked_down => a.tickedToBottom(),
         .go_heading => a.openQuick(.headings),
+        .canvas_continuous => {
+            a.cfg.canvas = .continuous;
+            a.applySettings(true);
+            a.say("Canvas: continuous");
+        },
+        .canvas_pages => {
+            a.cfg.canvas = .pages;
+            a.applySettings(true);
+            a.say("Canvas: separate A4 pages");
+        },
+        .canvas_infinite => {
+            a.cfg.canvas = .infinite;
+            a.applySettings(true);
+            a.say("Canvas: infinite 2D");
+        },
+        .add_page => a.addPage(),
+        .center_page => {
+            a.scroll_x_target = 0;
+            a.scroll_x = 0;
+        },
+        .pdf_highlight => a.highlightPdfSel(),
         .present => a.togglePresent(),
         .line_solid => a.setDash(0),
         .ink_to_diagram => a.diagramFromInk(),
@@ -754,10 +779,11 @@ pub fn markdown(a: *App) ![]u8 {
             .chart => if (mathSource(b.text.items) == null) try out.appendSlice(a.gpa, "```chart\n"),
             .image => try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
             .table => try a.markdownTable(&out, b.text.items),
+            .page_break => try out.appendSlice(a.gpa, "---"),
         }
         if (k == .code) {
             try out.appendSlice(a.gpa, b.text.items);
-        } else if (k == .image or k == .table) {
+        } else if (k == .image or k == .table or k == .page_break) {
             // written above
         } else if (k == .chart) {
             if (mathSource(b.text.items)) |src| {

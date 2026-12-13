@@ -48,6 +48,13 @@ pub fn selectedText(a: *App) ![]u8 {
 /// Copies the selection; with nothing selected, the whole paragraph (pasted back as a
 /// paragraph of its own, above the caret's, like line copy in code editors).
 pub fn copy(a: *App) void {
+    if (a.pdfSelectedText()) |pt| {
+        if (a.clipboard_out) |old| a.gpa.free(old);
+        a.clipboard_out = pt;
+        if (a.clip_text) |old| a.gpa.free(old);
+        a.clip_text = a.gpa.dupe(u8, pt) catch null;
+        return;
+    }
     a.clip_whole = a.sel.empty();
     const saved = a.sel;
     if (a.clip_whole) {

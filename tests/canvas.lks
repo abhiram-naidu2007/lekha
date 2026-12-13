@@ -1,0 +1,23 @@
+# Infinite 2D canvas and separate A4 pages mode
+type Canvas\n
+key ctrl+p
+type canvas: infinite
+key Return
+expectsetting canvas infinite
+move 600 300
+scrollx 300
+expectscrollx 300
+key alt+p
+pen 600 200 720 240
+key ctrl+0
+expectscrollx 0
+key ctrl+p
+type canvas: separate
+key Return
+expectsetting canvas pages
+key ctrl+shift+Return
+type Page two text
+expectsheets 2
+exportpdf
+expecttoast 2 pages)
+expectfile .exports/Canvas.pdf %PDF-1.
