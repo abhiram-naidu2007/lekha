@@ -889,13 +889,13 @@ fn skipLine(ln: []const u8) bool {
 const ClassOp = struct { s: []const u8, ma: Mark = .none, mb: Mark = .none, dashed: bool = false };
 
 const class_ops = [_]ClassOp{
-    .{ .s = "<|--", .ma = .triangle },             .{ .s = "--|>", .mb = .triangle },
+    .{ .s = "<|--", .ma = .triangle },                 .{ .s = "--|>", .mb = .triangle },
     .{ .s = "<|..", .ma = .triangle, .dashed = true }, .{ .s = "..|>", .mb = .triangle, .dashed = true },
-    .{ .s = "*--", .ma = .diamond },               .{ .s = "--*", .mb = .diamond },
-    .{ .s = "o--", .ma = .odiamond },              .{ .s = "--o", .mb = .odiamond },
-    .{ .s = "<--", .ma = .arrow },                 .{ .s = "-->", .mb = .arrow },
-    .{ .s = "<..", .ma = .arrow, .dashed = true }, .{ .s = "..>", .mb = .arrow, .dashed = true },
-    .{ .s = "--" },                                .{ .s = "..", .dashed = true },
+    .{ .s = "*--", .ma = .diamond },                   .{ .s = "--*", .mb = .diamond },
+    .{ .s = "o--", .ma = .odiamond },                  .{ .s = "--o", .mb = .odiamond },
+    .{ .s = "<--", .ma = .arrow },                     .{ .s = "-->", .mb = .arrow },
+    .{ .s = "<..", .ma = .arrow, .dashed = true },     .{ .s = "..>", .mb = .arrow, .dashed = true },
+    .{ .s = "--" },                                    .{ .s = "..", .dashed = true },
 };
 
 fn classOpAt(ln: []const u8) ?struct { at: usize, op: ClassOp } {

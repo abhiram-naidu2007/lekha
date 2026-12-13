@@ -206,7 +206,7 @@ pub const Fonts = struct {
             const file = it.next() orelse return f.dropCache();
             if (fam > 2 or wt > 3 or !sys.exists(file)) return f.dropCache();
             const id = f.addFile(file, index, color != 0) catch return f.dropCache();
-            f.file_for.put(f.gpa, .{ .family = @enumFromInt(fam), .weight = @enumFromInt(wt), .italic = ita != 0 }, id) catch return f.dropCache();
+            f.file_for.put(f.gpa, .{ .family = @fromBackingInt(@intCast(fam)), .weight = @fromBackingInt(@intCast(wt)), .italic = ita != 0 }, id) catch return f.dropCache();
         }
         return f.file_for.count() > 0 or f.dropCache();
     }
@@ -226,7 +226,7 @@ pub const Fonts = struct {
         var it = f.file_for.iterator();
         while (it.next()) |e| {
             const file = f.files.items[e.value_ptr.*];
-            out.print(f.gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{s}\n", .{ @intFromEnum(e.key_ptr.family), @intFromEnum(e.key_ptr.weight), @intFromBool(e.key_ptr.italic), file.index, @intFromBool(file.color), file.path }) catch return;
+            out.print(f.gpa, "{d}\t{d}\t{d}\t{d}\t{d}\t{s}\n", .{ @backingInt(e.key_ptr.family), @backingInt(e.key_ptr.weight), @intFromBool(e.key_ptr.italic), file.index, @intFromBool(file.color), file.path }) catch return;
         }
         if (std.fs.path.dirname(path)) |d| sys.makePath(d) catch return;
         sys.writeAtomic(path, out.items) catch {};

@@ -133,11 +133,11 @@ const aliases = [_]struct { word: []const u8, t: Type }{
     .{ .word = "org", .t = .tree },          .{ .word = "mind", .t = .mind },          .{ .word = "mindmap", .t = .mind },
     .{ .word = "seq", .t = .seq },           .{ .word = "sequence", .t = .seq },       .{ .word = "sequencediagram", .t = .seq },
     .{ .word = "sankey", .t = .sankey },     .{ .word = "sankey-beta", .t = .sankey }, .{ .word = "timeline", .t = .timeline },
-    .{ .word = "gantt", .t = .gantt },        .{ .word = "class", .t = .class },        .{ .word = "classdiagram", .t = .class },
-    .{ .word = "er", .t = .er },              .{ .word = "erdiagram", .t = .er },       .{ .word = "entities", .t = .er },
-    .{ .word = "state", .t = .state },        .{ .word = "statediagram", .t = .state }, .{ .word = "statediagram-v2", .t = .state },
-    .{ .word = "math", .t = .math },          .{ .word = "maths", .t = .math },         .{ .word = "latex", .t = .math },
-    .{ .word = "tex", .t = .math },           .{ .word = "katex", .t = .math },         .{ .word = "equation", .t = .math },
+    .{ .word = "gantt", .t = .gantt },       .{ .word = "class", .t = .class },        .{ .word = "classdiagram", .t = .class },
+    .{ .word = "er", .t = .er },             .{ .word = "erdiagram", .t = .er },       .{ .word = "entities", .t = .er },
+    .{ .word = "state", .t = .state },       .{ .word = "statediagram", .t = .state }, .{ .word = "statediagram-v2", .t = .state },
+    .{ .word = "math", .t = .math },         .{ .word = "maths", .t = .math },         .{ .word = "latex", .t = .math },
+    .{ .word = "tex", .t = .math },          .{ .word = "katex", .t = .math },         .{ .word = "equation", .t = .math },
 };
 
 /// The type a first-line word names ("gantt", "mindmap", "graph"…), case ignored.

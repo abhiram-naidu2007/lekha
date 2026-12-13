@@ -65,9 +65,9 @@ fn attr(tag: []const u8, name: []const u8) ?[]const u8 {
 
 fn color(s: []const u8) [3]u8 {
     const named = [_]struct { n: []const u8, v: [3]u8 }{
-        .{ .n = "black", .v = .{ 0, 0, 0 } },          .{ .n = "blue", .v = .{ 0x33, 0x33, 0xcc } },      .{ .n = "red", .v = .{ 0xff, 0, 0 } },
-        .{ .n = "green", .v = .{ 0, 0x80, 0 } },        .{ .n = "gray", .v = .{ 0x80, 0x80, 0x80 } },      .{ .n = "lightblue", .v = .{ 0x80, 0xc0, 0xff } },
-        .{ .n = "lightgreen", .v = .{ 0, 0xff, 0 } },   .{ .n = "magenta", .v = .{ 0xff, 0, 0xff } },      .{ .n = "orange", .v = .{ 0xff, 0x80, 0 } },
+        .{ .n = "black", .v = .{ 0, 0, 0 } },           .{ .n = "blue", .v = .{ 0x33, 0x33, 0xcc } },  .{ .n = "red", .v = .{ 0xff, 0, 0 } },
+        .{ .n = "green", .v = .{ 0, 0x80, 0 } },        .{ .n = "gray", .v = .{ 0x80, 0x80, 0x80 } },  .{ .n = "lightblue", .v = .{ 0x80, 0xc0, 0xff } },
+        .{ .n = "lightgreen", .v = .{ 0, 0xff, 0 } },   .{ .n = "magenta", .v = .{ 0xff, 0, 0xff } },  .{ .n = "orange", .v = .{ 0xff, 0x80, 0 } },
         .{ .n = "yellow", .v = .{ 0xff, 0xff, 0xf0 } }, .{ .n = "white", .v = .{ 0xff, 0xff, 0xff } },
     };
     for (named) |nc| if (std.mem.eql(u8, s, nc.n)) return nc.v;
