@@ -371,7 +371,18 @@ const TagCount = struct { name: []u8, count: u32 };
 
 const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note, xform_ink, laser };
+const Drag = enum { none, select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, space, note, xform_ink, laser, shape_vertex };
+
+const ShapeEdit = struct {
+    id: u64,
+    shape: shapes.Shape,
+    pressure: f32,
+    width: f32,
+    until: i64,
+    vi: usize = 0,
+    orig: ?doc.SavedStroke = null,
+    ver: u64 = 0,
+};
 
 const Xform = struct {
     rotate: bool,
@@ -495,6 +506,7 @@ pub const App = struct {
     zoom: f32 = 1,
     space_armed: bool = false,
     xf: ?Xform = null,
+    shape_edit: ?ShapeEdit = null,
     trashed: std.ArrayList(Trashed) = .empty,
     trash_purged: bool = false,
     started_ms: i64 = 0,
@@ -3004,6 +3016,7 @@ pub const App = struct {
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
         if (a.rewind != null) a.drawRewindStroke(view);
         a.drawLasso(o);
+        a.drawShapeHandles(o);
         a.drawFoldMarks(o);
         a.drawSpace(o);
         a.drawLaser(o);
@@ -4721,6 +4734,104 @@ pub const App = struct {
     }
 
     /// The brush a pen stroke made now would use.
+    fn shapeOrigin(a: *App) ?[2]f32 {
+        const se = a.shape_edit orelse return null;
+        if ((sys.nowMs() > se.until or (se.ver != 0 and se.ver != a.d.version)) and a.drag != .shape_vertex) {
+            a.shape_edit = null;
+            return null;
+        }
+        const i = a.d.strokeIndex(se.id) orelse {
+            a.shape_edit = null;
+            return null;
+        };
+        return a.pg().strokeOrigin(&a.d, &a.d.strokes.items[i]);
+    }
+
+    fn shapeHandleAt(a: *App, px: f32, py: f32) ?usize {
+        const o = a.shapeOrigin() orelse return null;
+        const se = a.shape_edit.?;
+        const r = a.u(10);
+        for (se.shape.pts[0..se.shape.n], 0..) |q, k| if (@abs(px - (o[0] + q[0])) < r and @abs(py - (o[1] + q[1])) < r) return k;
+        return null;
+    }
+
+    fn startShapeEdit(a: *App, vi: usize) void {
+        const se = &a.shape_edit.?;
+        const i = a.d.strokeIndex(se.id) orelse return;
+        var sv = a.d.savedOf(i);
+        sv.points = a.gpa.dupe(doc.Point, sv.points) catch return;
+        se.orig = sv;
+        se.vi = vi;
+        a.drag = .shape_vertex;
+    }
+
+    fn shapeVertexMove(a: *App, px: f32, py: f32) void {
+        const o = a.shapeOrigin() orelse return;
+        const se = &a.shape_edit.?;
+        se.shape.pts[se.vi] = .{ px - o[0], py - o[1] };
+        shapes.trace(a.gpa, se.shape, se.pressure, se.width, &a.shape_pts) catch return;
+        const i = a.d.strokeIndex(se.id) orelse return;
+        const s = &a.d.strokes.items[i];
+        const np = a.d.gpa.dupe(doc.Point, a.shape_pts.items) catch return;
+        a.d.gpa.free(s.points);
+        s.points = np;
+        s.computeBounds();
+        s.mesh_dirty = true;
+        a.d.ink_version += 1;
+        se.until = sys.nowMs() + 8000;
+    }
+
+    fn endShapeEdit(a: *App) void {
+        const se = &(a.shape_edit orelse return);
+        const orig = se.orig orelse return;
+        se.orig = null;
+        defer a.gpa.free(orig.points);
+        const i = a.d.strokeIndex(se.id) orelse return;
+        var sv = a.d.savedOf(i);
+        sv.points = a.gpa.dupe(doc.Point, sv.points) catch return;
+        defer a.gpa.free(sv.points);
+        const s = &a.d.strokes.items[i];
+        const back = a.d.gpa.dupe(doc.Point, orig.points) catch return;
+        a.d.gpa.free(s.points);
+        s.points = back;
+        a.d.begin(a.sel, .other);
+        a.d.deleteStroke(i) catch {};
+        a.d.addStroke(sv) catch {};
+        a.d.commit(a.sel);
+        se.ver = a.d.version;
+        a.changed();
+    }
+
+    fn drawShapeHandles(a: *App, o: [2]f32) void {
+        if (a.tool != .pen and a.tool != .marker) return;
+        const so = a.shapeOrigin() orelse return;
+        const se = a.shape_edit.?;
+        const acc = a.th.ink(.accent);
+        const k = a.u(9);
+        for (se.shape.pts[0..se.shape.n]) |q| {
+            const x = o[0] + so[0] + q[0];
+            const y = o[1] + so[1] + q[1];
+            a.r.border(.{ .x = x - k / 2, .y = y - k / 2, .w = k, .h = k }, a.th.bg, acc, 1.5, k / 2);
+        }
+        a.needs_frame = true;
+    }
+
+    fn pickInk(a: *App, i: usize) void {
+        const s = a.d.strokes.items[i];
+        if (s.tool == .marker) {
+            a.setTool(.marker);
+            a.marker_color = s.color;
+        } else {
+            a.setTool(.pen);
+            a.brush = s.tool;
+            a.color = s.color;
+        }
+        a.widths[@backingInt(s.tool)] = s.width / @max(a.zoom, 0.01);
+        a.needs_frame = true;
+        var mb: [80]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Picked {s} {s}", .{ @tagName(s.color), if (s.tool == .marker) "highlighter" else @tagName(s.tool) }) catch "Picked");
+    }
+
     pub fn inkTool(a: *const App) doc.Tool {
         return if (a.tool == .marker) .marker else a.brush;
     }
@@ -6060,6 +6171,10 @@ pub const App = struct {
                 const p = a.toPage(x, y);
                 a.space_dy = p[1] - a.space_y0;
             },
+            .shape_vertex => {
+                const p = a.toPage(x, y);
+                a.shapeVertexMove(p[0], p[1]);
+            },
             .laser => {
                 const p = a.toPage(x, y);
                 const l = a.laser_pts.items[a.laser_pts.items.len - 1];
@@ -6369,7 +6484,11 @@ pub const App = struct {
         };
         switch (a.tool) {
             .text => a.textClick(p[0], p[1], mods),
-            .pen, .marker => if (mods.alt or a.held.alt) {
+            .pen, .marker => if (a.shapeHandleAt(p[0], p[1])) |vi| {
+                a.startShapeEdit(vi);
+            } else if ((mods.ctrl or a.held.ctrl) and a.strokeAtPage(p[0], p[1]) != null) {
+                a.pickInk(a.strokeAtPage(p[0], p[1]).?);
+            } else if (mods.alt or a.held.alt) {
                 a.d.begin(a.sel, .other);
                 a.drag = .erase;
                 a.eraseAt(x, y);
@@ -6996,6 +7115,7 @@ pub const App = struct {
         // a ruled line ends where the ruler put it, not at the raw last point
         if (a.ink_ruled and a.builder.points.items.len > n_before) a.builder.points.items.len = n_before;
         a.tw.stroke_ms = @intCast(std.math.clamp(sys.nowMs() - a.ink_started, 0, 600_000));
+        var snapped: ?shapes.Shape = null;
         if (a.ink_shape) |*sh| {
             // a snapped connector meets the shapes it touches
             if (sh.kind == .line or sh.kind == .arrow) {
@@ -7004,6 +7124,7 @@ pub const App = struct {
                 a.builder.points.clearRetainingCapacity();
                 a.builder.points.appendSlice(a.gpa, a.shape_pts.items) catch {};
             }
+            snapped = sh.*;
             a.ink_shape = null;
         } else if (a.cfg.gestures and !a.ink_ruled and (a.scribbleErase() or a.strikeText())) {
             a.builder.points.clearRetainingCapacity();
@@ -7019,8 +7140,10 @@ pub const App = struct {
         const b = &a.d.blocks.items[bi];
         const top = a.pg().tops.items[bi];
         a.d.begin(a.sel, .other);
+        const new_id = sys.newId();
+        a.shape_edit = if (snapped) |sh| .{ .id = new_id, .shape = sh, .pressure = if (pts.len > 0) pts[0].p else 0.5, .width = a.builder.width, .until = sys.nowMs() + 8000 } else null;
         a.d.addStroke(.{
-            .id = sys.newId(),
+            .id = new_id,
             .block = b.id,
             .x = o[0],
             .y = o[1] - top,
@@ -7032,6 +7155,7 @@ pub const App = struct {
             .ms = a.tw.stroke_ms,
         }) catch {};
         a.d.commit(a.sel);
+        if (a.shape_edit) |*se| se.ver = a.d.version;
         a.changed();
     }
 
@@ -7178,6 +7302,7 @@ pub const App = struct {
                 return a.dropNote();
             },
             .laser => a.laser_last = sys.nowMs(),
+            .shape_vertex => a.endShapeEdit(),
             .dg_node => {
                 a.drag = .none;
                 return a.diagramRelease();
@@ -7221,6 +7346,10 @@ pub const App = struct {
         }
         if (a.ring != null) return a.ringPress(x, y);
         if (a.laser and kind == .pen and !a.pen_btn1) return a.button(.left, true, .{});
+        if (kind == .pen and (a.tool == .pen or a.tool == .marker)) {
+            const hp = a.toPage(x, y);
+            if (a.shapeHandleAt(hp[0], hp[1])) |vi| return a.startShapeEdit(vi);
+        }
         const p = a.toPage(x, y);
         switch (if (a.pen_btn1 or (a.held.alt and a.tool != .lasso)) .eraser else kind) {
             .eraser => {
@@ -7244,7 +7373,7 @@ pub const App = struct {
                 a.inkMove(p[0], p[1], pressure);
             },
             .erase => a.eraseAt(x, y),
-            .select, .lasso, .move_ink, .space, .note, .xform_ink, .laser => a.pointerMove(x, y),
+            .select, .lasso, .move_ink, .space, .note, .xform_ink, .laser, .shape_vertex => a.pointerMove(x, y),
             else => {},
         }
     }

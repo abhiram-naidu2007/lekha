@@ -1,0 +1,14 @@
+# Edit a snapped shape (Procreate's QuickShape): its corners get handles for a while; dragging one reshapes it in one undo step
+type QS\n
+key alt+p
+pendwell 450 300 600 303 598 390 452 388 451 302
+drag 599 389 640 420 680 450
+expectstrokes 1
+key alt+l
+key ctrl+a
+expectselsize 249 169
+key Escape
+key ctrl+z
+key alt+l
+key ctrl+a
+expectselsize 168 109

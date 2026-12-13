@@ -1,0 +1,15 @@
+# Eyedropper (as Procreate's touch-and-hold): Ctrl+click on ink takes its colour, brush and width
+type Pick\n
+key alt+p
+brush pencil
+click 804 740
+pen 400 200 450 230 500 200
+brush ball
+click 704 740
+hold ctrl
+click 450 229
+hold none
+expecttoast Picked green pencil
+pen 400 300 450 330 500 300
+expectbrush 1 pencil
+expectcolor 1 green
