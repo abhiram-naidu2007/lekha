@@ -5394,8 +5394,7 @@ pub const App = struct {
     const set_rows = [_]SetRow{
         .{ .section = "Appearance", .name = "theme", .title = "Colours", .note = "Desktop follows your wallpaper palette" },
         .{ .name = "page", .title = "Page width", .note = "How wide the text column may grow" },
-        .{ .name = "paper", .title = "Paper", .note = "Ruled lines, dots or squares under the writing" },
-        .{ .name = "sidebar", .title = "Notes list at start", .note = "Ctrl \\ shows or hides it any time" },
+        .{ .name = "paper", .title = "Paper", .note = "Lines, dots, squares or isometric guides under the writing" },
         .{ .section = "Pen and tablet", .name = "smoothing", .title = "Smoothing", .note = "Strong irons out a shaky hand; light keeps every detail" },
         .{ .name = "pressure", .title = "Pressure feel", .note = "Soft: thick lines come easily · firm: press hard for them" },
         .{ .name = "erase_whole", .title = "Eraser takes whole strokes", .note = "Off: it removes only what it touches" },
@@ -5403,7 +5402,9 @@ pub const App = struct {
         .{ .name = "snap", .title = "Snap to shapes", .note = "Hold the pen still at the end of a stroke" },
         .{ .name = "hover", .title = "Hover preview", .note = "A ring under the pen shows its size and colour" },
         .{ .name = "swap_buttons", .title = "Swap barrel buttons", .note = "Normally lower: erase · upper: tool ring, drag to scroll" },
-        .{ .section = "Writing", .name = "spell", .title = "Check spelling", .note = "Red underline under words the dictionary doesn't know; right-click for fixes" },
+        .{ .section = "Notes list", .name = "sidebar", .title = "Show it at start", .note = "Ctrl \\ shows or hides it any time" },
+        .{ .name = "sort", .title = "Order", .note = "Pinned notes always come first" },
+        .{ .section = "Writing", .name = "spell", .title = "Check spelling", .note = "Red underline for unknown words; right-click to fix" },
         .{ .name = "ink_chip", .title = "Offer handwriting as text", .note = "After you pause, a chip above the ink shows it as text; tap it to swap" },
         .{ .section = "History", .name = "tape", .title = "Keep every change", .note = "Replay a note and bring back any moment (Ctrl Shift R)" },
     };
@@ -5600,6 +5601,12 @@ pub const App = struct {
             const line1 = std.fmt.bufPrint(&lb, "Saved as you change them, in {s}", .{settings_mod.Settings.path(&pb)}) catch "";
             const sz = a.u(10.5);
             _ = a.text(line1, pr.x + a.u(22), fy + a.u(22), f_reg, sz, th.dim, pr.w - a.u(44));
+            const kl = "Keyboard shortcuts…";
+            const kw = a.textW(kl, f_reg, sz);
+            const krc: Rect = .{ .x = pr.x + pr.w - a.u(22) - kw - a.u(8), .y = fy + a.u(8), .w = kw + a.u(16), .h = a.u(22) };
+            if (a.hover(krc)) r.rectR(krc, th.surface1, a.u(6));
+            _ = a.text(kl, krc.x + a.u(8), fy + a.u(22), f_reg, sz, th.ink(.accent), null);
+            a.panelHit(krc, .{ .cmd = .edit_keys });
             var lb2: [1400]u8 = undefined;
             const line2 = std.fmt.bufPrint(&lb2, "{d} notes in {s} · lekha uses {d:.1} MB of memory", .{ a.st.notes.items.len, a.st.root, @as(f64, @floatFromInt(a.panel_mem)) / (1024 * 1024) }) catch "";
             _ = a.text(line2, pr.x + a.u(22), fy + a.u(40), f_reg, sz, th.dim, pr.w - a.u(44));
