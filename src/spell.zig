@@ -125,7 +125,7 @@ pub const Speller = struct {
         const next = std.fmt.allocPrint(s.gpa, "{s}{s}\n", .{ old, word }) catch return;
         defer s.gpa.free(next);
         if (std.fs.path.dirname(p)) |d| sys.makePath(d) catch {};
-        sys.writeAtomic(p, next) catch {};
+        sys.writeAtomic(p, next) catch |e| std.log.warn("could not save the word list {s}: {s}", .{ p, @errorName(e) });
     }
 };
 

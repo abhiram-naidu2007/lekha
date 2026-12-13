@@ -86,7 +86,7 @@ pub fn bringPictures(a: *App) void {
         if (sys.exists(dst)) continue;
         const data = sys.readFile(a.gpa, src, 256 << 20) catch continue;
         defer a.gpa.free(data);
-        sys.writeAtomic(dst, data) catch {};
+        sys.writeAtomic(dst, data) catch |e| a.ioFail("copy a picture", e);
     };
 }
 
@@ -116,7 +116,7 @@ pub fn sweepPictures(a: *App) void {
         var pc: [4096]u8 = undefined;
         const stem = std.fs.path.basename(dir);
         const dst = std.fmt.bufPrint(&pc, "{s}/{s}-{s}", .{ tdir, stem[0 .. stem.len - ".lekha".len], e.name }) catch continue;
-        sys.rename(src, dst) catch {};
+        sys.rename(src, dst) catch |err| a.ioFail("move a picture", err);
     }
 }
 

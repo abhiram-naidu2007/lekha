@@ -764,6 +764,12 @@ pub const App = struct {
         return v * layout.pt_px * a.scale;
     }
 
+    pub fn ioFail(a: *App, what: []const u8, e: anyerror) void {
+        std.log.warn("could not {s}: {s}", .{ what, @errorName(e) });
+        var mb: [160]u8 = undefined;
+        a.say(std.fmt.bufPrint(&mb, "Could not {s} ({s})", .{ what, @errorName(e) }) catch "Could not save a file");
+    }
+
     pub fn pageScale(a: *const App) f32 {
         return a.scale * a.zoom;
     }
@@ -1771,7 +1777,7 @@ pub const App = struct {
             if (a.note) |ni| {
                 var tb: [4096]u8 = undefined;
                 if (std.fmt.bufPrint(&tb, "{s}/pdf.txt", .{a.st.notes.items[ni].dir})) |tp| {
-                    sys.writeAtomic(tp, txt.items) catch {};
+                    sys.writeAtomic(tp, txt.items) catch |e| a.ioFail("save the PDF's text for search", e);
                     a.st.refill(ni, &a.d);
                 } else |_| {}
             }

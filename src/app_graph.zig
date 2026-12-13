@@ -47,7 +47,7 @@ pub fn savePins(a: *App) void {
     defer out.deinit(a.gpa);
     g.writePins(&out) catch return;
     var pb: [1024]u8 = undefined;
-    sys.writeAtomic(a.pinsPath(&pb), out.items) catch {};
+    sys.writeAtomic(a.pinsPath(&pb), out.items) catch |e| a.ioFail("save the graph layout", e);
 }
 
 pub fn openGraph(a: *App, local: bool) void {

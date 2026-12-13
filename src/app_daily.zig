@@ -87,7 +87,7 @@ pub fn fromTemplate(a: *App, ti: usize, folder: []const u8, new_title: ?[]const 
         const to = images_mod.fileName(&pb, dst, b.attrs.media) catch continue;
         const data = sys.readFile(a.gpa, from, 256 << 20) catch continue;
         defer a.gpa.free(data);
-        sys.writeAtomic(to, data) catch {};
+        sys.writeAtomic(to, data) catch |e| a.ioFail("copy a template picture", e);
     };
     // the caret goes to the end of the note, ready to write
     const last: u32 = @intCast(a.d.blocks.items.len - 1);

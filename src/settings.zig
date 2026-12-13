@@ -96,7 +96,7 @@ pub const Settings = struct {
         const p = path(&pb);
         if (std.fs.path.dirname(p)) |dir| sys.makePath(dir) catch {};
         var buf: [2048]u8 = undefined;
-        sys.writeAtomic(p, s.write(&buf)) catch {};
+        sys.writeAtomic(p, s.write(&buf)) catch |e| std.log.warn("could not save settings to {s}: {s}", .{ p, @errorName(e) });
     }
 
     /// 1-euro filter settings for the pen: (cutoff at rest in Hz, speed factor).
