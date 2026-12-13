@@ -679,7 +679,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 var it = std.mem.splitScalar(u8, st_data, '\n');
                 while (it.next()) |l| if (std.mem.startsWith(u8, l, "VmRSS") or std.mem.startsWith(u8, l, "RssAnon") or std.mem.startsWith(u8, l, "RssFile") or std.mem.startsWith(u8, l, "VmHWM")) std.debug.print("{s} {s}\n", .{ rest, l });
             } else if (std.mem.eql(u8, cmd, "importpdf")) {
-                a.importPdf(rest);
+                a.importFile(rest);
                 var spins: u32 = 0;
                 while (spins < 400) : (spins += 1) {
                     settle(a, w, h, scale);
@@ -997,6 +997,7 @@ fn writePng(gpa: std.mem.Allocator, off: *gl.Offscreen, path: []const u8) !void 
 }
 
 test {
+    _ = @import("xopp.zig");
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(app.App);
     std.testing.refAllDecls(page.Page);

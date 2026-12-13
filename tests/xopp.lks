@@ -1,0 +1,6 @@
+# Xournal++ import: strokes keep colour, pressure and highlighter; text comes over; pages stack
+importpdf tests/sample.xopp
+expecttoast 4 strokes from 2 pages
+expectstrokes 4
+expecthas 0 sample
+expecthas 1 Lecture 4 & notes

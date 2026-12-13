@@ -13,6 +13,7 @@ const theme = @import("theme.zig");
 const store = @import("store.zig");
 const page_mod = @import("page.zig");
 const vecout = @import("vecout.zig");
+const xopp = @import("xopp.zig");
 const icons = @import("icons.zig");
 const fuzzy = @import("fuzzy.zig");
 const tags_mod = @import("tags.zig");
@@ -255,7 +256,7 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
     .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
     .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
-    .{ .cmd = .import_pdf, .name = "Import a PDF to write on", .keys = "" },
+    .{ .cmd = .import_pdf, .name = "Import a PDF to write on, or a Xournal++ file", .keys = "" },
     .{ .cmd = .ink_to_text, .name = "Turn the lassoed handwriting into text", .keys = "Ctrl Shift T" },
     .{ .cmd = .edit_keys, .name = "Edit keyboard shortcuts", .keys = "" },
     .{ .cmd = .zoom_in, .name = "Zoom in", .keys = "Ctrl +" },
@@ -397,7 +398,7 @@ var pick_state = std.atomic.Value(u8).init(0);
 
 fn pickThread(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     var n: usize = 0;
-    if (c.popen("zenity --file-selection --title='Import a PDF' --file-filter='PDF files | *.pdf *.PDF' 2>/dev/null", "r")) |fp| {
+    if (c.popen("zenity --file-selection --title='Import a PDF or Xournal++ file' --file-filter='PDF and Xournal++ | *.pdf *.PDF *.xopp *.xoj' 2>/dev/null", "r")) |fp| {
         n = c.fread(&pick_buf, 1, pick_buf.len, fp);
         _ = c.pclose(fp);
     }
@@ -628,7 +629,7 @@ pub const App = struct {
         }
         a.importInbox();
         if (open_path) |p| {
-            a.importPdf(p);
+            a.importFile(p);
             return a;
         }
         // the very first start (a real notes folder, still empty): the Welcome note
@@ -1554,6 +1555,82 @@ pub const App = struct {
             const sz = p.imageSize(b);
             _ = a.imgs.getPage(a.st.notes.items[i].dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(sz[0])), @intFromFloat(@ceil(sz[1])));
         }
+    }
+
+    pub fn importFile(a: *App, path: []const u8) void {
+        if (std.ascii.endsWithIgnoreCase(path, ".xopp") or std.ascii.endsWithIgnoreCase(path, ".xoj")) return a.importXopp(path);
+        a.importPdf(path);
+    }
+
+    fn inkOf(rgb: [3]u8) theme.Ink {
+        const r: f32 = @as(f32, @floatFromInt(rgb[0])) / 255;
+        const g: f32 = @as(f32, @floatFromInt(rgb[1])) / 255;
+        const b: f32 = @as(f32, @floatFromInt(rgb[2])) / 255;
+        const mx = @max(r, @max(g, b));
+        const mn = @min(r, @min(g, b));
+        if (mx - mn < 0.18) return .ink;
+        var h: f32 = 0;
+        if (mx == r) h = @mod((g - b) / (mx - mn), 6) else if (mx == g) h = (b - r) / (mx - mn) + 2 else h = (r - g) / (mx - mn) + 4;
+        h *= 60;
+        if (h < 20 or h >= 330) return .red;
+        if (h < 45) return .orange;
+        if (h < 70) return .yellow;
+        if (h < 170) return .green;
+        if (h < 260) return .blue;
+        return .purple;
+    }
+
+    pub fn importXopp(a: *App, path: []const u8) void {
+        const data = sys.readFile(a.gpa, path, 256 << 20) catch return a.say("Cannot read this file");
+        defer a.gpa.free(data);
+        var xf = xopp.parse(a.gpa, data) catch return a.say("This doesn't look like a Xournal++ file");
+        defer xf.deinit();
+        if (a.graph_on) a.closeGraph();
+        a.exitReplay(false);
+        a.newNote();
+        _ = a.note orelse return;
+        const base = std.fs.path.basename(path);
+        const dot = std.mem.lastIndexOfScalar(u8, base, '.') orelse base.len;
+        a.d.begin(a.sel, .other);
+        a.d.replace(0, 0, a.blk(0).len(), base[0..dot], 0) catch {};
+        var at: u32 = 1;
+        for (xf.texts.items) |t| {
+            var lines = std.mem.splitScalar(u8, t, '\n');
+            while (lines.next()) |ln| {
+                _ = a.d.insertBlock(at, .{}, std.mem.trimEnd(u8, ln, "\r")) catch break;
+                at += 1;
+            }
+        }
+        const anchor = a.d.insertBlock(at, .{}, "") catch return;
+        a.d.commit(a.sel);
+        const k = a.u(640) / @max(xf.page_w, 1);
+        a.d.begin(a.sel, .other);
+        var pts: std.ArrayList(doc.Point) = .empty;
+        defer pts.deinit(a.gpa);
+        for (xf.strokes.items) |s| {
+            pts.clearRetainingCapacity();
+            const ox = s.pts[0][0] * k;
+            const oy = s.pts[0][1] * k;
+            for (s.pts) |p| pts.append(a.gpa, .{ .x = p[0] * k - ox, .y = p[1] * k - oy, .p = p[2] }) catch break;
+            a.d.addStroke(.{
+                .id = sys.newId(),
+                .block = anchor,
+                .x = ox,
+                .y = oy,
+                .tool = if (s.highlighter) .marker else .pen,
+                .color = inkOf(s.rgb),
+                .width = std.math.clamp(s.width * k / (if (s.highlighter) @as(f32, 3.2) else 1), 0.6, 40),
+                .points = pts.items,
+                .t0 = s.ts,
+            }) catch {};
+        }
+        a.sel = doc.Sel.caret(.{ .block = 0, .off = a.blk(0).len() });
+        a.d.commit(a.sel);
+        a.changed();
+        a.saveNow();
+        var mb: [200]u8 = undefined;
+        const extra: []const u8 = if (xf.pdf_background) ". Its PDF background stays behind; import that PDF on its own" else if (xf.skipped_images > 0) ". Pictures inside it were left out" else "";
+        a.say(std.fmt.bufPrint(&mb, "{d} strokes from {d} page{s}{s}", .{ xf.strokes.items.len, xf.pages, if (xf.pages == 1) "" else "s", extra }) catch "Imported");
     }
 
     pub fn importPdf(a: *App, path: []const u8) void {
@@ -2682,7 +2759,7 @@ pub const App = struct {
             1 => next = if (next) |n| @min(n, now + 100) else now + 100,
             2 => {
                 pick_state.store(0, .release);
-                if (pick_len > 0) a.importPdf(pick_buf[0..pick_len]);
+                if (pick_len > 0) a.importFile(pick_buf[0..pick_len]);
             },
             else => {},
         }
@@ -7732,7 +7809,7 @@ pub const App = struct {
             }
             const path = path_buf[0..n];
             if (std.ascii.endsWithIgnoreCase(path, ".pdf")) {
-                a.importPdf(path);
+                a.importFile(path);
                 continue;
             }
             const data = sys.readFile(a.gpa, path, 128 << 20) catch continue;
