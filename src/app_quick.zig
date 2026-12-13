@@ -129,6 +129,15 @@ pub fn refreshQuick(a: *App) void {
         .commands => for (commands, 0..) |cm, i| {
             if (fuzzy.match(query, cm.name)) |m| q.items.append(a.gpa, .{ .what = .{ .cmd = i }, .m = m, .text = cm.name }) catch {};
         },
+        .headings => for (a.d.blocks.items, 0..) |b, i| {
+            const k = b.attrs.kind;
+            if (k != .h1 and k != .h2 and k != .h3) continue;
+            if (fuzzy.match(query, b.text.items)) |fm| {
+                var mm = fm;
+                mm.score = mm.score * 64 - @as(i32, @intCast(@min(i, 63)));
+                q.items.append(a.gpa, .{ .what = .{ .block = i }, .m = mm, .text = b.text.items }) catch {};
+            }
+        },
         .trash => for (a.trashed.items, 0..) |t, i| {
             if (fuzzy.match(query, t.title)) |fm| {
                 var mm = fm;
@@ -286,6 +295,13 @@ pub fn runQuick(a: *App, create: bool) void {
         .gone => |gi| {
             a.closeQuick();
             a.restoreTrashed(gi);
+        },
+        .block => |bi| {
+            a.closeQuick();
+            if (bi < a.d.blocks.items.len) {
+                a.moveTo(.{ .block = @intCast(bi), .off = 0 }, false);
+                a.revealCaret();
+            }
         },
     }
 }
@@ -574,6 +590,17 @@ pub fn run(a: *App, cmd: Cmd) void {
             a.say("Folder deleted");
         } else a.say("Pick a folder in the sidebar first"),
         .trash_open => a.openTrash(),
+        .record_audio => a.toggleRecord(),
+        .play_audio => a.togglePause(),
+        .fill_ink => a.toggleFill(),
+        .draw_axes => {
+            a.axes_armed = true;
+            if (a.tool == .text) a.setTool(.pen);
+            a.say("Drag from where the axes meet to their far corner");
+        },
+        .export_xopp => a.exportXopp(),
+        .ticked_down => a.tickedToBottom(),
+        .go_heading => a.openQuick(.headings),
         .present => a.togglePresent(),
         .line_solid => a.setDash(0),
         .ink_to_diagram => a.diagramFromInk(),
@@ -808,6 +835,7 @@ pub fn drawQuick(a: *App) void {
         .notes => .search,
         .link, .template => .notes,
         .trash => .trash,
+        .headings => .notes,
     }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
     if (q.query.text.items.len == 0) {
         const hint = switch (q.mode) {
@@ -816,6 +844,7 @@ pub fn drawQuick(a: *App) void {
             .link => "Link to a note…",
             .template => "Choose a template…",
             .trash => "Recently deleted: pick one to bring it back…",
+            .headings => "Go to a heading…",
         };
         _ = a.text(hint, qx, qb, f_reg, qs, th.dim, pr.w - a.u(60));
     } else _ = a.text(q.query.text.items, qx, qb, f_reg, qs, th.fg, pr.w - a.u(60));
@@ -847,6 +876,15 @@ pub fn drawQuick(a: *App) void {
                 const kw = if (keys.len > 0) a.textW(keys, f_reg, a.u(11)) else 0;
                 a.textHits(it.text, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - kw - a.u(40));
                 if (keys.len > 0) _ = a.text(keys, row.x + row.w - kw - a.u(10), base, f_reg, a.u(11), th.dim, null);
+            },
+            .block => |bi| {
+                const k = a.d.blocks.items[bi].attrs.kind;
+                const ind: f32 = switch (k) {
+                    .h2 => a.u(14),
+                    .h3 => a.u(28),
+                    else => 0,
+                };
+                a.textHits(it.text, it.m.pos[0..it.m.n], tx + ind, base, f_med, sz, th.fg, th.ink(.accent), row.w - ind - a.u(20));
             },
             .gone => |gi| {
                 const t = a.trashed.items[gi];

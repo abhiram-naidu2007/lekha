@@ -63,6 +63,10 @@ pub const Page = struct {
     doc_version: u64 = std.math.maxInt(u64),
     /// the chart block holding the caret shows its data; every other chart folds it away
     open_chart: u64 = 0,
+    ink_now: i64 = 0,
+    ink_from: i64 = 0,
+    ink_to: i64 = 0,
+    fill_verts: std.ArrayList([2]f32) = .empty,
     hidden: std.ArrayList(bool) = .empty,
     laid_open: u64 = 0,
     caret_id: u64 = 0,
@@ -84,6 +88,7 @@ pub const Page = struct {
         while (it.next()) |l| l.deinit(p.gpa);
         p.layouts.deinit(p.gpa);
         p.tops.deinit(p.gpa);
+        p.fill_verts.deinit(p.gpa);
         p.hidden.deinit(p.gpa);
         p.verts.deinit(p.gpa);
         p.hide.deinit(p.gpa);
@@ -384,7 +389,27 @@ pub const Page = struct {
             s.mesh_dirty = false;
         }
         const paper = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
-        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, paperInk(th, s.color, s.tool, paper), inkFill(s.tool));
+        var col = paperInk(th, s.color, s.tool, paper);
+        if (p.ink_now != 0 and s.t0 > p.ink_now and s.t0 >= p.ink_from and s.t0 <= p.ink_to) col = col.alpha(col.a * 0.18);
+        if (s.fill and s.points.len > 2) {
+            var cx: f32 = 0;
+            var cy: f32 = 0;
+            for (s.points) |q| {
+                cx += q.x;
+                cy += q.y;
+            }
+            const n: f32 = @floatFromInt(s.points.len);
+            cx /= n;
+            cy /= n;
+            p.fill_verts.clearRetainingCapacity();
+            for (0..s.points.len) |k| {
+                const q0 = s.points[k];
+                const q1 = s.points[(k + 1) % s.points.len];
+                p.fill_verts.appendSlice(p.gpa, &.{ .{ cx, cy }, .{ q0.x, q0.y }, .{ q1.x, q1.y } }) catch break;
+            }
+            r.streamMesh(p.fill_verts.items, v.ox + o[0], v.oy + o[1], 1, col.alpha(col.a * 0.22), .solid);
+        }
+        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, col, inkFill(s.tool));
     }
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {

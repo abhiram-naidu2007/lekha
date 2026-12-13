@@ -6,7 +6,7 @@ const doc = @import("doc.zig");
 const ink = @import("ink.zig");
 const theme = @import("theme.zig");
 
-pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo, checkbox, pin };
+pub const Icon = enum { sidebar, compose, search, folder, notes, plus, pen, marker, eraser, eraser_part, trash, check, lasso, gear, help, clock, insert, chart, graph, undo, redo, checkbox, pin, mic, play, pause };
 
 const P = [2]f32;
 
@@ -22,6 +22,18 @@ fn shapes(i: Icon) []const Shape {
         .lasso => &.{
             .{ .loop = &.{ .{ 12, 4.5 }, .{ 17, 5.5 }, .{ 19.5, 8.5 }, .{ 18.5, 11.5 }, .{ 14.5, 13.5 }, .{ 9.5, 13.5 }, .{ 5.5, 12 }, .{ 4.5, 9 }, .{ 6.5, 6 } } },
             .{ .line = &.{ .{ 7.5, 13 }, .{ 8.5, 16 }, .{ 7, 18.5 }, .{ 9, 20 } } },
+        },
+        .mic => &.{
+            .{ .rrect = .{ .x = 9, .y = 3, .w = 6, .h = 11, .r = 3 } },
+            .{ .line = &.{ .{ 6, 11 }, .{ 6.5, 13.5 }, .{ 8.5, 16 }, .{ 12, 17 }, .{ 15.5, 16 }, .{ 17.5, 13.5 }, .{ 18, 11 } } },
+            .{ .line = &.{ .{ 12, 17 }, .{ 12, 20.5 } } },
+        },
+        .play => &.{
+            .{ .loop = &.{ .{ 8, 5 }, .{ 19, 12 }, .{ 8, 19 } } },
+        },
+        .pause => &.{
+            .{ .rrect = .{ .x = 7, .y = 5, .w = 3.5, .h = 14, .r = 1 } },
+            .{ .rrect = .{ .x = 13.5, .y = 5, .w = 3.5, .h = 14, .r = 1 } },
         },
         .pin => &.{
             .{ .loop = &.{ .{ 9, 3.5 }, .{ 15, 3.5 }, .{ 14, 9 }, .{ 17.5, 13 }, .{ 6.5, 13 }, .{ 10, 9 } } },

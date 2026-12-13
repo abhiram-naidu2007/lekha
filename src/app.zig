@@ -30,6 +30,9 @@ pub const store = @import("store.zig");
 pub const page_mod = @import("page.zig");
 pub const vecout = @import("vecout.zig");
 pub const xopp = @import("xopp.zig");
+const audio = @import("audio.zig");
+pub const app_audio = @import("app_audio.zig");
+pub const app_more = @import("app_more.zig");
 pub const icons = @import("icons.zig");
 pub const fuzzy = @import("fuzzy.zig");
 pub const tags_mod = @import("tags.zig");
@@ -175,6 +178,13 @@ pub const Cmd = enum {
     insert_space,
     fold_section,
     laser,
+    record_audio,
+    play_audio,
+    fill_ink,
+    draw_axes,
+    export_xopp,
+    ticked_down,
+    go_heading,
     present,
     line_solid,
     ink_to_diagram,
@@ -301,6 +311,13 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
     .{ .cmd = .fold_section, .name = "Fold or unfold the section under this heading", .keys = "" },
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
+    .{ .cmd = .record_audio, .name = "Record audio with this note (start or stop)", .keys = "Ctrl Shift A" },
+    .{ .cmd = .play_audio, .name = "Play or pause this note's recording", .keys = "" },
+    .{ .cmd = .fill_ink, .name = "Fill the chosen shapes", .keys = "" },
+    .{ .cmd = .draw_axes, .name = "Draw axes: drag out a graph's x and y axes", .keys = "" },
+    .{ .cmd = .export_xopp, .name = "Export note as a Xournal++ file", .keys = "" },
+    .{ .cmd = .ticked_down, .name = "Move ticked items to the bottom of their list", .keys = "" },
+    .{ .cmd = .go_heading, .name = "Go to a heading in this note", .keys = "Ctrl Shift O" },
     .{ .cmd = .present, .name = "Present: full screen with the laser", .keys = "F5" },
     .{ .cmd = .line_solid, .name = "Pen line: solid", .keys = "" },
     .{ .cmd = .ink_to_diagram, .name = "Turn the lassoed drawing into a diagram", .keys = "Ctrl Shift D" },
@@ -323,10 +340,10 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
 
 /// The quick switcher (Ctrl+O: notes) and command palette (Ctrl+P, or ">" in the switcher).
 pub const Quick = struct {
-    pub const Mode = enum { notes, commands, link, template, trash };
+    pub const Mode = enum { notes, commands, link, template, trash, headings };
     pub const Item = struct {
         /// note index, command index, or create (notes mode, a note titled like the query)
-        what: union(enum) { note: usize, cmd: usize, create, gone: usize },
+        what: union(enum) { note: usize, cmd: usize, create, gone: usize, block: usize },
         m: fuzzy.Match,
         /// the matched string (title or command name)
         text: []const u8,
@@ -539,6 +556,15 @@ pub const App = struct {
     zoom: f32 = 1,
     space_armed: bool = false,
     xf: ?Xform = null,
+    recorder: ?*audio.Recorder = null,
+    rec_id: u64 = 0,
+    rec_t0: i64 = 0,
+    track: ?audio.Track = null,
+    track_idx: usize = 0,
+    player: ?*audio.Player = null,
+    lasso_rect: bool = false,
+    axes_armed: bool = false,
+    axes_from: ?[2]f32 = null,
     shape_edit: ?ShapeEdit = null,
     recent_ink: std.ArrayList(u64) = .empty,
     recent_end: i64 = 0,
@@ -698,6 +724,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        a.stopAudio();
         a.exitReplay(false);
         a.saveNow();
         a.closeSide();
@@ -763,6 +790,21 @@ pub const App = struct {
     pub fn u(a: *const App, v: f32) f32 {
         return v * layout.pt_px * a.scale;
     }
+
+    pub const toggleRecord = app_audio.toggleRecord;
+    pub const stopAudio = app_audio.stopAudio;
+    pub const stopPlayback = app_audio.stopPlayback;
+    pub const togglePause = app_audio.togglePause;
+    pub const openPlayback = app_audio.openPlayback;
+    pub const seekToStroke = app_audio.seekToStroke;
+    pub const audioTick = app_audio.audioTick;
+    pub const drawAudio = app_audio.drawAudio;
+    pub const audioPress = app_audio.audioPress;
+    pub const playMs = app_audio.playMs;
+    pub const toggleFill = app_more.toggleFill;
+    pub const addAxes = app_more.addAxes;
+    pub const exportXopp = app_more.exportXopp;
+    pub const tickedToBottom = app_more.tickedToBottom;
 
     pub fn ioFail(a: *App, what: []const u8, e: anyerror) void {
         std.log.warn("could not {s}: {s}", .{ what, @errorName(e) });
@@ -2413,6 +2455,7 @@ pub const App = struct {
                 a.indexInk();
             } else next = if (next) |n| @min(n, @max(due, now + 50)) else @max(due, now + 50);
         }
+        a.audioTick(now, &next);
         if (a.cfg.ink_chip and a.recent_ink.items.len > 0 and a.chip_n != a.recent_ink.items.len and a.drag == .none) {
             if (now - a.recent_end >= 1200) a.readRecent() else next = if (next) |n| @min(n, a.recent_end + 1200) else a.recent_end + 1200;
         }

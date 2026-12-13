@@ -369,6 +369,13 @@ pub fn drawLaser(a: *App, o: [2]f32) void {
 
 pub fn drawSpace(a: *App, o: [2]f32) void {
     if (a.drag != .space) return;
+    if (a.axes_from) |af| {
+        const q = a.toPage(a.mx, a.my);
+        const col = a.th.ink(.accent).alpha(0.7);
+        a.r.rect(o[0] + @min(af[0], q[0]), o[1] + af[1] - 0.75, @abs(q[0] - af[0]), 1.5, col, 0);
+        a.r.rect(o[0] + af[0] - 0.75, o[1] + @min(af[1], q[1]), 1.5, @abs(q[1] - af[1]), col, 0);
+        return;
+    }
     const r = a.r;
     const th = &a.th;
     const cv = a.canvasRect();
@@ -451,6 +458,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         return;
     }
     a.search_focus = false;
+    if (a.audioPress(x, y)) return;
     if (!a.tablet and !a.capture) {
         if (a.toggleRect().contains(x, y)) {
             a.sidebar = !a.sidebar;
@@ -473,6 +481,14 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     if (y < a.headerH()) return;
     if (a.thumbPress(x, y)) return;
     const p = a.toPage(x, y);
+    if (a.axes_armed) {
+        a.axes_armed = false;
+        a.axes_from = p;
+        a.drag = .space;
+        a.space_y0 = p[1];
+        a.space_dy = 0;
+        return;
+    }
     if (a.laser and a.tool != .text) {
         if (sys.nowMs() - a.laser_last > 1400) {
             a.laser_pts.clearRetainingCapacity();
@@ -797,6 +813,7 @@ pub fn drawFoldMarks(a: *App, o: [2]f32) void {
 }
 
 pub fn textClick(a: *App, px: f32, py: f32, mods: Mods) void {
+    if (a.player != null) if (a.strokeAtPage(px, py)) |si| if (a.seekToStroke(si)) return;
     if (a.clicked.count == 1) if (a.headingAt(px, py)) |hb| return a.toggleFold(hb);
     const pos = a.pg().hit(&a.d, px, py);
     // checkbox?
@@ -1320,6 +1337,10 @@ pub fn endDrag(a: *App) void {
         .xform_ink => a.xformEnd(),
         .space => {
             a.drag = .none;
+            if (a.axes_from) |af| {
+                a.axes_from = null;
+                return a.addAxes(af, a.toPage(a.mx, a.my));
+            }
             return a.insertSpace(a.space_y0, a.space_dy);
         },
         .note => {

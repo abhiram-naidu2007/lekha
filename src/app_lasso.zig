@@ -235,6 +235,7 @@ pub fn lassoPress(a: *App, px: f32, py: f32) void {
     a.ink_sel.clearRetainingCapacity();
     a.lasso_pts.clearRetainingCapacity();
     a.lasso_pts.append(a.gpa, .{ px, py }) catch return;
+    a.lasso_rect = a.held.shift;
     a.drag = .lasso;
 }
 
@@ -254,6 +255,12 @@ pub fn lassoMove(a: *App, px: f32, py: f32) void {
             a.xformApply(false);
         },
         .lasso => {
+            if (a.lasso_rect) {
+                const s0 = a.lasso_pts.items[0];
+                a.lasso_pts.clearRetainingCapacity();
+                a.lasso_pts.appendSlice(a.gpa, &.{ s0, .{ px, s0[1] }, .{ px, py }, .{ s0[0], py } }) catch {};
+                return;
+            }
             const l = a.lasso_pts.items[a.lasso_pts.items.len - 1];
             if (@abs(px - l[0]) + @abs(py - l[1]) >= 2) a.lasso_pts.append(a.gpa, .{ px, py }) catch {};
         },

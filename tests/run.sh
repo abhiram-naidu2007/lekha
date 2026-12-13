@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mode=${1:-Debug}
+export LEKHA_AUDIO_FAKE=1
 nice zig build -Doptimize="$mode"
 fail=0
 htr=${LEKHA_HTR:-${XDG_DATA_HOME:-$HOME/.local/share}/lekha/htr.bin}

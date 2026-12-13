@@ -143,6 +143,7 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
         if (a.ring != null) a.drawRing();
     }
     if (a.tablet) a.drawTabletExit() else if (!a.capture) a.drawHeadButtons();
+    a.drawAudio();
     if (!a.graph_on and a.find != null) a.drawFindBar();
     a.slashSync();
     if (a.menu != null) a.drawMenu();

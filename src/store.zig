@@ -559,6 +559,14 @@ pub const Store = struct {
             try d.blocks.append(gpa, b);
         };
         if (d.blocks.items.len == 0) try d.blocks.append(gpa, .{ .id = sys.newId() });
+        if (obj.get("recordings")) |rs| if (rs == .array) for (rs.array.items) |rv| {
+            if (rv != .object) continue;
+            const ro = rv.object;
+            const rid = hexId(ro.get("id")) orelse continue;
+            const rt = if (ro.get("t")) |x| (if (x == .integer) x.integer else 0) else 0;
+            const rms = if (ro.get("ms")) |x| (if (x == .integer) x.integer else 0) else 0;
+            try d.recordings.append(gpa, .{ .id = rid, .t = rt, .ms = @intCast(std.math.clamp(rms, 0, 1 << 40)) });
+        };
         if (obj.get("strokes")) |ss| if (ss == .array) for (ss.array.items) |sv| {
             if (sv != .object) continue;
             const so = sv.object;
@@ -574,6 +582,9 @@ pub const Store = struct {
                 .y = num(so.get("y")),
                 .width = std.math.clamp(num(so.get("width")), 0.3, 60),
                 .points = pts,
+            };
+            if (so.get("fill")) |fv| if (fv == .bool) {
+                st.fill = fv.bool;
             };
             if (so.get("line")) |lv| if (lv == .string) {
                 st.dash = if (std.mem.eql(u8, lv.string, "dashed")) 1 else if (std.mem.eql(u8, lv.string, "dotted")) 2 else 0;
@@ -661,6 +672,7 @@ pub const Store = struct {
             const inv = 1 / d.ink_scale;
             try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, ", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
             if (s.t0 != 0) try w.fmt("\"t\": {d}, \"ms\": {d}, ", .{ s.t0, s.ms });
+            if (s.fill) try w.raw("\"fill\": true, ");
             if (s.dash != 0) try w.raw(if (s.dash == 1) "\"line\": \"dashed\", " else "\"line\": \"dotted\", ");
             if (ink.hasTimes(s.points)) {
                 const traw = try ink.encodeTimes(gpa, s.points);
@@ -686,6 +698,10 @@ pub const Store = struct {
             _ = std.base64.standard.Encoder.encode(enc, raw);
             try w.raw(enc);
             try w.raw("\"}");
+        }
+        if (d.recordings.items.len > 0) {
+            try w.raw("\n  ],\n  \"recordings\": [");
+            for (d.recordings.items, 0..) |rc, ri| try w.fmt("{s}\n    {{\"id\": \"{x:0>16}\", \"t\": {d}, \"ms\": {d}}}", .{ if (ri == 0) "" else ",", rc.id, rc.t, rc.ms });
         }
         try w.raw("\n  ]\n}\n");
         return o.toOwnedSlice(gpa);

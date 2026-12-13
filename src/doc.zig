@@ -107,6 +107,7 @@ pub const Stroke = struct {
     ms: u32 = 0,
     /// 0 solid, 1 dashed, 2 dotted
     dash: u8 = 0,
+    fill: bool = false,
     /// bounds of the points (relative to the origin), widened by the stroke radius
     bounds: gl.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     mesh: gl.Mesh = .{},
@@ -158,7 +159,10 @@ pub const Op = union(enum) {
 pub const St = u16;
 
 pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []St };
-pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0, dash: u8 = 0 };
+/// An audio recording kept with the note ("rec-<id>.opus" in its folder); t is when it began (wall ms).
+pub const Recording = struct { id: u64, t: i64, ms: u64 };
+
+pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0, dash: u8 = 0, fill: bool = false };
 
 pub const TxnKind = enum { typing, other };
 
@@ -202,6 +206,7 @@ pub const Doc = struct {
     /// where changes are recorded for replay (the open note's tape)
     tape: ?*tape_mod.Writer = null,
     ink_scale: f32 = 1,
+    recordings: std.ArrayList(Recording) = .empty,
 
     pub fn init(gpa: std.mem.Allocator) Doc {
         return .{ .gpa = gpa };
@@ -222,6 +227,7 @@ pub const Doc = struct {
             d.gpa.free(s.points);
         }
         d.strokes.deinit(d.gpa);
+        d.recordings.deinit(d.gpa);
         if (d.cur) |*t| freeTxn(d.gpa, t);
         for (d.undo.items) |*t| freeTxn(d.gpa, t);
         for (d.redo.items) |*t| freeTxn(d.gpa, t);
@@ -357,7 +363,7 @@ pub const Doc = struct {
             },
             .add_stroke => |s| {
                 const pts = d.gpa.dupe(Point, s.stroke.points) catch return;
-                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts, .t0 = s.stroke.t0, .ms = s.stroke.ms, .dash = s.stroke.dash };
+                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts, .t0 = s.stroke.t0, .ms = s.stroke.ms, .dash = s.stroke.dash, .fill = s.stroke.fill };
                 st.computeBounds();
                 d.strokes.append(d.gpa, st) catch d.gpa.free(pts);
                 d.ink_version += 1;
@@ -573,7 +579,7 @@ pub const Doc = struct {
     /// A stroke as data (its points borrowed).
     pub fn savedOf(d: *const Doc, i: usize) SavedStroke {
         const s = d.strokes.items[i];
-        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points, .t0 = s.t0, .ms = s.ms, .dash = s.dash };
+        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points, .t0 = s.t0, .ms = s.ms, .dash = s.dash, .fill = s.fill };
     }
 
     pub fn deleteStroke(d: *Doc, i: usize) !void {

@@ -67,6 +67,8 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (m.ctrl and !m.alt and (sym == c.XKB_KEY_minus or sym == c.XKB_KEY_KP_Subtract)) return a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2);
     if (m.ctrl and !m.alt and (sym == c.XKB_KEY_0 or sym == c.XKB_KEY_KP_0)) return a.setZoom(1, a.width / 2, a.height / 2);
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_T or sym == c.XKB_KEY_t)) return a.inkToText();
+    if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_A or sym == c.XKB_KEY_a)) return a.toggleRecord();
+    if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_O or sym == c.XKB_KEY_o)) return a.openQuick(.headings);
     if (m.ctrl and m.shift and !m.alt and a.tool == .lasso and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.diagramFromInk();
     if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
     if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);

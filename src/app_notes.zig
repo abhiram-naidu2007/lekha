@@ -242,6 +242,7 @@ pub fn saveNow(a: *App) void {
 }
 
 pub fn open(a: *App, index_in: usize) void {
+    a.stopAudio();
     a.exitReplay(false);
     var index = index_in;
     if (a.note) |cur| if (cur != index and !a.capture and a.noteIsEmpty()) {

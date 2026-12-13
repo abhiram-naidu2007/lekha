@@ -1,0 +1,20 @@
+# Audio (fake microphone in tests): record while writing, the note keeps the recording; Go to heading; ticked items move down
+type Rec\n
+key ctrl+shift+a
+expecttoast Recording
+sleepms 400
+key alt+p
+pen 400 200 450 230 500 200
+key ctrl+shift+a
+expecttoast Kept
+save
+expectfile Rec.lekha/note.json|"recordings"
+key alt+t
+key ctrl+End
+type # Part A\n
+type [] one\n
+type [x] two\n
+type three
+key ctrl+p
+type move ticked
+key Return
