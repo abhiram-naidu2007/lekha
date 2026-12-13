@@ -20,11 +20,11 @@ Maths works the way it does on most of the internet: type `$$ ` for a formula on
 
 Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you stop for a second, a small chip above your writing shows what it thinks you wrote, and tapping it swaps the ink for text. Lasso something and press Ctrl+Shift+T if you'd rather choose yourself. It does well with neat handwriting. Doctor's-prescription handwriting, less so. Search finds words in your handwriting too, even the ones you never converted.
 
-Lasso some ink to move it, scale it from a corner or turn it with the knob on top (hold Shift while dragging for a rectangle). Selected shapes can be filled in from `Ctrl+P`, and `Draw axes` lets you drag out x and y axes with arrows and tick marks. Draw a few boxes and arrows, lasso them and press Ctrl+Shift+D, and they become a proper flowchart with your handwriting as the labels. Drag in the thin strip at the left edge to make room in the middle of a page. Hold Alt to erase without switching tools, and Ctrl+click any ink to pick up its colour and pen, like the eyedropper in Procreate.
+Lasso some ink to move it, scale it from a corner or turn it with the knob on top (hold Shift while dragging for a rectangle). Selected shapes can be filled in from `Ctrl+P`, and `Draw axes` lets you drag out x and y axes with arrows and tick marks. Drawing layers let you add, hide, switch, merge and delete layers (saved with the note and preserved in `.xopp`), floating 2D text boxes can be dragged and resized anywhere on the canvas, and reusable ink stamps live in the Stickers & Elements panel. Draw a few boxes and arrows, lasso them and press Ctrl+Shift+D, and they become a proper flowchart with your handwriting as the labels. Drag in the thin strip at the left edge to make room in the middle of a page. Hold Alt to erase without switching tools, and Ctrl+click any ink to pick up its colour and pen, like the eyedropper in Procreate.
 
 Press `Ctrl+Shift+A` or click the mic button in the header to record audio alongside the note. Recordings save next to the note as `.opus` files. During playback, ink you wrote later stays faint and fills in as the audio reaches it, and tapping a stroke in text mode jumps straight to when you wrote it. Recordings can be scrubbed, switched or deleted right from the playback bar.
 
-Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides. You can select, copy, highlight and search (`Ctrl+F`) the text right on those PDF pages, and when you export the note back to PDF, the imported PDF pages stay vector rather than turning into bitmaps. Xournal++ files open and export too. When you're done, any note exports as a PDF with real text you can select (filled shapes stay filled), or prints. F5 makes the note fill the screen with a laser pointer, for when you have to explain it to someone.
+Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides. You can select, copy, highlight and search (`Ctrl+F`) the text right on those PDF pages, follow internal or web links inside the PDF, fill out interactive PDF form fields, browse its outline bookmarks and page thumbnails (with page duplicate, reorder and delete in Separate A4 pages mode), and when you export the note back to PDF, the imported PDF pages stay vector rather than turning into bitmaps. Xournal++ files open and export too (including layers). When you're done, any note exports as a PDF with real text you can select (filled shapes stay filled), or prints. F5 makes the note fill the screen with a laser pointer, for when you have to explain it to someone.
 
 Charts and diagrams are written as a few lines of plain text and drawn while you type, a bit like Mermaid. Flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards and export any of it as a PNG or SVG.
 
@@ -49,7 +49,7 @@ It isn't all good news. About 44 MB of that memory is a library the Intel graphi
 
 ## Installing
 
-You'll need Zig 0.17.1 and the usual desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU. PDF export loads `libcairo2` at runtime, and audio recording and playback load `libopus`, `libogg` and PulseAudio or PipeWire at runtime.
+You'll need Zig 0.17.1 and the usual desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU. PDF export loads `libcairo2` at runtime, audio recording and playback load `libopus`, `libogg` and PulseAudio or PipeWire at runtime, and optional `pdflatex` or `typst` binaries are used if you ask to render a block externally.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix ~/.local
@@ -72,9 +72,9 @@ Each test is a short script in `tests/` that types, clicks and draws in an invis
 
 ## What it can't do yet
 
-Handwriting recognition only knows English and gets about one character in sixteen wrong. There are no layers yet, and since it's a project I work on in my spare time, the note format might still change.
+Handwriting recognition only knows English and gets about one character in sixteen wrong. Notes stay local in folders (`~/Documents/Notes` — there is no built-in cloud sync or iPad app), and the app is Linux Wayland-only. Since it's a project I work on in my spare time, the note format might still change.
 
-I'd also love to say it's been tested with lots of tablets. So far the pen side has only met a mouse and my test scripts, because the tablet is still on its way.
+I'd also love to say it's been tested with lots of tablets and trackpads. So far the pen and pan side has mostly met a mouse and headless test scripts, because real tablet hardware testing is still limited.
 
 ## Thanks
 

@@ -109,6 +109,7 @@ pub const Stroke = struct {
     /// 0 solid, 1 dashed, 2 dotted
     dash: u8 = 0,
     fill: bool = false,
+    layer: u8 = 0,
     /// bounds of the points (relative to the origin), widened by the stroke radius
     bounds: gl.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     mesh: gl.Mesh = .{},
@@ -155,6 +156,19 @@ pub const Op = union(enum) {
     del_stroke: struct { stroke: SavedStroke },
     /// re-pin a stroke (when its block goes away)
     pin: struct { id: u64, old_block: u64, old_x: f32, old_y: f32, new_block: u64, new_x: f32, new_y: f32 },
+    add_box: struct { box: NoteBox },
+    del_box: struct { box: NoteBox },
+};
+
+pub const NoteBox = struct {
+    id: u64,
+    block: u64,
+    x: f32,
+    y: f32,
+    w: f32,
+    text: []u8,
+    color: theme.Ink = .ink,
+    bg: u8 = 0,
 };
 
 pub const St = u16;
@@ -163,7 +177,9 @@ pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []St };
 /// An audio recording kept with the note ("rec-<id>.opus" in its folder); t is when it began (wall ms).
 pub const Recording = struct { id: u64, t: i64, ms: u64 };
 
-pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0, dash: u8 = 0, fill: bool = false };
+pub const Layer = struct { name: []u8, visible: bool = true };
+
+pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0, dash: u8 = 0, fill: bool = false, layer: u8 = 0 };
 
 pub const TxnKind = enum { typing, other };
 
@@ -208,6 +224,9 @@ pub const Doc = struct {
     tape: ?*tape_mod.Writer = null,
     ink_scale: f32 = 1,
     recordings: std.ArrayList(Recording) = .empty,
+    layers: std.ArrayList(Layer) = .empty,
+    boxes: std.ArrayList(NoteBox) = .empty,
+    active_layer: u8 = 0,
 
     pub fn init(gpa: std.mem.Allocator) Doc {
         return .{ .gpa = gpa };
@@ -229,6 +248,10 @@ pub const Doc = struct {
         }
         d.strokes.deinit(d.gpa);
         d.recordings.deinit(d.gpa);
+        for (d.boxes.items) |bx| d.gpa.free(bx.text);
+        d.boxes.deinit(d.gpa);
+        for (d.layers.items) |ly| d.gpa.free(ly.name);
+        d.layers.deinit(d.gpa);
         if (d.cur) |*t| freeTxn(d.gpa, t);
         for (d.undo.items) |*t| freeTxn(d.gpa, t);
         for (d.redo.items) |*t| freeTxn(d.gpa, t);
@@ -255,6 +278,11 @@ pub const Doc = struct {
 
     pub fn strokeIndex(d: *const Doc, id: u64) ?usize {
         for (d.strokes.items, 0..) |s, i| if (s.id == id) return i;
+        return null;
+    }
+
+    pub fn boxIndex(d: *const Doc, id: u64) ?usize {
+        for (d.boxes.items, 0..) |bx, i| if (bx.id == id) return i;
         return null;
     }
 
@@ -331,6 +359,8 @@ pub const Doc = struct {
             .add_stroke => |s| .{ .del_stroke = .{ .stroke = s.stroke } },
             .del_stroke => |s| .{ .add_stroke = .{ .stroke = s.stroke } },
             .pin => |p| .{ .pin = .{ .id = p.id, .old_block = p.new_block, .old_x = p.new_x, .old_y = p.new_y, .new_block = p.old_block, .new_x = p.old_x, .new_y = p.old_y } },
+            .add_box => |b| .{ .del_box = .{ .box = b.box } },
+            .del_box => |b| .{ .add_box = .{ .box = b.box } },
         };
     }
 
@@ -364,7 +394,7 @@ pub const Doc = struct {
             },
             .add_stroke => |s| {
                 const pts = d.gpa.dupe(Point, s.stroke.points) catch return;
-                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts, .t0 = s.stroke.t0, .ms = s.stroke.ms, .dash = s.stroke.dash, .fill = s.stroke.fill };
+                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts, .t0 = s.stroke.t0, .ms = s.stroke.ms, .dash = s.stroke.dash, .fill = s.stroke.fill, .layer = s.stroke.layer };
                 st.computeBounds();
                 d.strokes.append(d.gpa, st) catch d.gpa.free(pts);
                 d.ink_version += 1;
@@ -381,6 +411,19 @@ pub const Doc = struct {
                 d.strokes.items[i].block = p.new_block;
                 d.strokes.items[i].x = p.new_x;
                 d.strokes.items[i].y = p.new_y;
+                d.ink_version += 1;
+            },
+            .add_box => |bx| {
+                const txt = d.gpa.dupe(u8, bx.box.text) catch return;
+                var nb = bx.box;
+                nb.text = txt;
+                d.boxes.append(d.gpa, nb) catch d.gpa.free(txt);
+                d.ink_version += 1;
+            },
+            .del_box => |bx| {
+                const i = d.boxIndex(bx.box.id) orelse return;
+                const rem = d.boxes.orderedRemove(i);
+                d.gpa.free(rem.text);
                 d.ink_version += 1;
             },
         }
@@ -414,6 +457,12 @@ pub const Doc = struct {
             try d.deleteStroke(i);
         }
         for (src.strokes.items, 0..) |_, si| try d.addStroke(src.savedOf(si));
+        var bi = d.boxes.items.len;
+        while (bi > 0) {
+            bi -= 1;
+            try d.deleteBox(bi);
+        }
+        for (src.boxes.items) |bx| try d.addBox(bx);
     }
 
     fn apply(d: *Doc, op: Op) void {
@@ -501,6 +550,20 @@ pub const Doc = struct {
         for (d.strokes.items) |s| {
             if (s.block == id) d.apply(.{ .pin = .{ .id = s.id, .old_block = s.block, .old_x = s.x, .old_y = s.y, .new_block = to, .new_x = s.x, .new_y = s.y + dy } });
         }
+        var bxi: usize = d.boxes.items.len;
+        while (bxi > 0) {
+            bxi -= 1;
+            const bx = d.boxes.items[bxi];
+            if (bx.block == id) {
+                var moved = bx;
+                moved.block = to;
+                moved.y += dy;
+                moved.text = try d.gpa.dupe(u8, bx.text);
+                defer d.gpa.free(moved.text);
+                try d.deleteBox(bxi);
+                try d.addBox(moved);
+            }
+        }
         d.apply(.{ .remove = .{ .index = bi, .block = try d.save(&d.blocks.items[bi]) } });
     }
 
@@ -550,9 +613,24 @@ pub const Doc = struct {
             s.computeBounds();
             s.mesh_dirty = true;
         }
+        for (d.boxes.items) |*bx| {
+            bx.x *= k;
+            bx.y *= k;
+            bx.w *= k;
+        }
         for ([_]*std.ArrayList(Txn){ &d.undo, &d.redo }) |list| for (list.items) |*t| for (t.ops.items) |*op| switch (op.*) {
             .add_stroke => |*a| scaleSaved(&a.stroke, k),
             .del_stroke => |*a| scaleSaved(&a.stroke, k),
+            .add_box => |*bx| {
+                bx.box.x *= k;
+                bx.box.y *= k;
+                bx.box.w *= k;
+            },
+            .del_box => |*bx| {
+                bx.box.x *= k;
+                bx.box.y *= k;
+                bx.box.w *= k;
+            },
             .pin => |*p| {
                 p.old_x *= k;
                 p.old_y *= k;
@@ -580,13 +658,99 @@ pub const Doc = struct {
     /// A stroke as data (its points borrowed).
     pub fn savedOf(d: *const Doc, i: usize) SavedStroke {
         const s = d.strokes.items[i];
-        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points, .t0 = s.t0, .ms = s.ms, .dash = s.dash, .fill = s.fill };
+        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points, .t0 = s.t0, .ms = s.ms, .dash = s.dash, .fill = s.fill, .layer = s.layer };
+    }
+
+    pub fn layerCount(d: *const Doc) usize {
+        return @max(1, d.layers.items.len);
+    }
+
+    pub fn layerVisible(d: *const Doc, idx: u8) bool {
+        if (idx >= d.layers.items.len) return true;
+        return d.layers.items[idx].visible;
+    }
+
+    pub fn layerName(d: *const Doc, idx: u8) []const u8 {
+        if (idx < d.layers.items.len and d.layers.items[idx].name.len > 0) return d.layers.items[idx].name;
+        return "Layer 1";
+    }
+
+    pub fn ensureLayers(d: *Doc) !void {
+        if (d.layers.items.len == 0) try d.layers.append(d.gpa, .{ .name = try d.gpa.dupe(u8, "Layer 1"), .visible = true });
+    }
+
+    pub fn addLayer(d: *Doc, name: []const u8) !u8 {
+        try d.ensureLayers();
+        if (d.layers.items.len >= 32) return @intCast(d.layers.items.len - 1);
+        var buf: [32]u8 = undefined;
+        const label = if (name.len > 0) name else std.fmt.bufPrint(&buf, "Layer {d}", .{d.layers.items.len + 1}) catch "Layer";
+        try d.layers.append(d.gpa, .{ .name = try d.gpa.dupe(u8, label), .visible = true });
+        d.active_layer = @intCast(d.layers.items.len - 1);
+        d.version += 1;
+        return d.active_layer;
+    }
+
+    pub fn mergeLayerDown(d: *Doc, idx: u8) !void {
+        if (idx == 0 or idx >= d.layers.items.len) return;
+        const target = idx - 1;
+        var si: usize = d.strokes.items.len;
+        while (si > 0) {
+            si -= 1;
+            const s = d.strokes.items[si];
+            if (s.layer == idx or s.layer > idx) {
+                var sv = d.savedOf(si);
+                sv.points = try d.gpa.dupe(Point, sv.points);
+                defer d.gpa.free(sv.points);
+                sv.layer = if (s.layer == idx) target else s.layer - 1;
+                try d.deleteStroke(si);
+                try d.addStroke(sv);
+            }
+        }
+        const rem = d.layers.orderedRemove(idx);
+        d.gpa.free(rem.name);
+        if (d.active_layer >= d.layers.items.len) d.active_layer = @intCast(d.layers.items.len - 1);
+        d.version += 1;
+    }
+
+    pub fn deleteLayer(d: *Doc, idx: u8) !void {
+        if (d.layers.items.len <= 1 or idx >= d.layers.items.len) return;
+        var si: usize = d.strokes.items.len;
+        while (si > 0) {
+            si -= 1;
+            const s = d.strokes.items[si];
+            if (s.layer == idx) {
+                try d.deleteStroke(si);
+            } else if (s.layer > idx) {
+                var sv = d.savedOf(si);
+                sv.points = try d.gpa.dupe(Point, sv.points);
+                defer d.gpa.free(sv.points);
+                sv.layer -= 1;
+                try d.deleteStroke(si);
+                try d.addStroke(sv);
+            }
+        }
+        const rem = d.layers.orderedRemove(idx);
+        d.gpa.free(rem.name);
+        if (d.active_layer >= d.layers.items.len) d.active_layer = @intCast(d.layers.items.len - 1);
+        d.version += 1;
     }
 
     pub fn deleteStroke(d: *Doc, i: usize) !void {
         var sv = d.savedOf(i);
         sv.points = try d.gpa.dupe(Point, sv.points);
         d.apply(.{ .del_stroke = .{ .stroke = sv } });
+    }
+
+    pub fn addBox(d: *Doc, bx: NoteBox) !void {
+        var copy = bx;
+        copy.text = try d.gpa.dupe(u8, bx.text);
+        d.apply(.{ .add_box = .{ .box = copy } });
+    }
+
+    pub fn deleteBox(d: *Doc, i: usize) !void {
+        var copy = d.boxes.items[i];
+        copy.text = try d.gpa.dupe(u8, copy.text);
+        d.apply(.{ .del_box = .{ .box = copy } });
     }
 
     // ------------------------------------------------------------ queries
@@ -643,6 +807,8 @@ fn freeOp(gpa: std.mem.Allocator, op: Op) void {
         },
         .add_stroke => |s| gpa.free(s.stroke.points),
         .del_stroke => |s| gpa.free(s.stroke.points),
+        .add_box => |bx| gpa.free(bx.box.text),
+        .del_box => |bx| gpa.free(bx.box.text),
         .attrs, .pin => {},
     }
 }

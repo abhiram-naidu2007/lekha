@@ -635,6 +635,24 @@ pub fn run(a: *App, cmd: Cmd) void {
         .print => a.printNote(),
         .ink_front => a.restackInk(true),
         .ink_back => a.restackInk(false),
+        .layers => a.openPanel(.layers),
+        .layer_add => a.layerAdd(),
+        .layer_next => a.layerNext(),
+        .layer_merge => a.layerMergeDown(),
+        .pages_panel => {
+            a.refreshBookmarks();
+            a.openPanel(.pages);
+        },
+        .stickers => {
+            a.reloadStickers();
+            a.openPanel(.stickers);
+        },
+        .save_sticker => a.saveSelectionSticker(),
+        .add_box => a.addFloatBox(null, null),
+        .box_bg => a.cycleBoxBg(),
+        .box_delete => a.deleteActiveBox(),
+        .render_latex => a.renderTexBlock(false),
+        .render_typst => a.renderTexBlock(true),
         .trash_empty => a.emptyTrash(),
         .laser => {
             a.laser = !a.laser;
@@ -827,6 +845,11 @@ pub fn markdown(a: *App) ![]u8 {
         try out.append(a.gpa, '\n');
     }
     if (in_code) try out.appendSlice(a.gpa, "```\n");
+    for (a.d.boxes.items) |bx| if (bx.text.len > 0) {
+        try out.append(a.gpa, '\n');
+        try out.appendSlice(a.gpa, bx.text);
+        try out.append(a.gpa, '\n');
+    };
     return out.toOwnedSlice(a.gpa);
 }
 

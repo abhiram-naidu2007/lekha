@@ -13,7 +13,7 @@ for f in tests/*.lks; do
     case $f in tests/spell*) [ -f /usr/share/hunspell/en_US.dic ] || { echo "$f: skipped, no hunspell dictionary"; continue; } ;; esac
     case $f in tests/audio*) /sbin/ldconfig -p 2>/dev/null | grep -q 'libopus\.so\.0' || { echo "$f: skipped, no libopus"; continue; } ;; esac
     t=$(mktemp -d)
-    out=$(LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
+    out=$(XDG_CONFIG_HOME="$t/.cfg" LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
     if [ -n "$out" ]; then echo "$f: $out"; fail=1; fi
     rm -rf "$t"
 done

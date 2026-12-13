@@ -273,6 +273,11 @@ pub fn open(a: *App, index_in: usize) void {
     a.scroll_x = 0;
     a.scroll_x_target = 0;
     a.clearPdfSel();
+    a.active_box = 0;
+    a.page.active_box = 0;
+    a.pdf_form_focus = false;
+    _ = app.pdf_mod.commitForm();
+    a.refreshBookmarks();
     const last: u32 = @intCast(a.d.blocks.items.len - 1);
     a.sel = doc.Sel.caret(.{ .block = last, .off = a.d.blocks.items[last].len() });
     a.goal_x = null;
@@ -291,7 +296,7 @@ pub fn open(a: *App, index_in: usize) void {
 }
 
 pub fn noteIsEmpty(a: *const App) bool {
-    if (a.note == null or a.d.strokes.items.len > 0 or a.d.recordings.items.len > 0 or a.d.blocks.items.len > 2) return false;
+    if (a.note == null or a.d.strokes.items.len > 0 or a.d.boxes.items.len > 0 or a.d.recordings.items.len > 0 or a.d.blocks.items.len > 2) return false;
     for (a.d.blocks.items) |b| if (b.text.items.len > 0 or b.attrs.kind == .image or b.attrs.kind == .chart or b.attrs.kind == .table or b.attrs.kind == .page_break) return false;
     return true;
 }
@@ -330,6 +335,11 @@ pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
     a.scroll_x = 0;
     a.scroll_x_target = 0;
     a.clearPdfSel();
+    a.active_box = 0;
+    a.page.active_box = 0;
+    a.pdf_form_focus = false;
+    _ = app.pdf_mod.commitForm();
+    a.refreshBookmarks();
     a.sel = .{};
     a.tool = .text;
     a.search.clear();

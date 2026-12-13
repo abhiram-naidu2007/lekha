@@ -450,9 +450,30 @@ pub fn drawEmptyHint(a: *App) void {
 
 // ---- Help and Settings
 
-pub const Panel = enum { none, help, settings };
+pub const Panel = enum { none, help, settings, layers, pages, stickers };
 
-pub const PanelAct = union(enum) { cmd: Cmd, close, search, set: [2]u8 };
+pub const PanelAct = union(enum) {
+    cmd: Cmd,
+    close,
+    search,
+    set: [2]u8,
+    layer_sel: u8,
+    layer_vis: u8,
+    layer_del: u8,
+    layer_add_btn,
+    layer_merge_btn,
+    sheet_jump: usize,
+    sheet_up: usize,
+    sheet_dn: usize,
+    sheet_dup: usize,
+    sheet_del: usize,
+    add_page_btn,
+    toggle_paged_btn,
+    bm_jump: usize,
+    sticker_add: usize,
+    sticker_del: usize,
+    save_sticker_btn,
+};
 
 pub const PanelHit = struct { rc: Rect, act: PanelAct };
 
@@ -546,6 +567,45 @@ pub fn panelPress(a: *App, x: f32, y: f32) void {
         .close => return a.closePanel(),
         .search => return,
         .set => |sv| return a.setSetting(sv[0], sv[1]),
+        .layer_sel => |idx| return a.layerSelect(idx),
+        .layer_vis => |idx| return a.layerToggleVisible(idx),
+        .layer_del => |idx| return a.layerDelete(idx),
+        .layer_add_btn => return a.layerAdd(),
+        .layer_merge_btn => return a.layerMergeDown(),
+        .sheet_jump => |si| {
+            a.closePanel();
+            a.jumpToSheet(si);
+            return;
+        },
+        .sheet_up => |si| return a.moveSheet(si, -1),
+        .sheet_dn => |si| return a.moveSheet(si, 1),
+        .sheet_dup => |si| return a.duplicateSheet(si),
+        .sheet_del => |si| return a.deleteSheet(si),
+        .add_page_btn => {
+            a.closePanel();
+            a.addPage();
+            return;
+        },
+        .toggle_paged_btn => {
+            a.cfg.canvas = if (a.cfg.canvas == .pages) .continuous else .pages;
+            a.applySettings(true);
+            return;
+        },
+        .bm_jump => |bi| {
+            if (bi < a.pdf_bms.items.len and a.pdf_bms.items[bi].page >= 0) {
+                const bm = a.pdf_bms.items[bi];
+                a.closePanel();
+                a.jumpToPdfPage(bm.media, @intCast(bm.page));
+            }
+            return;
+        },
+        .sticker_add => |si| {
+            a.closePanel();
+            a.insertSticker(si);
+            return;
+        },
+        .sticker_del => |si| return a.deleteSticker(si),
+        .save_sticker_btn => return a.saveSelectionSticker(),
     };
 }
 
@@ -612,7 +672,15 @@ pub fn drawPanel(a: *App) void {
     r.border(pr, th.mantle, th.surface2.alpha(0.7), 1, a.u(14));
     const f_semi = a.fonts.fileForWeight(.sans, .semibold);
     const f_reg = a.fonts.fileForWeight(.sans, .regular);
-    _ = a.text(if (a.panel == .help) "Help" else "Settings", pr.x + a.u(22), pr.y + a.u(36), f_semi, a.u(17), th.fg, null);
+    const heading: []const u8 = switch (a.panel) {
+        .help => "Help",
+        .settings => "Settings",
+        .layers => "Layers",
+        .pages => "Pages & PDF Outline",
+        .stickers => "Stickers & Elements",
+        .none => "",
+    };
+    _ = a.text(heading, pr.x + a.u(22), pr.y + a.u(36), f_semi, a.u(17), th.fg, null);
     // close
     const cl: Rect = .{ .x = pr.x + pr.w - a.u(42), .y = pr.y + a.u(15), .w = a.u(28), .h = a.u(28) };
     if (a.hover(cl)) r.rectR(cl, th.surface1, cl.w / 2);
@@ -641,13 +709,33 @@ pub fn drawPanel(a: *App) void {
         a.panelHit(sf, .search);
     }
     r.clip(body);
-    const total = if (a.panel == .help) a.drawHelpBody(body) else a.drawSettingsBody(body);
+    const total = switch (a.panel) {
+        .help => a.drawHelpBody(body),
+        .settings => a.drawSettingsBody(body),
+        .layers => drawLayersBody(a, body),
+        .pages => drawPagesBody(a, body),
+        .stickers => drawStickersBody(a, body),
+        .none => 0,
+    };
     r.clip(null);
     a.panel_max = @max(0, total - body.h);
     a.panel_scroll = @min(a.panel_scroll, a.panel_max);
-    // footer
     const fy = body.y + body.h;
-    if (a.panel == .help) {
+    if (a.panel == .layers) {
+        drawFooterBtns(a, pr, fy, foot_h, &.{
+            .{ .name = "+ Add layer", .act = .layer_add_btn },
+            .{ .name = "Merge down", .act = .layer_merge_btn },
+        });
+    } else if (a.panel == .pages) {
+        drawFooterBtns(a, pr, fy, foot_h, &.{
+            .{ .name = "+ New page", .act = .add_page_btn },
+            .{ .name = if (a.cfg.canvas == .pages) "Continuous mode" else "Separate A4 pages", .act = .toggle_paged_btn },
+        });
+    } else if (a.panel == .stickers) {
+        drawFooterBtns(a, pr, fy, foot_h, &.{
+            .{ .name = "Save lassoed ink as sticker", .act = .save_sticker_btn },
+        });
+    } else if (a.panel == .help) {
         const btns = [_]struct { name: []const u8, cmd: Cmd }{
             .{ .name = "Welcome tour", .cmd = .welcome },
             .{ .name = "All commands   Ctrl P", .cmd = .commands },
@@ -830,4 +918,259 @@ pub fn openWelcome(a: *App) void {
     d.commit(.{});
     d.forgetHistory();
     _ = a.adoptNew(d, "");
+}
+
+const FootBtn = struct { name: []const u8, act: PanelAct };
+
+fn drawFooterBtns(a: *App, pr: Rect, fy: f32, foot_h: f32, btns: []const FootBtn) void {
+    const r = a.r;
+    const th = &a.th;
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    var x = pr.x + a.u(16);
+    const bs = a.u(11.5);
+    for (btns) |bt| {
+        const w = a.textW(bt.name, f_reg, bs) + a.u(24);
+        const rc: Rect = .{ .x = x, .y = fy + (foot_h - a.u(30)) / 2, .w = w, .h = a.u(30) };
+        r.rectR(rc, if (a.hover(rc)) th.surface2 else th.surface1, rc.h / 2);
+        _ = a.text(bt.name, rc.x + a.u(12), rc.y + rc.h / 2 + bs * 0.36, f_reg, bs, th.fg, null);
+        a.panelHit(rc, bt.act);
+        x += w + a.u(8);
+    }
+}
+
+fn drawLayersBody(a: *App, body: Rect) f32 {
+    const r = a.r;
+    const th = &a.th;
+    const f_med = a.fonts.fileForWeight(.sans, .medium);
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    const y0 = body.y + a.u(10) - a.panel_scroll;
+    var y = y0;
+    const lc = a.d.layerCount();
+    var li: usize = lc;
+    while (li > 0) {
+        li -= 1;
+        const idx: u8 = @intCast(li);
+        const act = a.d.active_layer == idx;
+        const vis = a.d.layerVisible(idx);
+        const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(44) };
+        if (row.y + row.h > body.y and row.y < body.y + body.h) {
+            r.border(row, if (act) th.surface1.alpha(0.95) else th.surface.alpha(0.5), if (act) th.ink(.accent).alpha(0.8) else th.surface1, 1, a.u(8));
+            const dot: Rect = .{ .x = row.x + a.u(14), .y = row.y + (row.h - a.u(10)) / 2, .w = a.u(10), .h = a.u(10) };
+            r.rect(dot.x, dot.y, dot.w, dot.h, if (act) th.ink(.accent) else th.surface2, dot.w / 2);
+            var cnt: usize = 0;
+            for (a.d.strokes.items) |s| if (s.layer == idx or (idx == 0 and s.layer >= lc)) {
+                cnt += 1;
+            };
+            var cb: [32]u8 = undefined;
+            const cs = std.fmt.bufPrint(&cb, "{d} stroke{s}", .{ cnt, if (cnt == 1) "" else "s" }) catch "";
+            _ = a.text(a.d.layerName(idx), row.x + a.u(34), row.y + row.h / 2 + a.u(12.5) * 0.36, f_med, a.u(12.5), if (vis) th.fg else th.dim, row.w * 0.45);
+            const csz = a.u(10.5);
+            const cw = a.textW(cs, f_reg, csz);
+            var rx = row.x + row.w - a.u(12);
+            if (lc > 1) {
+                const del_rc: Rect = .{ .x = rx - a.u(52), .y = row.y + a.u(9), .w = a.u(52), .h = a.u(26) };
+                r.rectR(del_rc, if (a.hover(del_rc)) th.ink(.red).alpha(0.22) else th.surface1, a.u(6));
+                const ds = "Delete";
+                const dw = a.textW(ds, f_reg, a.u(11));
+                _ = a.text(ds, del_rc.x + (del_rc.w - dw) / 2, del_rc.y + del_rc.h / 2 + a.u(11) * 0.36, f_reg, a.u(11), th.ink(.red), null);
+                a.panelHit(del_rc, .{ .layer_del = idx });
+                rx = del_rc.x - a.u(8);
+            }
+            const vis_rc: Rect = .{ .x = rx - a.u(58), .y = row.y + a.u(9), .w = a.u(58), .h = a.u(26) };
+            r.rectR(vis_rc, if (vis) th.ink(.accent).alpha(0.22) else th.surface1, a.u(6));
+            const vs = if (vis) "Shown" else "Hidden";
+            const vw = a.textW(vs, f_reg, a.u(11));
+            _ = a.text(vs, vis_rc.x + (vis_rc.w - vw) / 2, vis_rc.y + vis_rc.h / 2 + a.u(11) * 0.36, f_reg, a.u(11), if (vis) th.ink(.accent) else th.dim, null);
+            a.panelHit(vis_rc, .{ .layer_vis = idx });
+            _ = a.text(cs, vis_rc.x - cw - a.u(12), row.y + row.h / 2 + csz * 0.36, f_reg, csz, th.dim, null);
+            a.panelHit(.{ .x = row.x, .y = row.y, .w = vis_rc.x - row.x - a.u(4), .h = row.h }, .{ .layer_sel = idx });
+        }
+        y += a.u(52);
+    }
+    return y - y0 + a.u(10);
+}
+
+fn drawPagesBody(a: *App, body: Rect) f32 {
+    const r = a.r;
+    const th = &a.th;
+    const f_semi = a.fonts.fileForWeight(.sans, .semibold);
+    const f_med = a.fonts.fileForWeight(.sans, .medium);
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    const y0 = body.y + a.u(10) - a.panel_scroll;
+    var y = y0;
+    if (a.pdf_bms.items.len > 0) {
+        _ = a.text("PDF Outline", body.x + a.u(20), y + a.u(18), f_semi, a.u(11.5), th.ink(.accent), null);
+        y += a.u(26);
+        for (a.pdf_bms.items, 0..) |bm, bi| {
+            const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(28) };
+            if (row.y + row.h > body.y and row.y < body.y + body.h) {
+                if (a.hover(row) and body.contains(a.mx, a.my)) r.rectR(row, th.surface1.alpha(0.85), a.u(6));
+                const ind = @as(f32, @floatFromInt(@min(bm.depth, 5))) * a.u(14);
+                _ = a.text(bm.title, row.x + a.u(10) + ind, row.y + row.h / 2 + a.u(11.5) * 0.36, f_reg, a.u(11.5), th.fg, row.w - a.u(64) - ind);
+                if (bm.page >= 0) {
+                    var pb: [16]u8 = undefined;
+                    const ps = std.fmt.bufPrint(&pb, "p.{d}", .{bm.page + 1}) catch "";
+                    const pw = a.textW(ps, f_reg, a.u(10.5));
+                    _ = a.text(ps, row.x + row.w - pw - a.u(10), row.y + row.h / 2 + a.u(10.5) * 0.36, f_reg, a.u(10.5), th.dim, null);
+                }
+                a.panelHit(row, .{ .bm_jump = bi });
+            }
+            y += a.u(28);
+        }
+        y += a.u(10);
+    }
+    _ = a.text(if (a.cfg.canvas == .pages) "Pages" else "Note Content", body.x + a.u(20), y + a.u(18), f_semi, a.u(11.5), th.ink(.accent), null);
+    y += a.u(28);
+    if (a.cfg.canvas == .pages and a.page.sheets.items.len > 0) {
+        const probe = a.scroll + a.viewH() * 0.35;
+        for (a.page.sheets.items, 0..) |sh, si| {
+            const next_y = if (si + 1 < a.page.sheets.items.len) a.page.sheets.items[si + 1].y else std.math.inf(f32);
+            const cur = probe >= sh.y and probe < next_y;
+            const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(72) };
+            if (row.y + row.h > body.y and row.y < body.y + body.h) {
+                r.border(row, if (cur) th.surface1.alpha(0.9) else th.surface.alpha(0.55), if (cur) th.ink(.accent).alpha(0.85) else th.surface1, 1, a.u(8));
+                const thumb: Rect = .{ .x = row.x + a.u(10), .y = row.y + a.u(8), .w = a.u(40), .h = a.u(56) };
+                r.border(thumb, th.bg, th.surface2, 1, a.u(3));
+                var snip: []const u8 = "Blank page";
+                var is_pdf = false;
+                var blks: usize = 0;
+                if (a.sheetRange(si)) |rng| {
+                    blks = rng[1] - rng[0];
+                    for (a.d.blocks.items[rng[0]..rng[1]]) |b| {
+                        if (b.attrs.kind == .image and b.attrs.page > 0) {
+                            is_pdf = true;
+                            snip = "PDF page";
+                            break;
+                        }
+                        const t = std.mem.trim(u8, b.text.items, " \t\n");
+                        if (t.len > 0) {
+                            snip = t;
+                            break;
+                        }
+                    }
+                }
+                if (is_pdf) {
+                    r.rect(thumb.x + a.u(5), thumb.y + a.u(6), thumb.w - a.u(10), thumb.h - a.u(12), th.ink(.blue).alpha(0.25), a.u(2));
+                } else {
+                    for (0..3) |li| {
+                        const lw = if (li == 2) thumb.w * 0.45 else thumb.w - a.u(10);
+                        r.rect(thumb.x + a.u(5), thumb.y + a.u(10) + @as(f32, @floatFromInt(li)) * a.u(8), lw, a.u(2.5), th.dim.alpha(0.5), 0);
+                    }
+                }
+                var pb: [24]u8 = undefined;
+                const pstr = std.fmt.bufPrint(&pb, "Page {d}", .{si + 1}) catch "Page";
+                _ = a.text(pstr, thumb.x + thumb.w + a.u(12), row.y + a.u(26), f_med, a.u(12.5), th.fg, null);
+                _ = a.text(snip, thumb.x + thumb.w + a.u(12), row.y + a.u(46), f_reg, a.u(11), th.dim, row.w - a.u(250));
+                const bx0 = row.x + row.w - a.u(178);
+                const acts = [_]struct { lbl: []const u8, w: f32, act: PanelAct }{
+                    .{ .lbl = "Up", .w = a.u(32), .act = .{ .sheet_up = si } },
+                    .{ .lbl = "Dn", .w = a.u(32), .act = .{ .sheet_dn = si } },
+                    .{ .lbl = "Dup", .w = a.u(40), .act = .{ .sheet_dup = si } },
+                    .{ .lbl = "Del", .w = a.u(42), .act = .{ .sheet_del = si } },
+                };
+                var ax = bx0;
+                for (acts) |bt| {
+                    const br: Rect = .{ .x = ax, .y = row.y + a.u(23), .w = bt.w, .h = a.u(26) };
+                    r.rectR(br, if (a.hover(br)) th.surface2 else th.surface1, a.u(6));
+                    const btw = a.textW(bt.lbl, f_reg, a.u(10.5));
+                    _ = a.text(bt.lbl, br.x + (br.w - btw) / 2, br.y + br.h / 2 + a.u(10.5) * 0.36, f_reg, a.u(10.5), if (std.mem.eql(u8, bt.lbl, "Del")) th.ink(.red) else th.fg, null);
+                    a.panelHit(br, bt.act);
+                    ax += bt.w + a.u(6);
+                }
+                a.panelHit(.{ .x = row.x, .y = row.y, .w = bx0 - row.x - a.u(4), .h = row.h }, .{ .sheet_jump = si });
+            }
+            y += a.u(80);
+        }
+    } else {
+        var pg_n: usize = 0;
+        for (a.d.blocks.items, 0..) |b, bi| if (b.attrs.kind == .image and b.attrs.page > 0) {
+            pg_n += 1;
+            const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(32) };
+            if (row.y + row.h > body.y and row.y < body.y + body.h) {
+                if (a.hover(row)) r.rectR(row, th.surface1.alpha(0.85), a.u(6));
+                var lb: [32]u8 = undefined;
+                const s = std.fmt.bufPrint(&lb, "PDF Page {d}", .{b.attrs.page}) catch "PDF Page";
+                _ = a.text(s, row.x + a.u(12), row.y + row.h / 2 + a.u(11.5) * 0.36, f_reg, a.u(11.5), th.fg, null);
+                _ = bi;
+                a.panelHit(row, .{ .cmd = .canvas_pages });
+            }
+            y += a.u(34);
+        };
+        if (pg_n == 0) {
+            _ = a.text("Switch to Separate A4 pages to reorder, duplicate, and browse page thumbnails.", body.x + a.u(20), y + a.u(16), f_reg, a.u(11.5), th.dim, body.w - a.u(40));
+            y += a.u(36);
+        }
+    }
+    return y - y0 + a.u(10);
+}
+
+fn drawStickersBody(a: *App, body: Rect) f32 {
+    const r = a.r;
+    const th = &a.th;
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    const y0 = body.y + a.u(12) - a.panel_scroll;
+    const pad = a.u(14);
+    const cols: usize = 3;
+    const cw = (body.w - pad * @as(f32, @floatFromInt(cols + 1))) / @as(f32, @floatFromInt(cols));
+    const ch = a.u(116);
+    var verts: std.ArrayList([2]f32) = .empty;
+    defer verts.deinit(a.gpa);
+    for (a.stickers.items, 0..) |st, si| {
+        const col = si % cols;
+        const row = si / cols;
+        const card: Rect = .{
+            .x = body.x + pad + @as(f32, @floatFromInt(col)) * (cw + pad),
+            .y = y0 + @as(f32, @floatFromInt(row)) * (ch + pad),
+            .w = cw,
+            .h = ch,
+        };
+        if (card.y + card.h > body.y and card.y < body.y + body.h) {
+            r.border(card, if (a.hover(card)) th.surface1 else th.surface.alpha(0.6), th.surface2.alpha(0.8), 1, a.u(10));
+            const avail_w = card.w - a.u(24);
+            const avail_h = card.h - a.u(40);
+            const sc = @min(avail_w / @max(st.w, 1), avail_h / @max(st.h, 1));
+            const ox = card.x + (card.w - st.w * sc) / 2;
+            const oy = card.y + a.u(10) + (avail_h - st.h * sc) / 2;
+            for (st.strokes) |ss| {
+                const s_col = th.ink(ss.color);
+                if (ss.fill and ss.pts.len > 2) {
+                    var cx: f32 = 0;
+                    var cy: f32 = 0;
+                    for (ss.pts) |q| {
+                        cx += q[0];
+                        cy += q[1];
+                    }
+                    cx /= @floatFromInt(ss.pts.len);
+                    cy /= @floatFromInt(ss.pts.len);
+                    verts.clearRetainingCapacity();
+                    for (0..ss.pts.len) |k| {
+                        const q0 = ss.pts[k];
+                        const q1 = ss.pts[(k + 1) % ss.pts.len];
+                        verts.appendSlice(a.gpa, &.{ .{ ox + cx * sc, oy + cy * sc }, .{ ox + q0[0] * sc, oy + q0[1] * sc }, .{ ox + q1[0] * sc, oy + q1[1] * sc } }) catch break;
+                    }
+                    r.streamMesh(verts.items, 0, 0, 1, s_col.alpha(0.24), .solid);
+                }
+                if (ss.pts.len >= 2) {
+                    var pi: usize = 0;
+                    while (pi + 1 < ss.pts.len) : (pi += 1) {
+                        verts.clearRetainingCapacity();
+                        App.edgeQuad(&verts, a.gpa, .{ ox + ss.pts[pi][0] * sc, oy + ss.pts[pi][1] * sc }, .{ ox + ss.pts[pi + 1][0] * sc, oy + ss.pts[pi + 1][1] * sc }, @max(1.2, ss.width * sc * 0.7));
+                        r.streamMesh(verts.items, 0, 0, 1, s_col, .solid);
+                    }
+                }
+            }
+            const nsz = a.u(11);
+            const nw = @min(card.w - a.u(16), a.textW(st.name, f_reg, nsz));
+            _ = a.text(st.name, card.x + (card.w - nw) / 2, card.y + card.h - a.u(12), f_reg, nsz, th.subtext, card.w - a.u(16));
+            if (!st.builtin) {
+                const del_rc: Rect = .{ .x = card.x + card.w - a.u(22), .y = card.y + a.u(4), .w = a.u(18), .h = a.u(18) };
+                if (a.hover(del_rc)) r.rectR(del_rc, th.ink(.red).alpha(0.22), a.u(4));
+                _ = a.text("×", del_rc.x + a.u(4), del_rc.y + a.u(13), f_reg, a.u(12), th.ink(.red), null);
+                a.panelHit(del_rc, .{ .sticker_del = si });
+            }
+            a.panelHit(card, .{ .sticker_add = si });
+        }
+    }
+    const rows = (a.stickers.items.len + cols - 1) / cols;
+    return @as(f32, @floatFromInt(@max(1, rows))) * (ch + pad) + a.u(20);
 }

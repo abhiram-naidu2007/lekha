@@ -40,6 +40,8 @@ pub const graph_mod = @import("graph.zig");
 pub const chart_mod = @import("chart.zig");
 pub const diagram = @import("diagram.zig");
 pub const pdf_mod = @import("pdf.zig");
+pub const stickers_mod = @import("stickers.zig");
+const app_extras = @import("app_extras.zig");
 pub const htr = @import("htr.zig");
 pub const spell_mod = @import("spell.zig");
 pub const calc = @import("calc.zig");
@@ -200,6 +202,18 @@ pub const Cmd = enum {
     print,
     ink_front,
     ink_back,
+    layers,
+    layer_add,
+    layer_next,
+    layer_merge,
+    pages_panel,
+    stickers,
+    save_sticker,
+    add_box,
+    box_bg,
+    box_delete,
+    render_latex,
+    render_typst,
     trash_open,
     trash_empty,
     sort_edited,
@@ -340,6 +354,18 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .print, .name = "Print note", .keys = "" },
     .{ .cmd = .ink_front, .name = "Bring chosen ink to the front", .keys = "Ctrl ]" },
     .{ .cmd = .ink_back, .name = "Send chosen ink to the back", .keys = "Ctrl [" },
+    .{ .cmd = .layers, .name = "Layers: manage drawing layers", .keys = "" },
+    .{ .cmd = .layer_add, .name = "Layer: add a new layer", .keys = "" },
+    .{ .cmd = .layer_next, .name = "Layer: switch to next layer", .keys = "" },
+    .{ .cmd = .layer_merge, .name = "Layer: merge active layer down", .keys = "" },
+    .{ .cmd = .pages_panel, .name = "Pages & PDF Outline: thumbnails, reorder, bookmarks", .keys = "" },
+    .{ .cmd = .stickers, .name = "Stickers & Elements: insert reusable ink stamps", .keys = "" },
+    .{ .cmd = .save_sticker, .name = "Save lassoed ink as a sticker", .keys = "" },
+    .{ .cmd = .add_box, .name = "Add floating 2D text box", .keys = "" },
+    .{ .cmd = .box_bg, .name = "Floating text box: cycle colour tint", .keys = "" },
+    .{ .cmd = .box_delete, .name = "Floating text box: delete", .keys = "" },
+    .{ .cmd = .render_latex, .name = "Render LaTeX block via pdflatex", .keys = "" },
+    .{ .cmd = .render_typst, .name = "Render block via Typst", .keys = "" },
     .{ .cmd = .trash_open, .name = "Recently deleted: bring a note back", .keys = "" },
     .{ .cmd = .trash_empty, .name = "Empty the trash", .keys = "" },
     .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
@@ -413,6 +439,8 @@ pub const InkGrid = struct {
 
 pub const PdfHit = struct { block: u32, box: pdf_mod.TextBox };
 
+pub const PdfBm = struct { media: u64, title: []u8, page: i32, depth: u8 };
+
 pub const PdfSel = struct {
     block: u32,
     anchor: u32,
@@ -445,7 +473,7 @@ pub const TagCount = struct { name: []u8, count: u32 };
 
 pub const Clicked = struct { x: f32 = 0, y: f32 = 0, time: i64 = 0, count: u32 = 0 };
 
-pub const Drag = enum { none, select, pdf_select, ink, erase, lasso, move_ink, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, hthumb, pan, space, note, xform_ink, laser, shape_vertex };
+pub const Drag = enum { none, select, pdf_select, ink, erase, lasso, move_ink, move_box, resize_box, scroll_list, graph_node, graph_pan, scrub, dg_node, thumb, hthumb, pan, space, note, xform_ink, laser, shape_vertex };
 
 pub const ShapeEdit = struct {
     id: u64,
@@ -649,6 +677,14 @@ pub const App = struct {
     ink_pastes: i32 = 0,
     ink_clip_box: ?[2]f32 = null,
     ink_grid: ?InkGrid = null,
+    active_box: u64 = 0,
+    box_caret: u32 = 0,
+    box_drag_id: u64 = 0,
+    box_drag_off: [2]f32 = .{ 0, 0 },
+    box_drag_orig: ?doc.NoteBox = null,
+    pdf_form_focus: bool = false,
+    pdf_bms: std.ArrayList(PdfBm) = .empty,
+    stickers: std.ArrayList(stickers_mod.Sticker) = .empty,
 
     mx: f32 = 0,
     my: f32 = 0,
@@ -790,6 +826,11 @@ pub const App = struct {
         a.imgs.deinit();
         a.lasso_pts.deinit(a.gpa);
         a.ink_sel.deinit(a.gpa);
+        if (a.box_drag_orig) |bo| a.gpa.free(bo.text);
+        for (a.pdf_bms.items) |bm| a.gpa.free(bm.title);
+        a.pdf_bms.deinit(a.gpa);
+        stickers_mod.clear(a.gpa, &a.stickers);
+        a.stickers.deinit(a.gpa);
         a.clearInkClip();
         a.ink_clip.deinit(a.gpa);
         if (a.ink_grid) |*g| {
@@ -1448,7 +1489,12 @@ pub const App = struct {
             ctxAdd(&m, .{ .label = "Highlight", .act = .{ .cmd = .pdf_highlight } });
         } else if (on_page) {
             const p = a.toPage(x, y);
-            const pos = a.pg().hit(&a.d, p[0], p[1]);
+            if (a.boxAt(p[0], p[1])) |bh| {
+                a.active_box = a.d.boxes.items[bh.index].id;
+                ctxAdd(&m, .{ .label = "Cycle box tint", .act = .{ .cmd = .box_bg } });
+                ctxAdd(&m, .{ .label = "Delete text box", .act = .{ .cmd = .box_delete } });
+            } else {
+                const pos = a.pg().hit(&a.d, p[0], p[1]);
             if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
                 a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
                 ctxAdd(&m, .{ .label = "Export as PNG and SVG", .act = .{ .cmd = .export_chart } });
@@ -1482,6 +1528,7 @@ pub const App = struct {
                 ctxAdd(&m, .{ .label = if (a.tool == .pen) "Type" else "Write with the pen", .keys = if (a.tool == .pen) "Alt T" else "Alt P", .act = .{ .cmd = if (a.tool == .pen) .tool_text else .tool_pen }, .gap = true });
                 ctxAdd(&m, .{ .label = "Select ink", .keys = "Alt L", .act = .{ .cmd = .tool_lasso } });
                 ctxAdd(&m, .{ .label = "Import a PDF", .act = .{ .cmd = .import_pdf }, .gap = true });
+            }
             }
         } else return;
         ctxAdd(&m, .{ .label = "Undo", .keys = "Ctrl Z", .act = .{ .cmd = .undo }, .gap = true });
@@ -1800,6 +1847,8 @@ pub const App = struct {
         a.d.begin(a.sel, .other);
         var pts: std.ArrayList(doc.Point) = .empty;
         defer pts.deinit(a.gpa);
+        for (xf.layers.items) |ln| _ = a.d.addLayer(ln) catch {};
+        if (xf.layers.items.len > 0) a.d.active_layer = 0;
         for (xf.strokes.items) |s| {
             pts.clearRetainingCapacity();
             const ox = s.pts[0][0] * k;
@@ -1815,6 +1864,7 @@ pub const App = struct {
                 .width = std.math.clamp(s.width * k / (if (s.highlighter) @as(f32, 3.2) else 1), 0.6, 40),
                 .points = pts.items,
                 .t0 = s.ts,
+                .layer = s.layer,
             }) catch {};
         }
         a.sel = doc.Sel.caret(.{ .block = 0, .off = a.blk(0).len() });
@@ -3006,6 +3056,35 @@ pub const App = struct {
     pub const drawHelpBody = app_panels.drawHelpBody;
     pub const drawSettingsBody = app_panels.drawSettingsBody;
     pub const openWelcome = app_panels.openWelcome;
+    pub const refreshBookmarks = app_extras.refreshBookmarks;
+    pub const jumpToPdfPage = app_extras.jumpToPdfPage;
+    pub const jumpToSheet = app_extras.jumpToSheet;
+    pub const sheetRange = app_extras.sheetRange;
+    pub const duplicateSheet = app_extras.duplicateSheet;
+    pub const deleteSheet = app_extras.deleteSheet;
+    pub const moveSheet = app_extras.moveSheet;
+    pub const layerAdd = app_extras.layerAdd;
+    pub const layerSelect = app_extras.layerSelect;
+    pub const layerToggleVisible = app_extras.layerToggleVisible;
+    pub const layerMergeDown = app_extras.layerMergeDown;
+    pub const layerDelete = app_extras.layerDelete;
+    pub const layerNext = app_extras.layerNext;
+    pub const addFloatBox = app_extras.addFloatBox;
+    pub const boxAt = app_extras.boxAt;
+    pub const boxPress = app_extras.boxPress;
+    pub const boxMove = app_extras.boxMove;
+    pub const boxEndDrag = app_extras.boxEndDrag;
+    pub const boxKey = app_extras.boxKey;
+    pub const cycleBoxBg = app_extras.cycleBoxBg;
+    pub const deleteActiveBox = app_extras.deleteActiveBox;
+    pub const reloadStickers = app_extras.reloadStickers;
+    pub const saveSelectionSticker = app_extras.saveSelectionSticker;
+    pub const insertSticker = app_extras.insertSticker;
+    pub const deleteSticker = app_extras.deleteSticker;
+    pub const tryPdfClick = app_extras.tryPdfClick;
+    pub const pdfFormKey = app_extras.pdfFormKey;
+    pub const renderTexBlock = app_extras.renderTexBlock;
+    pub const appendPdfInline = app_extras.appendPdfInline;
 
     // ------------------------------------------------------------ in app_replay.zig
     pub const Rewind = app_replay.Rewind;

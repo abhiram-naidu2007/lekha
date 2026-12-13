@@ -567,6 +567,39 @@ pub const Store = struct {
             const rms = if (ro.get("ms")) |x| (if (x == .integer) x.integer else 0) else 0;
             try d.recordings.append(gpa, .{ .id = rid, .t = rt, .ms = @intCast(std.math.clamp(rms, 0, 1 << 40)) });
         };
+        if (obj.get("boxes")) |bxs| if (bxs == .array) for (bxs.array.items) |bv| {
+            if (bv != .object) continue;
+            const bo = bv.object;
+            const btxt = if (bo.get("text")) |tv| (if (tv == .string) tv.string else "") else "";
+            if (!std.unicode.utf8ValidateSlice(btxt)) continue;
+            var bx: doc.NoteBox = .{
+                .id = hexId(bo.get("id")) orelse sys.newId(),
+                .block = hexId(bo.get("block")) orelse d.blocks.items[0].id,
+                .x = num(bo.get("x")),
+                .y = num(bo.get("y")),
+                .w = std.math.clamp(num(bo.get("w")), 60, 1200),
+                .text = try gpa.dupe(u8, btxt),
+            };
+            if (bo.get("color")) |cv| if (cv == .string) {
+                bx.color = theme.Ink.parse(cv.string);
+            };
+            if (bo.get("bg")) |gv| if (gv == .integer) {
+                bx.bg = @intCast(std.math.clamp(gv.integer, 0, 8));
+            };
+            if (d.indexOf(bx.block) == null) bx.block = d.blocks.items[0].id;
+            try d.boxes.append(gpa, bx);
+        };
+        if (obj.get("layers")) |ls| if (ls == .array) for (ls.array.items) |lv| {
+            if (lv != .object) continue;
+            const lo = lv.object;
+            const nm = if (lo.get("name")) |nv| (if (nv == .string) nv.string else "Layer") else "Layer";
+            const vis = if (lo.get("visible")) |vv| (if (vv == .bool) vv.bool else true) else true;
+            if (d.layers.items.len < 32) try d.layers.append(gpa, .{ .name = try gpa.dupe(u8, nm), .visible = vis });
+        };
+        if (obj.get("active_layer")) |al| if (al == .integer) {
+            const max_l: i64 = if (d.layers.items.len > 0) @intCast(d.layers.items.len - 1) else 0;
+            d.active_layer = @intCast(std.math.clamp(al.integer, 0, max_l));
+        };
         if (obj.get("strokes")) |ss| if (ss == .array) for (ss.array.items) |sv| {
             if (sv != .object) continue;
             const so = sv.object;
@@ -585,6 +618,9 @@ pub const Store = struct {
             };
             if (so.get("fill")) |fv| if (fv == .bool) {
                 st.fill = fv.bool;
+            };
+            if (so.get("layer")) |lyv| if (lyv == .integer) {
+                st.layer = @intCast(std.math.clamp(lyv.integer, 0, 31));
             };
             if (so.get("line")) |lv| if (lv == .string) {
                 st.dash = if (std.mem.eql(u8, lv.string, "dashed")) 1 else if (std.mem.eql(u8, lv.string, "dotted")) 2 else 0;
@@ -673,6 +709,7 @@ pub const Store = struct {
             try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, ", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
             if (s.t0 != 0) try w.fmt("\"t\": {d}, \"ms\": {d}, ", .{ s.t0, s.ms });
             if (s.fill) try w.raw("\"fill\": true, ");
+            if (s.layer != 0) try w.fmt("\"layer\": {d}, ", .{s.layer});
             if (s.dash != 0) try w.raw(if (s.dash == 1) "\"line\": \"dashed\", " else "\"line\": \"dotted\", ");
             if (ink.hasTimes(s.points)) {
                 const traw = try ink.encodeTimes(gpa, s.points);
@@ -698,6 +735,24 @@ pub const Store = struct {
             _ = std.base64.standard.Encoder.encode(enc, raw);
             try w.raw(enc);
             try w.raw("\"}");
+        }
+        if (d.boxes.items.len > 0) {
+            const inv = 1 / d.ink_scale;
+            try w.raw("\n  ],\n  \"boxes\": [");
+            for (d.boxes.items, 0..) |bx, bi| {
+                try w.raw(if (bi == 0) "\n    {" else ",\n    {");
+                try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"w\": {d:.2}, \"color\": \"{s}\", \"bg\": {d}, \"text\": ", .{ bx.id, bx.block, bx.x * inv, bx.y * inv, bx.w * inv, bx.color.name(), bx.bg });
+                try w.string(bx.text);
+                try w.raw("}");
+            }
+        }
+        if (d.layers.items.len > 0) {
+            try w.fmt("\n  ],\n  \"active_layer\": {d},\n  \"layers\": [", .{d.active_layer});
+            for (d.layers.items, 0..) |ly, li| {
+                try w.raw(if (li == 0) "\n    {\"name\": " else ",\n    {\"name\": ");
+                try w.string(ly.name);
+                try w.fmt(", \"visible\": {s}}}", .{if (ly.visible) "true" else "false"});
+            }
         }
         if (d.recordings.items.len > 0) {
             try w.raw("\n  ],\n  \"recordings\": [");

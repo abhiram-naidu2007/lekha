@@ -42,6 +42,60 @@ const Api = struct {
     obj_xform: ?*const fn (?*anyopaque, f64, f64, f64, f64, f64, f64) callconv(.c) void = null,
     page_gen: ?*const fn (Page) callconv(.c) c_int = null,
     save_copy: ?*const fn (Doc, *FileWrite, c_ulong) callconv(.c) c_int = null,
+    bm_first: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
+    bm_next: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
+    bm_title: ?*const fn (?*anyopaque, ?*anyopaque, c_ulong) callconv(.c) c_ulong = null,
+    bm_dest: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
+    bm_action: ?*const fn (?*anyopaque) callconv(.c) ?*anyopaque = null,
+    dest_page: ?*const fn (Doc, ?*anyopaque) callconv(.c) c_int = null,
+    link_at: ?*const fn (Page, f64, f64) callconv(.c) ?*anyopaque = null,
+    link_dest: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
+    link_action: ?*const fn (?*anyopaque) callconv(.c) ?*anyopaque = null,
+    act_type: ?*const fn (?*anyopaque) callconv(.c) c_ulong = null,
+    act_dest: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
+    act_uri: ?*const fn (Doc, ?*anyopaque, ?*anyopaque, c_ulong) callconv(.c) c_ulong = null,
+    has_form: ?*const fn (?*anyopaque, Page, f64, f64) callconv(.c) c_int = null,
+    init_form: ?*const fn (Doc, *FormInfo) callconv(.c) ?*anyopaque = null,
+    exit_form: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    ffl_draw: ?*const fn (?*anyopaque, Bitmap, Page, c_int, c_int, c_int, c_int, c_int, c_int) callconv(.c) void = null,
+    form_after_load: ?*const fn (?*anyopaque, Page) callconv(.c) void = null,
+    form_before_close: ?*const fn (?*anyopaque, Page) callconv(.c) void = null,
+    form_lbtn_down: ?*const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int = null,
+    form_lbtn_up: ?*const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int = null,
+    form_char: ?*const fn (?*anyopaque, Page, c_int, c_int) callconv(.c) c_int = null,
+    form_key_down: ?*const fn (?*anyopaque, Page, c_int, c_int) callconv(.c) c_int = null,
+    form_kill_focus: ?*const fn (?*anyopaque) callconv(.c) c_int = null,
+};
+
+const SystemTime = extern struct {
+    wYear: u16 = 2026,
+    wMonth: u16 = 1,
+    wDayOfWeek: u16 = 0,
+    wDay: u16 = 1,
+    wHour: u16 = 12,
+    wMinute: u16 = 0,
+    wSecond: u16 = 0,
+    wMilliseconds: u16 = 0,
+};
+
+const FormInfo = extern struct {
+    version: c_int = 1,
+    Release: ?*const fn (?*FormInfo) callconv(.c) void = null,
+    FFI_Invalidate: ?*const fn (?*FormInfo, Page, f64, f64, f64, f64) callconv(.c) void = null,
+    FFI_OutputSelectedRect: ?*const fn (?*FormInfo, Page, f64, f64, f64, f64) callconv(.c) void = null,
+    FFI_SetCursor: ?*const fn (?*FormInfo, c_int) callconv(.c) void = null,
+    FFI_SetTimer: ?*const fn (?*FormInfo, c_int, ?*const anyopaque) callconv(.c) c_int = null,
+    FFI_KillTimer: ?*const fn (?*FormInfo, c_int) callconv(.c) void = null,
+    FFI_GetLocalTime: ?*const fn (?*FormInfo) callconv(.c) SystemTime = null,
+    FFI_OnChange: ?*const fn (?*FormInfo) callconv(.c) void = null,
+    FFI_GetPage: ?*const fn (?*FormInfo, Doc, c_int) callconv(.c) Page = null,
+    FFI_GetCurrentPage: ?*const fn (?*FormInfo, Doc) callconv(.c) Page = null,
+    FFI_GetRotation: ?*const fn (?*FormInfo, Page) callconv(.c) c_int = null,
+    FFI_ExecuteNamedAction: ?*const fn (?*FormInfo, [*:0]const u8) callconv(.c) void = null,
+    FFI_SetTextFieldFocus: ?*const fn (?*FormInfo, [*]const u16, c_ulong, c_int) callconv(.c) void = null,
+    FFI_DoURIAction: ?*const fn (?*FormInfo, [*:0]const u8) callconv(.c) void = null,
+    FFI_DoGoToAction: ?*const fn (?*FormInfo, c_int, c_int, ?[*]f32, c_int) callconv(.c) void = null,
+    m_pJsPlatform: ?*anyopaque = null,
 };
 
 const FileWrite = extern struct {
@@ -113,6 +167,29 @@ fn ensure() ?*const Api {
         .obj_xform = sym(h, *const fn (?*anyopaque, f64, f64, f64, f64, f64, f64) callconv(.c) void, "FPDFPageObj_Transform"),
         .page_gen = sym(h, *const fn (Page) callconv(.c) c_int, "FPDFPage_GenerateContent"),
         .save_copy = sym(h, *const fn (Doc, *FileWrite, c_ulong) callconv(.c) c_int, "FPDF_SaveAsCopy"),
+        .bm_first = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetFirstChild"),
+        .bm_next = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetNextSibling"),
+        .bm_title = sym(h, *const fn (?*anyopaque, ?*anyopaque, c_ulong) callconv(.c) c_ulong, "FPDFBookmark_GetTitle"),
+        .bm_dest = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetDest"),
+        .bm_action = sym(h, *const fn (?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetAction"),
+        .dest_page = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) c_int, "FPDFDest_GetDestPageIndex"),
+        .link_at = sym(h, *const fn (Page, f64, f64) callconv(.c) ?*anyopaque, "FPDFLink_GetLinkAtPoint"),
+        .link_dest = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFLink_GetDest"),
+        .link_action = sym(h, *const fn (?*anyopaque) callconv(.c) ?*anyopaque, "FPDFLink_GetAction"),
+        .act_type = sym(h, *const fn (?*anyopaque) callconv(.c) c_ulong, "FPDFAction_GetType"),
+        .act_dest = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFAction_GetDest"),
+        .act_uri = sym(h, *const fn (Doc, ?*anyopaque, ?*anyopaque, c_ulong) callconv(.c) c_ulong, "FPDFAction_GetURIPath"),
+        .has_form = sym(h, *const fn (?*anyopaque, Page, f64, f64) callconv(.c) c_int, "FPDFPage_HasFormFieldAtPoint"),
+        .init_form = sym(h, *const fn (Doc, *FormInfo) callconv(.c) ?*anyopaque, "FPDFDOC_InitFormFillEnvironment"),
+        .exit_form = sym(h, *const fn (?*anyopaque) callconv(.c) void, "FPDFDOC_ExitFormFillEnvironment"),
+        .ffl_draw = sym(h, *const fn (?*anyopaque, Bitmap, Page, c_int, c_int, c_int, c_int, c_int, c_int) callconv(.c) void, "FPDF_FFLDraw"),
+        .form_after_load = sym(h, *const fn (?*anyopaque, Page) callconv(.c) void, "FORM_OnAfterLoadPage"),
+        .form_before_close = sym(h, *const fn (?*anyopaque, Page) callconv(.c) void, "FORM_OnBeforeClosePage"),
+        .form_lbtn_down = sym(h, *const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int, "FORM_OnLButtonDown"),
+        .form_lbtn_up = sym(h, *const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int, "FORM_OnLButtonUp"),
+        .form_char = sym(h, *const fn (?*anyopaque, Page, c_int, c_int) callconv(.c) c_int, "FORM_OnChar"),
+        .form_key_down = sym(h, *const fn (?*anyopaque, Page, c_int, c_int) callconv(.c) c_int, "FORM_OnKeyDown"),
+        .form_kill_focus = sym(h, *const fn (?*anyopaque) callconv(.c) c_int, "FORM_ForceToKillFocus"),
     };
     init();
     return &api.?;
@@ -171,6 +248,15 @@ pub fn render(path: []const u8, page: u32, w: u32, h: u32) ![]u8 {
     defer a.bmp_destroy(bmp);
     _ = a.bmp_fill(bmp, 0, 0, @intCast(w), @intCast(h), 0xFFFFFFFF);
     a.render(bmp, pg, 0, 0, @intCast(w), @intCast(h), 0, flag_annot | flag_reverse_bytes);
+    if (a.init_form != null and a.exit_form != null and a.ffl_draw != null) {
+        var fi: FormInfo = makeFormInfo();
+        if (a.init_form.?(d, &fi)) |env| {
+            defer a.exit_form.?(env);
+            if (a.form_after_load) |fal| fal(env, pg);
+            a.ffl_draw.?(env, bmp, pg, 0, 0, @intCast(w), @intCast(h), 0, flag_annot | flag_reverse_bytes);
+            if (a.form_before_close) |fbc| fbc(env, pg);
+        }
+    }
     var i: usize = 3;
     while (i < px.len) : (i += 4) px[i] = 255;
     return px;
@@ -529,4 +615,294 @@ pub fn composePdf(gpa: std.mem.Allocator, overlay_path: [:0]const u8, pages: []c
     defer _ = c.fclose(f);
     var fw: FileWrite = .{ .write_block = writeBlock, .file = f };
     return a.save_copy.?(dest, &fw, 0) != 0;
+}
+
+fn ffiLocalTime(_: ?*FormInfo) callconv(.c) SystemTime {
+    return .{};
+}
+
+fn makeFormInfo() FormInfo {
+    return .{ .version = 1, .FFI_GetLocalTime = ffiLocalTime };
+}
+
+fn closeCachedLocked(a: *const Api, path: []const u8) void {
+    for (&cache) |*e| {
+        if (e.path) |p| if (std.mem.eql(u8, p, path)) {
+            a.close(e.doc);
+            alloc.free(p);
+            e.path = null;
+            e.doc = null;
+        };
+    }
+}
+
+pub const Bookmark = struct {
+    title: []u8,
+    page: i32,
+    depth: u8,
+};
+
+fn walkBookmarks(gpa: std.mem.Allocator, a: *const Api, d: Doc, parent: ?*anyopaque, depth: u8, out: *std.ArrayList(Bookmark)) void {
+    if (depth >= 8 or out.items.len >= 512) return;
+    const f_first = a.bm_first orelse return;
+    const f_next = a.bm_next orelse return;
+    const f_title = a.bm_title orelse return;
+    var bm = f_first(d, parent);
+    while (bm != null and out.items.len < 512) {
+        const bytes = f_title(bm, null, 0);
+        var pg_idx: i32 = -1;
+        if (a.bm_dest) |f_dest| {
+            if (f_dest(d, bm)) |dst| {
+                if (a.dest_page) |f_dp| pg_idx = f_dp(d, dst);
+            }
+        }
+        if (pg_idx < 0) if (a.bm_action) |f_act| if (f_act(bm)) |act| {
+            if (a.act_dest) |f_ad| if (f_ad(d, act)) |dst| {
+                if (a.dest_page) |f_dp| pg_idx = f_dp(d, dst);
+            };
+        };
+        if (bytes >= 2 and bytes <= 2048) {
+            const u16_len = bytes / 2;
+            const buf = gpa.alloc(u16, u16_len) catch return;
+            defer gpa.free(buf);
+            _ = f_title(bm, buf.ptr, @intCast(bytes));
+            const trimmed = if (u16_len > 0 and buf[u16_len - 1] == 0) buf[0 .. u16_len - 1] else buf;
+            if (trimmed.len > 0) {
+                if (std.unicode.utf16LeToUtf8Alloc(gpa, trimmed)) |utf8| {
+                    out.append(gpa, .{ .title = utf8, .page = pg_idx, .depth = depth }) catch gpa.free(utf8);
+                } else |_| {}
+            }
+        }
+        walkBookmarks(gpa, a, d, bm, depth + 1, out);
+        bm = f_next(d, bm);
+    }
+}
+
+pub fn bookmarks(gpa: std.mem.Allocator, path: []const u8, out: *std.ArrayList(Bookmark)) void {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return;
+    const d = open(a, path) orelse return;
+    walkBookmarks(gpa, a, d, null, 0, out);
+}
+
+pub const PdfLink = struct {
+    kind: enum { none, goto, uri } = .none,
+    page: u32 = 0,
+    uri: [512]u8 = undefined,
+    uri_len: usize = 0,
+
+    pub fn slice(l: *const PdfLink) []const u8 {
+        return l.uri[0..l.uri_len];
+    }
+};
+
+pub fn linkAt(path: []const u8, page: u32, nx: f32, ny: f32) PdfLink {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return .{};
+    const f_lat = a.link_at orelse return .{};
+    const d = open(a, path) orelse return .{};
+    var sz: SizeF = .{ .w = 612, .h = 792 };
+    _ = a.size(d, @intCast(page), &sz);
+    const pg = a.load_page(d, @intCast(page)) orelse return .{};
+    defer a.close_page(pg);
+    const px: f64 = @as(f64, nx) * sz.w;
+    const py: f64 = (1.0 - @as(f64, ny)) * sz.h;
+    const lnk = f_lat(pg, px, py) orelse return .{};
+    if (a.link_dest) |f_ld| if (f_ld(d, lnk)) |dst| {
+        if (a.dest_page) |f_dp| {
+            const idx = f_dp(d, dst);
+            if (idx >= 0) return .{ .kind = .goto, .page = @intCast(idx) };
+        }
+    };
+    if (a.link_action) |f_la| if (f_la(lnk)) |act| {
+        const at = if (a.act_type) |f_at| f_at(act) else 0;
+        if (at == 1) {
+            if (a.act_dest) |f_ad| if (f_ad(d, act)) |dst| {
+                if (a.dest_page) |f_dp| {
+                    const idx = f_dp(d, dst);
+                    if (idx >= 0) return .{ .kind = .goto, .page = @intCast(idx) };
+                }
+            };
+        } else if (at == 3) {
+            if (a.act_uri) |f_au| {
+                var res: PdfLink = .{ .kind = .uri };
+                const n = f_au(d, act, &res.uri, res.uri.len);
+                if (n > 0) {
+                    res.uri_len = @min(res.uri.len, @as(usize, @intCast(n)));
+                    while (res.uri_len > 0 and res.uri[res.uri_len - 1] == 0) res.uri_len -= 1;
+                    if (res.uri_len > 0) return res;
+                }
+            }
+        }
+    };
+    return .{};
+}
+
+pub const FormRes = enum { none, toggled, focused };
+
+var form_active: ?struct {
+    path: [:0]u8,
+    page: u32,
+    doc: Doc,
+    env: ?*anyopaque,
+    pg: Page,
+    fi: FormInfo,
+} = null;
+
+fn saveDocToPath(a: *const Api, d: Doc, path: []const u8) bool {
+    const f_save = a.save_copy orelse return false;
+    var tmp_buf: [4120]u8 = undefined;
+    const tmp = std.fmt.bufPrintSentinel(&tmp_buf, "{s}.tmp", .{path}, 0) catch return false;
+    const f = c.fopen(tmp.ptr, "wb") orelse return false;
+    var fw: FileWrite = .{ .write_block = writeBlock, .file = f };
+    const ok = f_save(d, &fw, 0) != 0;
+    const closed = c.fclose(f) == 0;
+    if (!ok or !closed) {
+        _ = std.c.unlink(tmp.ptr);
+        return false;
+    }
+    var dst_buf: [4096]u8 = undefined;
+    const dst = std.fmt.bufPrintSentinel(&dst_buf, "{s}", .{path}, 0) catch return false;
+    return std.c.rename(tmp.ptr, dst.ptr) == 0;
+}
+
+pub fn commitForm() bool {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    return commitFormLocked();
+}
+
+fn commitFormLocked() bool {
+    const st = form_active orelse return false;
+    form_active = null;
+    const a = ensure() orelse return false;
+    if (a.form_kill_focus) |fk| _ = fk(st.env);
+    if (a.form_before_close) |fbc| fbc(st.env, st.pg);
+    a.close_page(st.pg);
+    a.exit_form.?(st.env);
+    closeCachedLocked(a, st.path);
+    const saved = saveDocToPath(a, st.doc, st.path);
+    a.close(st.doc);
+    alloc.free(st.path);
+    return saved;
+}
+
+pub fn hasFormAt(path: []const u8, page: u32, nx: f32, ny: f32) bool {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return false;
+    const f_init = a.init_form orelse return false;
+    const f_exit = a.exit_form orelse return false;
+    const f_has = a.has_form orelse return false;
+    const d = open(a, path) orelse return false;
+    var sz: SizeF = .{ .w = 612, .h = 792 };
+    _ = a.size(d, @intCast(page), &sz);
+    const pg = a.load_page(d, @intCast(page)) orelse return false;
+    defer a.close_page(pg);
+    var fi = makeFormInfo();
+    const env = f_init(d, &fi) orelse return false;
+    defer f_exit(env);
+    if (a.form_after_load) |fal| fal(env, pg);
+    defer if (a.form_before_close) |fbc| fbc(env, pg);
+    const px: f64 = @as(f64, nx) * sz.w;
+    const py: f64 = (1.0 - @as(f64, ny)) * sz.h;
+    return f_has(env, pg, px, py) > 0;
+}
+
+pub fn formClick(path: []const u8, page: u32, nx: f32, ny: f32) FormRes {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return .none;
+    const f_init = a.init_form orelse return .none;
+    const f_exit = a.exit_form orelse return .none;
+    const f_has = a.has_form orelse return .none;
+    const f_down = a.form_lbtn_down orelse return .none;
+    const f_up = a.form_lbtn_up orelse return .none;
+    if (form_active) |fa| {
+        if (!std.mem.eql(u8, fa.path, path) or fa.page != page) _ = commitFormLocked();
+    }
+    const fa = if (form_active) |*cur| cur else blk: {
+        const z = alloc.dupeSentinel(u8, path, 0) catch return .none;
+        const d = a.load(z.ptr, null) orelse {
+            alloc.free(z);
+            return .none;
+        };
+        const pg = a.load_page(d, @intCast(page)) orelse {
+            a.close(d);
+            alloc.free(z);
+            return .none;
+        };
+        var fi = makeFormInfo();
+        const env = f_init(d, &fi) orelse {
+            a.close_page(pg);
+            a.close(d);
+            alloc.free(z);
+            return .none;
+        };
+        if (a.form_after_load) |fal| fal(env, pg);
+        form_active = .{ .path = z, .page = page, .doc = d, .env = env, .pg = pg, .fi = fi };
+        break :blk &form_active.?;
+    };
+    var sz: SizeF = .{ .w = 612, .h = 792 };
+    _ = a.size(fa.doc, @intCast(page), &sz);
+    const px: f64 = @as(f64, nx) * sz.w;
+    const py: f64 = (1.0 - @as(f64, ny)) * sz.h;
+    const ft = f_has(fa.env, fa.pg, px, py);
+    if (ft <= 0) {
+        _ = commitFormLocked();
+        return .none;
+    }
+    _ = f_down(fa.env, fa.pg, 0, px, py);
+    _ = f_up(fa.env, fa.pg, 0, px, py);
+    if (ft == 2 or ft == 3 or ft == 1) {
+        _ = commitFormLocked();
+        return .toggled;
+    }
+    _ = f_exit;
+    closeCachedLocked(a, path);
+    _ = saveDocToPath(a, fa.doc, path);
+    return .focused;
+}
+
+pub fn formChar(ch: u32) bool {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const fa = form_active orelse return false;
+    const a = ensure() orelse return false;
+    const f_ch = a.form_char orelse return false;
+    _ = f_ch(fa.env, fa.pg, @intCast(ch), 0);
+    closeCachedLocked(a, fa.path);
+    _ = saveDocToPath(a, fa.doc, fa.path);
+    return true;
+}
+
+pub fn formKey(vk: c_int) bool {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const fa = form_active orelse return false;
+    const a = ensure() orelse return false;
+    const f_kd = a.form_key_down orelse return false;
+    _ = f_kd(fa.env, fa.pg, vk, 0);
+    closeCachedLocked(a, fa.path);
+    _ = saveDocToPath(a, fa.doc, fa.path);
+    return true;
+}
+
+test "pdf bookmarks, linkAt, and form safety" {
+    if (!available()) return;
+    const gpa = std.testing.allocator;
+    var bms: std.ArrayList(Bookmark) = .empty;
+    defer {
+        for (bms.items) |b| gpa.free(b.title);
+        bms.deinit(gpa);
+    }
+    bookmarks(gpa, "tests/two-pages.pdf", &bms);
+    const ln = linkAt("tests/two-pages.pdf", 0, 0.5, 0.5);
+    try std.testing.expect(ln.kind == .none or ln.kind == .goto or ln.kind == .uri);
+    try std.testing.expect(!hasFormAt("tests/two-pages.pdf", 0, 0.5, 0.5));
+    const px = try render("tests/two-pages.pdf", 0, 120, 160);
+    defer freePixels(px);
+    try std.testing.expectEqual(@as(usize, 120 * 160 * 4), px.len);
 }

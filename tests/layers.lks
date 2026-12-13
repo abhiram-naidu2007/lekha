@@ -1,0 +1,50 @@
+# Layers, Pages & Outline organizer, Stickers, and Floating 2D text boxes
+type Workspace\n
+key ctrl+p
+type Layer: add
+key Return
+expectlayers 2
+expectactivelayer 1
+key alt+p
+pen 440 220 520 260
+expectstrokes 1
+key ctrl+p
+type Layers: manage
+key Return
+expectpanel layers
+key Escape
+expectpanel none
+key ctrl+p
+type Pages & PDF Outline
+key Return
+expectpanel pages
+key Escape
+expectpanel none
+key ctrl+p
+type Add floating
+key Return
+type Sticky note box
+expectboxes 1
+expectboxtext Sticky note box
+key Escape
+key ctrl+p
+type Stickers & Elements
+key Return
+expectpanel stickers
+key Escape
+expectpanel none
+key alt+l
+drag 420 200 560 200 560 290 420 290 420 200
+key ctrl+p
+type Save lassoed ink as sticker
+key Return
+expecttoast Saved sticker
+key ctrl+p
+type Layer: merge
+key Return
+expectlayers 1
+expectactivelayer 0
+reopen
+expectboxes 1
+expectboxtext Sticky note box
+expectstrokes 1

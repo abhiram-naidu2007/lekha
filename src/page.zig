@@ -79,6 +79,8 @@ pub const Page = struct {
     hidden: std.ArrayList(bool) = .empty,
     laid_open: u64 = 0,
     caret_id: u64 = 0,
+    active_box: u64 = 0,
+    box_caret: u32 = 0,
     laid_caret: u64 = 0,
     key_gen: u32 = std.math.maxInt(u32),
     /// inline calculations: the answer of each line that has one, by block id
@@ -338,6 +340,13 @@ pub const Page = struct {
             p.ink_top = @min(p.ink_top, o[1] + st.bounds.y);
             p.ink_bottom = @max(p.ink_bottom, o[1] + st.bounds.y + st.bounds.h);
         }
+        for (d.boxes.items) |*bx| {
+            const rc = p.boxRect(d, eng.fonts, bx);
+            p.ink_left = @min(p.ink_left, rc.x);
+            p.ink_right = @max(p.ink_right, rc.x + rc.w);
+            p.ink_top = @min(p.ink_top, rc.y);
+            p.ink_bottom = @max(p.ink_bottom, rc.y + rc.h);
+        }
         if (p.paged and p.sheets.items.len > 0) {
             while (p.ink_bottom > p.sheets.items[p.sheets.items.len - 1].y + p.sheets.items[p.sheets.items.len - 1].h - pad_y and p.sheets.items.len < 500) {
                 const last = p.sheets.items[p.sheets.items.len - 1];
@@ -350,6 +359,122 @@ pub const Page = struct {
         _ = d;
         const i = p.index.get(id) orelse return 0;
         return p.tops.items[i];
+    }
+
+    pub fn boxOrigin(p: *const Page, d: *const doc.Doc, bx: *const doc.NoteBox) [2]f32 {
+        return .{ bx.x, p.blockTop(d, bx.block) + bx.y };
+    }
+
+    pub fn wrapBoxLines(p: *Page, fonts: *font.Fonts, text: []const u8, max_w: f32, sz: f32, out: *std.ArrayList([2]u32)) void {
+        out.clearRetainingCapacity();
+        const file = fonts.fileFor(.sans, .{}, false);
+        var line: font.Line = .{};
+        defer line.deinit(p.gpa);
+        var start: u32 = 0;
+        while (start <= text.len) {
+            const nl: u32 = @intCast(std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len);
+            if (nl == start) {
+                out.append(p.gpa, .{ start, start }) catch {};
+                if (nl == text.len) break;
+                start = nl + 1;
+                continue;
+            }
+            var ls: u32 = start;
+            while (ls < nl) {
+                var best_end: u32 = ls;
+                var last_sp: ?u32 = null;
+                var i: u32 = ls;
+                while (i < nl) {
+                    const cl = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+                    const nxt = @min(nl, i + cl);
+                    if (text[i] == ' ') last_sp = i;
+                    line.set(fonts, text[ls..nxt], file, sz);
+                    if (line.width > max_w and best_end > ls) {
+                        if (last_sp) |sp| if (sp > ls) {
+                            best_end = sp + 1;
+                            break;
+                        };
+                        break;
+                    }
+                    best_end = nxt;
+                    i = nxt;
+                }
+                if (best_end == ls) {
+                    const cl = std.unicode.utf8ByteSequenceLength(text[ls]) catch 1;
+                    best_end = @min(nl, ls + cl);
+                }
+                out.append(p.gpa, .{ ls, best_end }) catch {};
+                ls = best_end;
+            }
+            if (nl == text.len) break;
+            start = nl + 1;
+        }
+        if (out.items.len == 0) out.append(p.gpa, .{ 0, 0 }) catch {};
+    }
+
+    pub fn boxRect(p: *Page, d: *const doc.Doc, fonts: *font.Fonts, bx: *const doc.NoteBox) gl.Rect {
+        const s = p.scale * layout.pt_px;
+        const sz = 11.5 * s;
+        const pad = 10 * s;
+        const lead = 17 * s;
+        const o = p.boxOrigin(d, bx);
+        var lines: std.ArrayList([2]u32) = .empty;
+        defer lines.deinit(p.gpa);
+        p.wrapBoxLines(fonts, bx.text, @max(40 * s, bx.w - 2 * pad), sz, &lines);
+        const h = @max(34 * s, @as(f32, @floatFromInt(lines.items.len)) * lead + 2 * pad);
+        return .{ .x = o[0], .y = o[1], .w = bx.w, .h = h };
+    }
+
+    fn boxBg(th: *const theme.Theme, bg: u8) theme.Color {
+        return switch (bg) {
+            1 => th.ink(.yellow).alpha(if (th.paper) 0.16 else 0.12),
+            2 => th.ink(.blue).alpha(if (th.paper) 0.14 else 0.12),
+            3 => th.ink(.green).alpha(if (th.paper) 0.14 else 0.12),
+            4 => th.ink(.red).alpha(if (th.paper) 0.14 else 0.12),
+            5 => th.ink(.purple).alpha(if (th.paper) 0.14 else 0.12),
+            else => th.mantle.alpha(0.95),
+        };
+    }
+
+    fn drawBox(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *const doc.Doc, bx: *const doc.NoteBox, th: *const theme.Theme, v: View) void {
+        const rc0 = p.boxRect(d, fonts, bx);
+        if (rc0.y + rc0.h < v.y0 or rc0.y > v.y1) return;
+        const s = p.scale * layout.pt_px;
+        const sz = 11.5 * s;
+        const pad = 10 * s;
+        const lead = 17 * s;
+        const sr: gl.Rect = .{ .x = v.ox + rc0.x, .y = v.oy + rc0.y, .w = rc0.w, .h = rc0.h };
+        const act = p.active_box == bx.id and r.vec == null;
+        if (r.vec == null) r.shadow(sr, th.crust.alpha(if (th.paper) 0.14 else 0.35), 2 * s, 6 * s);
+        r.border(sr, boxBg(th, bx.bg), if (act) th.ink(.accent) else th.surface2.alpha(0.85), if (act) 1.5 * p.scale else 1 * p.scale, 6 * s);
+        var lines: std.ArrayList([2]u32) = .empty;
+        defer lines.deinit(p.gpa);
+        p.wrapBoxLines(fonts, bx.text, @max(40 * s, bx.w - 2 * pad), sz, &lines);
+        const file = fonts.fileFor(.sans, .{}, false);
+        const fg = th.ink(bx.color);
+        var line: font.Line = .{};
+        defer line.deinit(p.gpa);
+        if (bx.text.len == 0 and r.vec == null) {
+            line.set(fonts, if (act) "Type here…" else "Text box", file, sz);
+            fonts.draw(r, line.glyphs.items, sr.x + pad, sr.y + pad + sz * 0.9, th.dim.alpha(0.7));
+        }
+        var caret_xy: [2]f32 = .{ sr.x + pad, sr.y + pad };
+        for (lines.items, 0..) |rng, li| {
+            const sub = bx.text[rng[0]..rng[1]];
+            const ly = sr.y + pad + @as(f32, @floatFromInt(li)) * lead;
+            if (sub.len > 0) {
+                line.set(fonts, sub, file, sz);
+                fonts.draw(r, line.glyphs.items, sr.x + pad, ly + sz * 0.9, fg);
+            }
+            if (act and p.box_caret >= rng[0] and p.box_caret <= rng[1]) {
+                line.set(fonts, bx.text[rng[0]..p.box_caret], file, sz);
+                caret_xy = .{ sr.x + pad + line.width, ly };
+            }
+        }
+        if (act) {
+            r.rect(@round(caret_xy[0]), caret_xy[1], 1.5 * p.scale, sz * 1.15, th.ink(.accent), 0);
+            r.rect(sr.x + sr.w - 3 * s, sr.y + sr.h / 2 - 8 * s, 2 * s, 16 * s, th.ink(.accent).alpha(0.55), s);
+        }
     }
 
     pub fn paperAt(p: *const Page, d: *const doc.Doc, y: f32) bool {
@@ -448,6 +573,7 @@ pub const Page = struct {
     }
 
     pub fn drawStroke(p: *Page, r: *gl.Renderer, d: *const doc.Doc, s: *doc.Stroke, th: *const theme.Theme, v: View) void {
+        if (!d.layerVisible(s.layer)) return;
         if (p.index.get(s.block)) |sbi| if (p.isHidden(sbi)) return;
         const o = p.strokeOrigin(d, s);
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
@@ -525,6 +651,8 @@ pub const Page = struct {
             if (p.isHidden(@intCast(i))) continue;
             p.drawBlock(r, fonts, d, @intCast(i), b, th, v, &rects);
         }
+
+        for (d.boxes.items) |*bx| p.drawBox(r, fonts, d, bx, th, v);
 
         for (d.strokes.items) |*s| if (!s.tool.under()) p.drawStroke(r, d, s, th, v);
 

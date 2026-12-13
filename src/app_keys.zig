@@ -78,6 +78,8 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (sym == c.XKB_KEY_F1 or (m.ctrl and !m.alt and (sym == c.XKB_KEY_slash or sym == c.XKB_KEY_question))) return a.openPanel(.help);
     if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);
     if (a.menu != null and a.menuKey(sym, utf8)) return;
+    if (a.pdfFormKey(sym, utf8)) return;
+    if (a.tool == .text and a.find == null and !a.search_focus and !a.graph_on and a.boxKey(sym, utf8, m)) return;
     if (m.ctrl and !m.alt and !m.shift) {
         switch (sym) {
             c.XKB_KEY_p => return a.openQuick(.commands),
@@ -141,6 +143,8 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (sym == c.XKB_KEY_Escape and a.find != null) return a.closeFind();
     if (sym == c.XKB_KEY_Escape) {
         a.clearPdfSel();
+        a.active_box = 0;
+        a.page.active_box = 0;
         if (a.tool != .text) a.setTool(.text) else if (!a.sel.empty()) {
             a.sel = doc.Sel.caret(a.sel.head);
         }

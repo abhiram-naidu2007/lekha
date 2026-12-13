@@ -27,7 +27,7 @@ fn addShape(a: *App, origin: [2]f32, sh: shapes.Shape) void {
     shapes.trace(a.gpa, sh, 0.7, 2.2, &a.shape_pts) catch return;
     const bi = a.pg().blockAt(origin[1]);
     const top = a.pg().tops.items[bi];
-    a.d.addStroke(.{ .id = sys.newId(), .block = a.d.blocks.items[bi].id, .x = origin[0], .y = origin[1] - top, .tool = .pen, .color = a.color, .width = 2.2, .points = a.shape_pts.items }) catch {};
+    a.d.addStroke(.{ .id = sys.newId(), .block = a.d.blocks.items[bi].id, .x = origin[0], .y = origin[1] - top, .tool = .pen, .color = a.color, .width = 2.2, .points = a.shape_pts.items, .layer = a.d.active_layer }) catch {};
 }
 
 pub fn addAxes(a: *App, from: [2]f32, to: [2]f32) void {
@@ -116,35 +116,43 @@ pub fn exportXopp(a: *App) void {
         bottom = @max(bottom, o[1] + s.bounds.y + s.bounds.h);
     }
     const k: f32 = 595.0 / @max(a.u(640), max_x - min_x, 1);
-    xml.print(a.gpa, "<?xml version=\"1.0\" standalone=\"no\"?>\n<xournal creator=\"lekha\" fileversion=\"4\">\n<page width=\"595.0\" height=\"{d:.1}\">\n<background type=\"solid\" color=\"#ffffffff\" style=\"plain\"/>\n<layer>\n", .{@max(842, bottom * k + 40)}) catch return;
+    xml.print(a.gpa, "<?xml version=\"1.0\" standalone=\"no\"?>\n<xournal creator=\"lekha\" fileversion=\"4\">\n<page width=\"595.0\" height=\"{d:.1}\">\n<background type=\"solid\" color=\"#ffffffff\" style=\"plain\"/>\n", .{@max(842, bottom * k + 40)}) catch return;
     const light = theme.Theme.light;
-    for (a.d.strokes.items) |*s| {
-        const o = pv.strokeOrigin(&a.d, s);
-        const col = light.ink(s.color);
-        xml.print(a.gpa, "<stroke tool=\"{s}\" color=\"#{x:0>2}{x:0>2}{x:0>2}{s}\"{s} width=\"{d:.2}\">", .{
-            if (s.tool == .marker) "highlighter" else "pen",
-            @as(u8, @intFromFloat(col.r * 255)),
-            @as(u8, @intFromFloat(col.g * 255)),
-            @as(u8, @intFromFloat(col.b * 255)),
-            if (s.tool == .marker) "7f" else "ff",
-            if (s.fill) " fill=\"56\"" else "",
-            s.width * k * (if (s.tool == .marker) @as(f32, 3.2) else 1),
-        }) catch return;
-        for (s.points) |p| xml.print(a.gpa, "{d:.2} {d:.2} ", .{ (o[0] + p.x - min_x) * k, (o[1] + p.y) * k }) catch return;
-        xml.appendSlice(a.gpa, "</stroke>\n") catch return;
-    }
-    for (a.d.blocks.items, 0..) |b, bi| {
-        if (b.text.items.len == 0) continue;
-        xml.print(a.gpa, "<text font=\"Sans\" size=\"12\" x=\"{d:.1}\" y=\"{d:.1}\" color=\"#000000ff\">", .{ -min_x * k, pv.tops.items[bi] * k }) catch return;
-        for (b.text.items) |ch| switch (ch) {
-            '<' => xml.appendSlice(a.gpa, "&lt;") catch return,
-            '>' => xml.appendSlice(a.gpa, "&gt;") catch return,
-            '&' => xml.appendSlice(a.gpa, "&amp;") catch return,
-            else => xml.append(a.gpa, ch) catch return,
+    const lc = a.d.layerCount();
+    for (0..lc) |li| {
+        const lid: u8 = @intCast(li);
+        if (!a.d.layerVisible(lid)) continue;
+        xml.print(a.gpa, "<layer name=\"{s}\">\n", .{a.d.layerName(lid)}) catch return;
+        for (a.d.strokes.items) |*s| {
+            if (s.layer != lid and !(li == 0 and s.layer >= lc)) continue;
+            const o = pv.strokeOrigin(&a.d, s);
+            const col = light.ink(s.color);
+            xml.print(a.gpa, "<stroke tool=\"{s}\" color=\"#{x:0>2}{x:0>2}{x:0>2}{s}\"{s} width=\"{d:.2}\">", .{
+                if (s.tool == .marker) "highlighter" else "pen",
+                @as(u8, @intFromFloat(col.r * 255)),
+                @as(u8, @intFromFloat(col.g * 255)),
+                @as(u8, @intFromFloat(col.b * 255)),
+                if (s.tool == .marker) "7f" else "ff",
+                if (s.fill) " fill=\"56\"" else "",
+                s.width * k * (if (s.tool == .marker) @as(f32, 3.2) else 1),
+            }) catch return;
+            for (s.points) |p| xml.print(a.gpa, "{d:.2} {d:.2} ", .{ (o[0] + p.x - min_x) * k, (o[1] + p.y) * k }) catch return;
+            xml.appendSlice(a.gpa, "</stroke>\n") catch return;
+        }
+        if (li == 0) for (a.d.blocks.items, 0..) |b, bi| {
+            if (b.text.items.len == 0) continue;
+            xml.print(a.gpa, "<text font=\"Sans\" size=\"12\" x=\"{d:.1}\" y=\"{d:.1}\" color=\"#000000ff\">", .{ -min_x * k, pv.tops.items[bi] * k }) catch return;
+            for (b.text.items) |ch| switch (ch) {
+                '<' => xml.appendSlice(a.gpa, "&lt;") catch return,
+                '>' => xml.appendSlice(a.gpa, "&gt;") catch return,
+                '&' => xml.appendSlice(a.gpa, "&amp;") catch return,
+                else => xml.append(a.gpa, ch) catch return,
+            };
+            xml.appendSlice(a.gpa, "</text>\n") catch return;
         };
-        xml.appendSlice(a.gpa, "</text>\n") catch return;
+        xml.appendSlice(a.gpa, "</layer>\n") catch return;
     }
-    xml.appendSlice(a.gpa, "</layer>\n</page>\n</xournal>\n") catch return;
+    xml.appendSlice(a.gpa, "</page>\n</xournal>\n") catch return;
     var zs: c.z_stream = std.mem.zeroes(c.z_stream);
     if (c.deflateInit2_(&zs, 6, c.Z_DEFLATED, 31, 8, c.Z_DEFAULT_STRATEGY, c.zlibVersion(), @sizeOf(c.z_stream)) != c.Z_OK) return;
     defer _ = c.deflateEnd(&zs);

@@ -251,6 +251,32 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const want_on = nums[0] != 0;
                 const got_on = a.pdf_sel != null and a.pdf_sel.?.rects.items.len > 0;
                 if (got_on != want_on) fail(ln_no, "pdf selection state", rest);
+            } else if (std.mem.eql(u8, cmd, "expectlayers") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                const got = a.d.layerCount();
+                if (got != want) {
+                    std.log.err("script line {d}: {d} layers, expected {d}", .{ ln_no, got, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectactivelayer") and nn >= 1) {
+                const want: u8 = @intFromFloat(nums[0]);
+                if (a.d.active_layer != want) {
+                    std.log.err("script line {d}: active layer is {d}, expected {d}", .{ ln_no, a.d.active_layer, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectboxes") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.d.boxes.items.len != want) {
+                    std.log.err("script line {d}: {d} boxes, expected {d}", .{ ln_no, a.d.boxes.items.len, want });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectboxtext")) {
+                var found = false;
+                for (a.d.boxes.items) |bx| if (std.mem.indexOf(u8, bx.text, rest) != null) {
+                    found = true;
+                    break;
+                };
+                if (!found) fail(ln_no, "floating box text not found", rest);
             } else if (std.mem.eql(u8, cmd, "expectring") and nn >= 1) {
                 // expectring 1|0: the tool ring is open or closed
                 if ((a.ring != null) != (nums[0] != 0)) fail(ln_no, "ring state", rest);

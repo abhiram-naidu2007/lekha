@@ -136,6 +136,21 @@ pub const Images = struct {
     }
 
     /// Frees every texture (on switching notes).
+    pub fn invalidatePdf(im: *Images) void {
+        var keys: std.ArrayList(u64) = .empty;
+        defer keys.deinit(im.gpa);
+        var it = im.map.iterator();
+        while (it.next()) |e| if (e.value_ptr.pdf) keys.append(im.gpa, e.key_ptr.*) catch {};
+        for (keys.items) |k| {
+            if (im.map.getPtr(k)) |v| {
+                if (v.tex != 0 and im.gpu) c.glDeleteTextures(1, &v.tex);
+                im.pdf_bytes -|= @as(usize, v.w) * v.h * 4;
+                _ = im.map.remove(k);
+            }
+        }
+        pdf.worker.cancelExcept(&.{});
+    }
+
     pub fn clear(im: *Images) void {
         var it = im.map.valueIterator();
         while (it.next()) |img| if (img.tex != 0 and im.gpu) c.glDeleteTextures(1, &img.tex);

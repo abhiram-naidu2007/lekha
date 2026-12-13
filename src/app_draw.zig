@@ -121,6 +121,8 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
     a.page.vault = &a.vault;
     a.page.open_chart = a.openChart();
     a.page.caret_id = if (a.rewind == null and a.sel.head.block < a.d.blocks.items.len) a.d.blocks.items[a.sel.head.block].id else 0;
+    a.page.active_box = a.active_box;
+    a.page.box_caret = a.box_caret;
     a.page.paged = a.cfg.canvas == .pages;
     a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
     a.page.extra_h = a.backHeight();
@@ -323,6 +325,8 @@ pub fn drawCanvas(a: *App) void {
                 if (probe >= sh.y) cur_pg = si + 1;
             }
             break :blk_pg std.fmt.bufPrint(&pbuf, "{s}  ·  Page {d}/{d}", .{ date_base, cur_pg, a.page.sheets.items.len }) catch date_base;
+        } else if (!a.capture and a.d.layers.items.len > 1) blk_ly: {
+            break :blk_ly std.fmt.bufPrint(&pbuf, "{s}  ·  {s}", .{ date_base, a.d.layerName(a.d.active_layer) }) catch date_base;
         } else date_base;
         const f = a.fonts.fileForWeight(.sans, .regular);
         const sz = a.u(10.5);

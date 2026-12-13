@@ -135,7 +135,8 @@ pub fn cursor(a: *const App) Cursor {
     if (a.paletteRect().contains(a.mx, a.my) or (a.brush_card and a.brushCardRect().contains(a.mx, a.my))) return .pointer;
     if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
     if (a.my < a.headerH()) return .default;
-    if (a.drag == .pan) return .move;
+    if (a.drag == .pan or a.drag == .move_box) return .move;
+    if (a.drag == .resize_box) return .pointer;
     if (a.drag == .space or a.space_armed or @constCast(a).inGutter(a.mx, a.my)) return .row_resize;
     return switch (a.tool) {
         .text => .text,
@@ -209,6 +210,10 @@ pub fn pointerMove(a: *App, x: f32, y: f32) void {
         .lasso, .move_ink, .xform_ink => {
             const p = a.toPage(x, y);
             a.lassoMove(p[0], p[1]);
+        },
+        .move_box, .resize_box => {
+            const p = a.toPage(x, y);
+            a.boxMove(p[0], p[1]);
         },
         .space => {
             const p = a.toPage(x, y);
@@ -511,7 +516,13 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.ensureVisible(ni);
         return;
     };
-    if (y < a.headerH()) return;
+    if (y < a.headerH()) {
+        if (!a.tablet and !a.capture and !a.graph_on and a.cfg.canvas == .pages and a.page.sheets.items.len > 1) {
+            const cv = a.canvasRect();
+            if (x > cv.x + a.u(120) and x < a.headBtnRect(0).x - a.u(10)) a.run(.pages_panel);
+        }
+        return;
+    }
     if (a.thumbPress(x, y)) return;
     if (a.hthumbPress(x, y)) return;
     const p = a.toPage(x, y);
@@ -542,6 +553,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.space_dy = 0;
         return;
     }
+    if (a.tool == .text and a.boxPress(p[0], p[1], mods)) return;
     if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
     if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
         if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
@@ -855,6 +867,7 @@ pub fn textClick(a: *App, px: f32, py: f32, mods: Mods) void {
     if (b.attrs.kind == .image and b.attrs.page > 0 and !mods.ctrl) {
         const rc = a.pg().imageRect(&a.d, pos.block);
         if (rc.contains(px, py)) {
+            if (a.clicked.count == 1 and !mods.shift and a.tryPdfClick(px, py)) return;
             var pb: [4096]u8 = undefined;
             if (a.pdfPathForBlock(&pb, pos.block)) |path| {
                 const nx = (px - rc.x) / @max(rc.w, 1);
@@ -1207,7 +1220,7 @@ pub fn tidyLastStroke(a: *App) void {
         shapes.trace(a.gpa, sh, pr, s.width, &a.shape_pts) catch return;
         a.d.begin(a.sel, .other);
         a.d.deleteStroke(i) catch return;
-        a.d.addStroke(.{ .id = sys.newId(), .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = a.shape_pts.items }) catch {};
+        a.d.addStroke(.{ .id = sys.newId(), .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = a.shape_pts.items, .layer = s.layer }) catch {};
         a.d.commit(a.sel);
         a.changed();
         return;
@@ -1244,6 +1257,7 @@ pub fn finishInk(a: *App) void {
     const bi = a.pg().blockAt(o[1] + miny);
     const b = &a.d.blocks.items[bi];
     const top = a.pg().tops.items[bi];
+    if (a.d.active_layer < a.d.layers.items.len) a.d.layers.items[a.d.active_layer].visible = true;
     a.d.begin(a.sel, .other);
     const new_id = sys.newId();
     a.shape_edit = if (snapped) |sh| .{ .id = new_id, .shape = sh, .pressure = if (pts.len > 0) pts[0].p else 0.5, .width = a.builder.width, .until = sys.nowMs() + 8000 } else null;
@@ -1259,6 +1273,7 @@ pub fn finishInk(a: *App) void {
         .t0 = a.ink_started_wall,
         .ms = a.tw.stroke_ms,
         .dash = if (a.builder.tool == .marker) 0 else a.dash,
+        .layer = a.d.active_layer,
     }) catch {};
     a.d.commit(a.sel);
     if (snapped == null and a.builder.tool != .marker) a.noteRecentInk(new_id) else a.recent_ink.clearRetainingCapacity();
@@ -1282,7 +1297,7 @@ pub fn addRawStrokePub(a: *App, screen: []const f32) void {
     const top = a.pg().tops.items[bi];
     a.d.begin(a.sel, .other);
     const rid = sys.newId();
-    a.d.addStroke(.{ .id = rid, .block = a.d.blocks.items[bi].id, .x = o[0], .y = o[1] - top, .tool = .pen, .color = .ink, .width = 2.2, .points = pts }) catch {};
+    a.d.addStroke(.{ .id = rid, .block = a.d.blocks.items[bi].id, .x = o[0], .y = o[1] - top, .tool = .pen, .color = .ink, .width = 2.2, .points = pts, .layer = a.d.active_layer }) catch {};
     a.noteRecentInk(rid);
     a.d.commit(a.sel);
     a.changed();
@@ -1328,7 +1343,7 @@ pub fn cutStroke(a: *App, i: usize, lx: f32, ly: f32, r: f32) void {
     defer runs.deinit(a.gpa);
     const s = a.d.strokes.items[i];
     if (!(ink.cut(a.gpa, s.points, lx, ly, r, &dense, &runs) catch false)) return;
-    const keep: doc.SavedStroke = .{ .id = 0, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = &.{} };
+    const keep: doc.SavedStroke = .{ .id = 0, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = &.{}, .layer = s.layer };
     a.d.deleteStroke(i) catch return;
     a.erased = true;
     for (runs.items) |piece_run| {
@@ -1402,6 +1417,7 @@ pub fn endDrag(a: *App) void {
         .lasso => a.finishLasso(),
         .move_ink => a.finishMoveInk(),
         .xform_ink => a.xformEnd(),
+        .move_box, .resize_box => a.boxEndDrag(),
         .space => {
             a.drag = .none;
             if (a.axes_from) |af| {

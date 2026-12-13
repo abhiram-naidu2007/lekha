@@ -7,12 +7,14 @@ pub const Stroke = struct {
     width: f32,
     pts: [][3]f32,
     ts: i64,
+    layer: u8 = 0,
 };
 
 pub const File = struct {
     arena: std.heap.ArenaAllocator,
     strokes: std.ArrayList(Stroke) = .empty,
     texts: std.ArrayList([]const u8) = .empty,
+    layers: std.ArrayList([]const u8) = .empty,
     page_w: f32 = 595.27,
     pages: u32 = 0,
     skipped_images: u32 = 0,
@@ -104,6 +106,7 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !File {
     if (std.mem.indexOf(u8, xml, "<xournal") == null) return error.NotXournal;
     var y_off: f32 = 0;
     var page_h: f32 = 0;
+    var cur_layer: u8 = 0;
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, xml, i, '<')) |lt| {
         const gt = std.mem.indexOfScalarPos(u8, xml, lt, '>') orelse break;
@@ -115,6 +118,24 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !File {
             page_h = std.fmt.parseFloat(f32, attr(tag, "height") orelse "841.89") catch 841.89;
             if (f.pages == 0) f.page_w = w;
             f.pages += 1;
+            cur_layer = 0;
+        } else if (std.mem.startsWith(u8, tag, "layer ") or std.mem.eql(u8, tag, "layer")) {
+            const nm = attr(tag, "name") orelse "";
+            var found: ?u8 = null;
+            if (nm.len > 0) {
+                for (f.layers.items, 0..) |ex, li| if (std.mem.eql(u8, ex, nm)) {
+                    found = @intCast(li);
+                    break;
+                };
+            }
+            if (found) |li| {
+                cur_layer = li;
+            } else if (f.layers.items.len < 32) {
+                cur_layer = @intCast(f.layers.items.len);
+                var buf: [24]u8 = undefined;
+                const fallback = std.fmt.bufPrint(&buf, "Layer {d}", .{f.layers.items.len + 1}) catch "Layer";
+                try f.layers.append(al, try al.dupe(u8, if (nm.len > 0) nm else fallback));
+            }
         } else if (std.mem.startsWith(u8, tag, "background ")) {
             if (std.mem.eql(u8, attr(tag, "type") orelse "", "pdf")) f.pdf_background = true;
         } else if (std.mem.startsWith(u8, tag, "image")) {
@@ -142,7 +163,7 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !File {
             }
             if (pts.items.len == 0) continue;
             const ts = std.fmt.parseInt(i64, attr(tag, "ts") orelse "0", 10) catch 0;
-            try f.strokes.append(al, .{ .highlighter = std.mem.eql(u8, tool, "highlighter"), .rgb = color(attr(tag, "color") orelse "black"), .width = widths.items[0], .pts = pts.items, .ts = ts });
+            try f.strokes.append(al, .{ .highlighter = std.mem.eql(u8, tool, "highlighter"), .rgb = color(attr(tag, "color") orelse "black"), .width = widths.items[0], .pts = pts.items, .ts = ts, .layer = cur_layer });
         } else if (std.mem.startsWith(u8, tag, "text ")) {
             const close = std.mem.indexOfPos(u8, xml, i, "</text>") orelse break;
             const body = std.mem.trim(u8, xml[i..close], " \t\r\n");

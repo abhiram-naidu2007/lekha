@@ -92,6 +92,7 @@ pub fn inkGrid(a: *App) *InkGrid {
     // wide enough for the eraser's reach around a marker stroke
     const pad = a.u(8) + 12;
     for (a.d.strokes.items, 0..) |*s, i| {
+        if (!a.d.layerVisible(s.layer)) continue;
         const o = a.pg().strokeOrigin(&a.d, s);
         const extra = pad + ink.reach(s.tool, s.width);
         const cx0 = InkGrid.cellOf(o[0] + s.bounds.x - extra);
@@ -300,6 +301,7 @@ pub fn finishLasso(a: *App) void {
     const poly = a.lasso_pts.items;
     if (poly.len < 3) return;
     for (a.d.strokes.items, 0..) |*s, i| {
+        if (!a.d.layerVisible(s.layer)) continue;
         const o = a.pg().strokeOrigin(&a.d, s);
         const step = @max(1, s.points.len / 64);
         var n: usize = 0;

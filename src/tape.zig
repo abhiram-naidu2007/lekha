@@ -388,6 +388,7 @@ pub const Writer = struct {
                 try w.head(.del_stroke);
                 try putVar(g, b, id);
             },
+            .add_box, .del_box => {},
             .pin => |p| {
                 const id = try w.ref(p.id);
                 const blk = try w.ref(p.new_block);
