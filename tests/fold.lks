@@ -1,0 +1,24 @@
+# Collapsible headings (as in Apple Notes): the arrow by a heading folds its section, ink too; going into it opens it; the fold is saved
+type Fold\n
+type # Part one\n
+type hidden words\n
+type ## Part two\n
+type stays under part one
+key ctrl+Home
+key Down
+key Down
+key Down
+key Down
+type # Part three\n
+type always seen
+click 349 112
+expecthidden 2 1
+expecthidden 3 1
+expecthidden 5 0
+save
+expectfile Fold.lekha/note.json|"folded": true
+key ctrl+End
+key ctrl+Home
+key Down
+key Down
+expecthidden 2 0

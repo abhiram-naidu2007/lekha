@@ -1,0 +1,21 @@
+# Recently deleted (as in Apple Notes): a trashed note comes back from the switcher; emptying the trash removes it for good
+type Keep me\n
+type important words
+save
+key ctrl+shift+Delete
+expectnotes 1
+key ctrl+p
+type recently deleted
+key Return
+type keep
+key Return
+expecttoast Back from the trash
+expecthas 1 important words
+key ctrl+shift+Delete
+key ctrl+p
+type empty the trash
+key Return
+key ctrl+p
+type recently deleted
+key Return
+expecttoast Nothing in the trash

@@ -161,6 +161,25 @@ pub fn rename(from: []const u8, to: []const u8) Error!void {
     if (c.rename(try a.of(from), try b.of(to)) != 0) return error.Io;
 }
 
+pub fn removeFile(path: []const u8) Error!void {
+    var pz: PathZ = .{};
+    if (c.unlink(try pz.of(path)) != 0) return error.Io;
+}
+
+pub fn removeHidden(gpa: std.mem.Allocator, dir: []const u8) void {
+    var pz: PathZ = .{};
+    const d = c.opendir(pz.of(dir) catch return) orelse return;
+    defer _ = c.closedir(d);
+    while (c.readdir(d)) |ent| {
+        const name = std.mem.sliceTo(&ent.*.d_name, 0);
+        if (name.len == 0 or name[0] != '.' or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+        const p = std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, name }) catch continue;
+        defer gpa.free(p);
+        var qz: PathZ = .{};
+        _ = c.unlink(qz.of(p) catch continue);
+    }
+}
+
 pub fn removeDir(path: []const u8) Error!void {
     var pz: PathZ = .{};
     if (c.rmdir(try pz.of(path)) != 0) return error.Io;

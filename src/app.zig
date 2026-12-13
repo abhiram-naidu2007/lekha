@@ -157,7 +157,10 @@ pub const Cmd = enum {
     color_none,
     export_pdf,
     insert_space,
+    fold_section,
     laser,
+    trash_open,
+    trash_empty,
     sort_edited,
     sort_created,
     sort_title,
@@ -272,7 +275,10 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .color_none, .name = "Text colour: none", .keys = "" },
     .{ .cmd = .export_pdf, .name = "Export note as PDF", .keys = "" },
     .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
+    .{ .cmd = .fold_section, .name = "Fold or unfold the section under this heading", .keys = "" },
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
+    .{ .cmd = .trash_open, .name = "Recently deleted: bring a note back", .keys = "" },
+    .{ .cmd = .trash_empty, .name = "Empty the trash", .keys = "" },
     .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
     .{ .cmd = .sort_created, .name = "Sort notes by date created", .keys = "" },
     .{ .cmd = .sort_title, .name = "Sort notes by title", .keys = "" },
@@ -285,10 +291,10 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
 
 /// The quick switcher (Ctrl+O: notes) and command palette (Ctrl+P, or ">" in the switcher).
 const Quick = struct {
-    const Mode = enum { notes, commands, link, template };
+    const Mode = enum { notes, commands, link, template, trash };
     const Item = struct {
         /// note index, command index, or create (notes mode, a note titled like the query)
-        what: union(enum) { note: usize, cmd: usize, create },
+        what: union(enum) { note: usize, cmd: usize, create, gone: usize },
         m: fuzzy.Match,
         /// the matched string (title or command name)
         text: []const u8,
@@ -489,6 +495,9 @@ pub const App = struct {
     zoom: f32 = 1,
     space_armed: bool = false,
     xf: ?Xform = null,
+    trashed: std.ArrayList(Trashed) = .empty,
+    trash_purged: bool = false,
+    started_ms: i64 = 0,
     laser: bool = false,
     laser_pts: std.ArrayList(doc.Point) = .empty,
     laser_cuts: std.ArrayList(usize) = .empty,
@@ -603,6 +612,7 @@ pub const App = struct {
         const a = try gpa.create(App);
         errdefer gpa.destroy(a);
         a.* = .{
+            .started_ms = sys.nowMs(),
             .gpa = gpa,
             .fonts = fonts,
             .r = r,
@@ -648,6 +658,8 @@ pub const App = struct {
         a.label_cache.deinit(a.gpa);
         a.binds.deinit(a.gpa);
         a.laser_pts.deinit(a.gpa);
+        a.clearTrashedList();
+        a.trashed.deinit(a.gpa);
         a.laser_cuts.deinit(a.gpa);
         if (a.capture) a.fileCapture();
         a.panel_hits.deinit(a.gpa);
@@ -2756,6 +2768,11 @@ pub const App = struct {
                 a.indexInk();
             } else next = if (next) |n| @min(n, @max(due, now + 50)) else @max(due, now + 50);
         }
+        if (!a.trash_purged and now - a.started_ms > 8000 and a.drag == .none) {
+            a.trash_purged = true;
+            a.loadTrashed(30 * std.time.ms_per_day);
+            a.clearTrashedList();
+        }
         if (now >= a.keys_check) {
             a.keys_check = now + 1000;
             a.loadKeys();
@@ -2987,6 +3004,7 @@ pub const App = struct {
         a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
         if (a.rewind != null) a.drawRewindStroke(view);
         a.drawLasso(o);
+        a.drawFoldMarks(o);
         a.drawSpace(o);
         a.drawLaser(o);
         if (a.tool == .text and a.d.blocks.items[a.sel.head.block].attrs.kind == .image) {
@@ -3844,6 +3862,13 @@ pub const App = struct {
             .commands => for (commands, 0..) |cm, i| {
                 if (fuzzy.match(query, cm.name)) |m| q.items.append(a.gpa, .{ .what = .{ .cmd = i }, .m = m, .text = cm.name }) catch {};
             },
+            .trash => for (a.trashed.items, 0..) |t, i| {
+                if (fuzzy.match(query, t.title)) |fm| {
+                    var mm = fm;
+                    mm.score = mm.score * 64 - @as(i32, @intCast(@min(i, 63)));
+                    q.items.append(a.gpa, .{ .what = .{ .gone = i }, .m = mm, .text = t.title }) catch {};
+                }
+            },
             .template => for (a.st.notes.items, 0..) |*m, i| {
                 if (!std.ascii.eqlIgnoreCase(m.folder, templates_folder)) continue;
                 const name = a.noteTitle(i);
@@ -3990,7 +4015,92 @@ pub const App = struct {
                 a.closeQuick();
                 a.newNoteTitled(t);
             },
+            .gone => |gi| {
+                a.closeQuick();
+                a.restoreTrashed(gi);
+            },
         }
+    }
+
+    const Trashed = struct { dir: []u8, title: []u8, when: i64 };
+
+    fn trashDir(a: *App, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{s}/.trash", .{a.st.root}) catch "";
+    }
+
+    fn clearTrashedList(a: *App) void {
+        for (a.trashed.items) |t| {
+            a.gpa.free(t.dir);
+            a.gpa.free(t.title);
+        }
+        a.trashed.clearRetainingCapacity();
+    }
+
+    fn loadTrashed(a: *App, purge_ms: ?i64) void {
+        a.clearTrashedList();
+        var tb: [4096]u8 = undefined;
+        const td = a.trashDir(&tb);
+        const es = sys.listDir(a.gpa, td) catch return;
+        defer sys.freeEntries(a.gpa, es);
+        const now = sys.wallMs();
+        for (es) |e| {
+            if (!e.dir or !std.mem.endsWith(u8, e.name, ".lekha")) continue;
+            const dir = std.fmt.allocPrint(a.gpa, "{s}/{s}", .{ td, e.name }) catch continue;
+            const st = sys.stamp(dir);
+            const when: i64 = if (st) |s| @divTrunc(s.mtime_ns, std.time.ns_per_ms) else now;
+            if (purge_ms) |age| if (now - when > age) {
+                removeTree(a.gpa, dir);
+                a.gpa.free(dir);
+                continue;
+            };
+            const nm = a.gpa.dupe(u8, e.name[0 .. e.name.len - ".lekha".len]) catch {
+                a.gpa.free(dir);
+                continue;
+            };
+            a.trashed.append(a.gpa, .{ .dir = dir, .title = nm, .when = when }) catch {
+                a.gpa.free(dir);
+                a.gpa.free(nm);
+            };
+        }
+        std.mem.sort(Trashed, a.trashed.items, {}, struct {
+            fn lt(_: void, x: Trashed, y: Trashed) bool {
+                return x.when > y.when;
+            }
+        }.lt);
+    }
+
+    fn removeTree(gpa: std.mem.Allocator, dir: []const u8) void {
+        const es = sys.listDir(gpa, dir) catch return;
+        defer sys.freeEntries(gpa, es);
+        for (es) |e| {
+            const p = std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, e.name }) catch continue;
+            defer gpa.free(p);
+            if (e.dir) removeTree(gpa, p) else sys.removeFile(p) catch {};
+        }
+        sys.removeHidden(gpa, dir);
+        sys.removeDir(dir) catch {};
+    }
+
+    fn openTrash(a: *App) void {
+        a.loadTrashed(null);
+        if (a.trashed.items.len == 0) return a.say("Nothing in the trash");
+        a.openQuick(.trash);
+    }
+
+    fn restoreTrashed(a: *App, gi: usize) void {
+        if (gi >= a.trashed.items.len) return;
+        a.saveNow();
+        const idx = a.st.adoptDir(a.trashed.items[gi].dir) catch return a.say("Could not bring it back");
+        a.refilter();
+        a.open(idx);
+        a.ensureVisible(idx);
+        a.say("Back from the trash");
+    }
+
+    fn emptyTrash(a: *App) void {
+        a.loadTrashed(0);
+        a.clearTrashedList();
+        a.say("Trash emptied");
     }
 
     fn noteTitle(a: *App, i: usize) []const u8 {
@@ -4195,10 +4305,21 @@ pub const App = struct {
                 if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
                 a.say("Folder deleted");
             } else a.say("Pick a folder in the sidebar first"),
+            .trash_open => a.openTrash(),
+            .trash_empty => a.emptyTrash(),
             .laser => {
                 a.laser = !a.laser;
                 if (a.laser and a.tool == .text) a.setTool(.pen);
                 a.say(if (a.laser) "Laser on: draw to point, it fades. Run it again to stop" else "Laser off");
+            },
+            .fold_section => {
+                var k = a.sel.head.block;
+                while (true) {
+                    const kd = a.d.blocks.items[k].attrs.kind;
+                    if (kd == .h1 or kd == .h2 or kd == .h3) break a.toggleFold(k);
+                    if (k == 0) break a.say("Put the caret under a heading first");
+                    k -= 1;
+                }
             },
             .insert_space => {
                 a.space_armed = true;
@@ -4410,6 +4531,7 @@ pub const App = struct {
             .commands => .search,
             .notes => .search,
             .link, .template => .notes,
+            .trash => .trash,
         }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
         if (q.query.text.items.len == 0) {
             const hint = switch (q.mode) {
@@ -4417,6 +4539,7 @@ pub const App = struct {
                 .notes => "Open a note, or type a new title…",
                 .link => "Link to a note…",
                 .template => "Choose a template…",
+                .trash => "Recently deleted: pick one to bring it back…",
             };
             _ = a.text(hint, qx, qb, f_reg, qs, th.dim, pr.w - a.u(60));
         } else _ = a.text(q.query.text.items, qx, qb, f_reg, qs, th.fg, pr.w - a.u(60));
@@ -4448,6 +4571,14 @@ pub const App = struct {
                     const kw = if (keys.len > 0) a.textW(keys, f_reg, a.u(11)) else 0;
                     a.textHits(it.text, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - kw - a.u(40));
                     if (keys.len > 0) _ = a.text(keys, row.x + row.w - kw - a.u(10), base, f_reg, a.u(11), th.dim, null);
+                },
+                .gone => |gi| {
+                    const t = a.trashed.items[gi];
+                    var db: [64]u8 = undefined;
+                    const date = formatDate(&db, t.when, false);
+                    const dw = a.textW(date, f_reg, a.u(11));
+                    a.textHits(t.title, it.m.pos[0..it.m.n], tx, base, f_med, sz, th.fg, th.ink(.accent), row.w - dw - a.u(40));
+                    _ = a.text(date, row.x + row.w - dw - a.u(10), base, f_reg, a.u(11), th.dim, null);
                 },
                 .create => {
                     a.icon(.plus, tx - a.u(4), y + (rh - a.u(20)) / 2, a.u(20), th.ink(.accent), false);
@@ -6461,7 +6592,72 @@ pub const App = struct {
         }
     }
 
+    fn headingAt(a: *App, px: f32, py: f32) ?u32 {
+        if (px > -a.u(2) or px < -a.u(30)) return null;
+        const pv = a.pg();
+        const bi = pv.blockAt(py);
+        const k = a.d.blocks.items[bi].attrs.kind;
+        if (k != .h1 and k != .h2 and k != .h3) return null;
+        if (pv.isHidden(bi)) return null;
+        return bi;
+    }
+
+    fn toggleFold(a: *App, bi: u32) void {
+        a.d.begin(a.sel, .other);
+        var at = a.d.blocks.items[bi].attrs;
+        at.checked = !at.checked;
+        a.d.setAttrs(bi, at);
+        if (at.checked and a.sel.head.block > bi) {
+            a.d.commit(a.sel);
+            a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
+        } else a.d.commit(a.sel);
+        a.changed();
+    }
+
+    fn unfoldAround(a: *App, bi: u32) void {
+        const pv = a.pg();
+        if (!pv.isHidden(bi)) return;
+        var k = bi;
+        while (k > 0) {
+            k -= 1;
+            const b = a.d.blocks.items[k];
+            if ((b.attrs.kind == .h1 or b.attrs.kind == .h2 or b.attrs.kind == .h3) and b.attrs.checked) {
+                var at = b.attrs;
+                at.checked = false;
+                a.d.begin(a.sel, .other);
+                a.d.setAttrs(k, at);
+                a.d.commit(a.sel);
+                if (!a.pg().isHidden(bi)) return;
+            }
+        }
+    }
+
+    fn drawFoldMarks(a: *App, o: [2]f32) void {
+        if (a.tool != .text) return;
+        const pv = &a.page;
+        const r = a.r;
+        for (a.d.blocks.items, 0..) |b, i| {
+            const k = b.attrs.kind;
+            if (k != .h1 and k != .h2 and k != .h3) continue;
+            if (pv.isHidden(@intCast(i))) continue;
+            const top = o[1] + pv.tops.items[i];
+            const l = pv.lay(&a.d.blocks.items[i]);
+            if (l.lines.items.len == 0) continue;
+            const ln = l.lines.items[0];
+            const cy = top + ln.baseline - l.typo.size * 0.33;
+            if (cy < a.headerH() or cy > a.height) continue;
+            const hot = a.my >= top and a.my < top + ln.y + ln.h + a.u(4) and a.mx > o[0] - a.u(34) and a.mx < o[0] + a.page.width;
+            if (!b.attrs.checked and !hot) continue;
+            const cx = o[0] - a.u(15);
+            const s = a.u(4.5);
+            const col = if (b.attrs.checked) a.th.ink(.accent) else a.th.dim;
+            const tri: [3][2]f32 = if (b.attrs.checked) .{ .{ cx - s * 0.6, cy - s }, .{ cx + s * 0.8, cy }, .{ cx - s * 0.6, cy + s } } else .{ .{ cx - s, cy - s * 0.6 }, .{ cx + s, cy - s * 0.6 }, .{ cx, cy + s * 0.8 } };
+            r.streamMesh(&tri, 0, 0, 1, col, .solid);
+        }
+    }
+
     fn textClick(a: *App, px: f32, py: f32, mods: Mods) void {
+        if (a.clicked.count == 1) if (a.headingAt(px, py)) |hb| return a.toggleFold(hb);
         const pos = a.pg().hit(&a.d, px, py);
         // checkbox?
         const b = &a.d.blocks.items[pos.block];
@@ -8868,6 +9064,7 @@ pub const App = struct {
 
     fn moveTo(a: *App, p: doc.Pos, extend: bool) void {
         if (extend) a.sel.head = p else a.sel = doc.Sel.caret(p);
+        if (p.block < a.d.blocks.items.len) a.unfoldAround(p.block);
         a.pending_style = null;
         a.fmt_pal = false;
         a.d.breakTyping();

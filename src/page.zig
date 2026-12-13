@@ -63,6 +63,7 @@ pub const Page = struct {
     doc_version: u64 = std.math.maxInt(u64),
     /// the chart block holding the caret shows its data; every other chart folds it away
     open_chart: u64 = 0,
+    hidden: std.ArrayList(bool) = .empty,
     laid_open: u64 = 0,
     caret_id: u64 = 0,
     laid_caret: u64 = 0,
@@ -83,6 +84,7 @@ pub const Page = struct {
         while (it.next()) |l| l.deinit(p.gpa);
         p.layouts.deinit(p.gpa);
         p.tops.deinit(p.gpa);
+        p.hidden.deinit(p.gpa);
         p.verts.deinit(p.gpa);
         p.hide.deinit(p.gpa);
         p.index.deinit(p.gpa);
@@ -216,7 +218,19 @@ pub const Page = struct {
         p.index.clearRetainingCapacity();
         p.index.ensureTotalCapacity(p.gpa, @intCast(d.blocks.items.len)) catch {};
         var y: f32 = 0;
+        p.hidden.clearRetainingCapacity();
+        var hide_level: u8 = 0;
         for (d.blocks.items, 0..) |*b, bi| {
+            const lvl: u8 = switch (b.attrs.kind) {
+                .h1 => 1,
+                .h2 => 2,
+                .h3 => 3,
+                else => 0,
+            };
+            if (lvl > 0 and hide_level > 0 and lvl <= hide_level) hide_level = 0;
+            const hid = hide_level > 0;
+            p.hidden.append(p.gpa, hid) catch {};
+            if (lvl > 0 and !hid and b.attrs.checked) hide_level = lvl;
             const gop = p.layouts.getOrPut(p.gpa, b.id) catch continue;
             if (!gop.found_existing) gop.value_ptr.* = .{};
             var lead: f32 = 0;
@@ -236,7 +250,7 @@ pub const Page = struct {
             eng.layout(gop.value_ptr, b, width, scale, bi == 0, lead, fold, b.id != p.caret_id) catch {};
             p.tops.append(p.gpa, y) catch {};
             p.index.putAssumeCapacity(b.id, @intCast(bi));
-            y += gop.value_ptr.height;
+            if (!hid) y += gop.value_ptr.height;
         }
         p.tops.append(p.gpa, y) catch {};
         p.text_h = y;
@@ -349,7 +363,12 @@ pub const Page = struct {
         mouse: [2]f32 = .{ -1e9, -1e9 },
     };
 
+    pub fn isHidden(p: *const Page, bi: u32) bool {
+        return bi < p.hidden.items.len and p.hidden.items[bi];
+    }
+
     pub fn drawStroke(p: *Page, r: *gl.Renderer, d: *const doc.Doc, s: *doc.Stroke, th: *const theme.Theme, v: View) void {
+        if (p.index.get(s.block)) |sbi| if (p.isHidden(sbi)) return;
         const o = p.strokeOrigin(d, s);
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
         const paper0 = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
@@ -397,6 +416,7 @@ pub const Page = struct {
             const top = p.tops.items[i];
             const bottom = p.tops.items[i + 1];
             if (bottom < v.y0 or top > v.y1) continue;
+            if (p.isHidden(@intCast(i))) continue;
             p.drawBlock(r, fonts, d, @intCast(i), b, th, v, &rects);
         }
 
@@ -671,7 +691,7 @@ pub const Page = struct {
         r.clip(v.clip);
         defer r.clip(null);
         for (d.blocks.items, 0..) |*b, i| {
-            if (b.attrs.kind != .chart) continue;
+            if (b.attrs.kind != .chart or p.isHidden(@intCast(i))) continue;
             const top = p.tops.items[i];
             if (p.tops.items[i + 1] < v.y0 or top > v.y1) continue;
             const ch = p.charts.getPtr(b.id) orelse continue;

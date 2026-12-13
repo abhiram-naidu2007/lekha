@@ -106,6 +106,8 @@ pub const Store = struct {
             s.gpa.free(dest);
             return e;
         };
+        var mk: [4200]u8 = undefined;
+        if (std.fmt.bufPrint(&mk, "{s}/.deleted", .{dest})) |mp| sys.removeFile(mp) catch {} else |_| {}
         const m = s.readMeta(dest, "") catch |e| {
             s.gpa.free(dest);
             return e;
@@ -528,6 +530,9 @@ pub const Store = struct {
             if (bo.get("indent")) |k| if (k == .integer) {
                 b.attrs.indent = @intCast(std.math.clamp(k.integer, 0, 8));
             };
+            if (bo.get("folded")) |k| if (k == .bool) {
+                b.attrs.checked = k.bool;
+            };
             if (bo.get("checked")) |k| if (k == .bool) {
                 b.attrs.checked = k.bool;
             };
@@ -625,6 +630,7 @@ pub const Store = struct {
             try w.fmt("\"id\": \"{x:0>16}\", \"kind\": \"{s}\"", .{ b.id, @tagName(b.attrs.kind) });
             if (b.attrs.indent > 0) try w.fmt(", \"indent\": {d}", .{b.attrs.indent});
             if (b.attrs.kind == .check) try w.fmt(", \"checked\": {s}", .{if (b.attrs.checked) "true" else "false"});
+            if ((b.attrs.kind == .h1 or b.attrs.kind == .h2 or b.attrs.kind == .h3) and b.attrs.checked) try w.raw(", \"folded\": true");
             if (b.attrs.kind == .image) try w.fmt(", \"media\": \"{x:0>16}\"", .{b.attrs.media});
             if (b.attrs.kind == .image and b.attrs.page > 0) try w.fmt(", \"page\": {d}, \"aspect\": {d}", .{ b.attrs.page, b.attrs.aspect });
             try w.raw(", \"text\": ");
@@ -805,6 +811,8 @@ pub const Store = struct {
         const dest = try s.uniqueDir(tdir, stem);
         defer s.gpa.free(dest);
         try sys.rename(m.dir, dest);
+        var mk: [4200]u8 = undefined;
+        if (std.fmt.bufPrint(&mk, "{s}/.deleted", .{dest})) |mp| sys.writeAtomic(mp, "") catch {} else |_| {}
         var gone = s.notes.orderedRemove(index);
         gone.free(s.gpa);
         s.index_dirty = true;
