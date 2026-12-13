@@ -159,6 +159,10 @@ pub const Cmd = enum {
     insert_space,
     fold_section,
     laser,
+    present,
+    print,
+    ink_front,
+    ink_back,
     trash_open,
     trash_empty,
     sort_edited,
@@ -277,6 +281,10 @@ const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .insert_space, .name = "Insert space: drag down to make room, up to take it away", .keys = "" },
     .{ .cmd = .fold_section, .name = "Fold or unfold the section under this heading", .keys = "" },
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
+    .{ .cmd = .present, .name = "Present: full screen with the laser", .keys = "F5" },
+    .{ .cmd = .print, .name = "Print note", .keys = "" },
+    .{ .cmd = .ink_front, .name = "Bring chosen ink to the front", .keys = "Ctrl ]" },
+    .{ .cmd = .ink_back, .name = "Send chosen ink to the back", .keys = "Ctrl [" },
     .{ .cmd = .trash_open, .name = "Recently deleted: bring a note back", .keys = "" },
     .{ .cmd = .trash_empty, .name = "Empty the trash", .keys = "" },
     .{ .cmd = .sort_edited, .name = "Sort notes by date edited", .keys = "" },
@@ -497,6 +505,7 @@ pub const App = struct {
     toast_len: usize = 0,
     toast_until: i64 = 0,
     tablet: bool = false,
+    presenting: bool = false,
     tablet_sidebar: bool = false,
     capture: bool = false,
     quit: bool = false,
@@ -1043,6 +1052,31 @@ pub const App = struct {
     pub fn requestQuit(a: *App) void {
         a.quit = true;
         a.needs_frame = true;
+    }
+
+    fn togglePresent(a: *App) void {
+        a.presenting = !a.presenting;
+        if (a.presenting != a.tablet) a.toggleTablet();
+        a.laser = a.presenting;
+        if (a.presenting) {
+            if (a.tool == .text) a.setTool(.pen);
+            a.say("Presenting: draw to point, Page Down and Space move on, Esc ends");
+        } else a.setTool(.text);
+        a.needs_frame = true;
+    }
+
+    fn presentKey(a: *App, sym: u32) bool {
+        const step = a.viewH() * 0.85;
+        switch (sym) {
+            c.XKB_KEY_Escape, c.XKB_KEY_F5 => a.togglePresent(),
+            c.XKB_KEY_Page_Down, c.XKB_KEY_space, c.XKB_KEY_Right, c.XKB_KEY_Down => a.scroll_target = std.math.clamp(a.scroll_target + step, 0, a.maxScroll()),
+            c.XKB_KEY_Page_Up, c.XKB_KEY_BackSpace, c.XKB_KEY_Left, c.XKB_KEY_Up => a.scroll_target = std.math.clamp(a.scroll_target - step, 0, a.maxScroll()),
+            c.XKB_KEY_Home => a.scroll_target = 0,
+            c.XKB_KEY_End => a.scroll_target = a.maxScroll(),
+            else => return false,
+        }
+        a.needs_frame = true;
+        return true;
     }
 
     fn toggleTablet(a: *App) void {
@@ -1915,6 +1949,26 @@ pub const App = struct {
     }
 
     pub fn exportPdf(a: *App) void {
+        a.exportPdfTo(null);
+    }
+
+    fn printNote(a: *App) void {
+        var pb: [1024]u8 = undefined;
+        const dir = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
+        const p = std.fmt.bufPrintSentinel(&pb, "{s}/lekha-print.pdf", .{dir}, 0) catch return;
+        if (sys.exists(p)) sys.removeFile(p) catch {};
+        a.exportPdfTo(p);
+        if (!sys.exists(p)) return;
+        if (sys.getenv("LEKHA_DIR") != null) return a.say("Sent to the printer");
+        var db: [1100]u8 = undefined;
+        var cb: [2400]u8 = undefined;
+        const q = shellQuote(p, &db);
+        const cmdline = std.fmt.bufPrintSentinel(&cb, "(command -v lp >/dev/null && lp {s} || xdg-open {s}) >/dev/null 2>&1 &", .{ q, q }, 0) catch return;
+        _ = c.system(cmdline.ptr);
+        a.say("Sent to the printer (or opened for printing)");
+    }
+
+    fn exportPdfTo(a: *App, dest: ?[:0]const u8) void {
         if (!vecout.available()) return a.say("PDF export needs cairo (libcairo2)");
         var db: [1024]u8 = undefined;
         const dir = pdfDir(&db);
@@ -1935,9 +1989,11 @@ pub const App = struct {
         while (sn > 0 and (stem_b[sn - 1] == ' ' or !std.unicode.utf8ValidateSlice(stem_b[0..sn]))) sn -= 1;
         const stem = if (sn > 0) stem_b[0..sn] else "note";
         var pb: [1300]u8 = undefined;
-        var path: [:0]const u8 = std.fmt.bufPrintSentinel(&pb, "{s}/{s}.pdf", .{ dir, stem }, 0) catch return;
+        var path: [:0]const u8 = dest orelse (std.fmt.bufPrintSentinel(&pb, "{s}/{s}.pdf", .{ dir, stem }, 0) catch return);
         var n: u32 = 2;
-        while (sys.exists(path) and n < 1000) : (n += 1) path = std.fmt.bufPrintSentinel(&pb, "{s}/{s} {d}.pdf", .{ dir, stem, n }, 0) catch return;
+        if (dest == null) while (sys.exists(path) and n < 1000) : (n += 1) {
+            path = std.fmt.bufPrintSentinel(&pb, "{s}/{s} {d}.pdf", .{ dir, stem, n }, 0) catch return;
+        };
         var tb: [256]u8 = undefined;
         const title_z = std.fmt.bufPrintSentinel(&tb, "{s}", .{name[0..@min(name.len, 200)]}, 0) catch "note";
 
@@ -1986,6 +2042,7 @@ pub const App = struct {
         }
         a.r.vec = null;
         if (!out.close()) return a.say("The PDF could not be finished");
+        if (dest != null) return;
         var mb: [1400]u8 = undefined;
         a.say(std.fmt.bufPrint(&mb, "Saved {s}.pdf ({d} page{s}) in {s}", .{ std.fs.path.stem(path), pages, if (pages == 1) "" else "s", dir }) catch "PDF saved");
         if (sys.getenv("LEKHA_DIR") == null) {
@@ -4319,6 +4376,10 @@ pub const App = struct {
                 a.say("Folder deleted");
             } else a.say("Pick a folder in the sidebar first"),
             .trash_open => a.openTrash(),
+            .present => a.togglePresent(),
+            .print => a.printNote(),
+            .ink_front => a.restackInk(true),
+            .ink_back => a.restackInk(false),
             .trash_empty => a.emptyTrash(),
             .laser => {
                 a.laser = !a.laser;
@@ -7445,6 +7506,8 @@ pub const App = struct {
         if (a.matchBind(sym, m)) |cmd| return a.run(cmd);
         if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
         if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
+        if (a.presenting and a.presentKey(sym)) return;
+        if (sym == c.XKB_KEY_F5) return a.togglePresent();
         if (sym == c.XKB_KEY_F11) return a.toggleTablet();
         if (m.ctrl and !m.alt and (sym == c.XKB_KEY_equal or sym == c.XKB_KEY_plus or sym == c.XKB_KEY_KP_Add)) return a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2);
         if (m.ctrl and !m.alt and (sym == c.XKB_KEY_minus or sym == c.XKB_KEY_KP_Subtract)) return a.setZoom(a.zoom / 1.1, a.width / 2, a.height / 2);
@@ -7877,6 +7940,31 @@ pub const App = struct {
         a.changed();
     }
 
+    fn restackInk(a: *App, front: bool) void {
+        if (a.ink_sel.items.len == 0) return;
+        var moving: std.ArrayList(doc.SavedStroke) = .empty;
+        defer {
+            for (moving.items) |m| a.gpa.free(m.points);
+            moving.deinit(a.gpa);
+        }
+        for (a.d.strokes.items) |s| {
+            const chosen = std.mem.indexOfScalar(u64, a.ink_sel.items, s.id) != null;
+            if (chosen != front) continue;
+            var sv = a.d.savedOf(a.d.strokeIndex(s.id).?);
+            sv.points = a.gpa.dupe(doc.Point, sv.points) catch return;
+            moving.append(a.gpa, sv) catch {
+                a.gpa.free(sv.points);
+                return;
+            };
+        }
+        a.d.begin(a.sel, .other);
+        for (moving.items) |m| if (a.d.strokeIndex(m.id)) |i| a.d.deleteStroke(i) catch {};
+        for (moving.items) |m| a.d.addStroke(m) catch {};
+        a.d.commit(a.sel);
+        a.changed();
+        a.say(if (front) "Brought to the front" else "Sent to the back");
+    }
+
     fn deleteInkSel(a: *App) void {
         a.d.begin(a.sel, .other);
         for (a.ink_sel.items) |id| if (a.d.strokeIndex(id)) |i| a.d.deleteStroke(i) catch {};
@@ -7988,8 +8076,8 @@ pub const App = struct {
         switch (sym) {
             c.XKB_KEY_Escape => a.ink_sel.clearRetainingCapacity(),
             // thinner, thicker: the chosen strokes
-            c.XKB_KEY_bracketleft => a.restyleInk(null, 0.8),
-            c.XKB_KEY_bracketright => a.restyleInk(null, 1.25),
+            c.XKB_KEY_bracketleft => if (m.ctrl) a.restackInk(false) else a.restyleInk(null, 0.8),
+            c.XKB_KEY_bracketright => if (m.ctrl) a.restackInk(true) else a.restyleInk(null, 1.25),
             c.XKB_KEY_BackSpace, c.XKB_KEY_Delete => a.deleteInkSel(),
             c.XKB_KEY_Left, c.XKB_KEY_Right, c.XKB_KEY_Up, c.XKB_KEY_Down => {
                 if (m.ctrl or m.alt) return false;
@@ -8019,6 +8107,8 @@ pub const App = struct {
                         a.ink_pastes = -1;
                         a.deleteInkSel();
                     },
+                    c.XKB_KEY_bracketright => a.restackInk(true),
+                    c.XKB_KEY_bracketleft => a.restackInk(false),
                     c.XKB_KEY_d, c.XKB_KEY_D => {
                         // duplicate: copy and paste in one go
                         a.copyInk();

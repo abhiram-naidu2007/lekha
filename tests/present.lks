@@ -1,0 +1,26 @@
+# Xournal++ borrowings: presentation mode (F5, laser on, Esc ends), print, ink stacking order
+type Show\n
+key F5
+expecttablet 1 0
+expecttoast Presenting
+drag 400 300 450 330
+expectstrokes 0
+key Escape
+expecttablet 0 1
+key ctrl+p
+type print note
+key Return
+expecttoast Sent to the printer
+key alt+p
+click 729 740
+pen 400 200 450 230 500 200
+click 829 740
+pen 400 210 450 240 500 210
+expectcolor 0 red
+key alt+l
+click 450 222
+key ctrl+bracketright
+expecttoast Brought to the front
+expectcolor 1 red
+key ctrl+bracketleft
+expectcolor 0 red
