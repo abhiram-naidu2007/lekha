@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev wayland-protocols libegl-dev libgles-dev \
+            libegl-mesa0 libgl1-mesa-dri libfreetype-dev libharfbuzz-dev \
+            libxkbcommon-dev libfontconfig-dev libpng-dev zlib1g-dev libicu-dev \
+            libcairo2 fonts-inter hunspell-en-us libhunspell-1.7-0
+
+      - name: Zig
+        run: |
+          curl -fsSL --retry 3 -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c --quiet
+          tar -xJf zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+
+      - name: PDFium
+        run: tools/get-pdfium.sh
+
+      - name: Tests (debug)
+        run: tests/run.sh Debug
+
+      - name: Tests (release)
+        run: tests/run.sh ReleaseFast

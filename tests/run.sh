@@ -7,7 +7,8 @@ nice zig build -Doptimize="$mode"
 fail=0
 htr=${LEKHA_HTR:-${XDG_DATA_HOME:-$HOME/.local/share}/lekha/htr.bin}
 for f in tests/*.lks; do
-    case $f in tests/htr*) [ -f "$htr" ] || { echo "$f: skipped, no model (tools/get-htr.sh)"; continue; } ;; esac
+    case $f in tests/htr*|tests/inkchip*) [ -f "$htr" ] || { echo "$f: skipped, no model (tools/get-htr.sh)"; continue; } ;; esac
+    case $f in tests/pdf*) [ -f "${LEKHA_PDFIUM:-$HOME/.local/opt/pdfium/lib/libpdfium.so}" ] || { echo "$f: skipped, no PDFium (tools/get-pdfium.sh)"; continue; } ;; esac
     case $f in tests/spell*) [ -f /usr/share/hunspell/en_US.dic ] || { echo "$f: skipped, no hunspell dictionary"; continue; } ;; esac
     t=$(mktemp -d)
     out=$(LEKHA_DIR="$t" zig-out/bin/lekha --render "$t/out.png" --script "$f" 2>&1 | grep -v '^MESA' || true)
