@@ -25,7 +25,7 @@ jobs:
             pkg-config libwayland-dev wayland-protocols libegl-dev libgles-dev \
             libegl-mesa0 libgl1-mesa-dri libfreetype-dev libharfbuzz-dev \
             libxkbcommon-dev libfontconfig-dev libpng-dev zlib1g-dev libicu-dev \
-            libcairo2 fonts-inter hunspell-en-us libhunspell-1.7-0
+            libcairo2 libopus0 libogg0 fonts-inter hunspell-en-us libhunspell-1.7-0
 
       - name: Zig
         run: |

@@ -180,6 +180,7 @@ pub const Cmd = enum {
     laser,
     record_audio,
     play_audio,
+    delete_audio,
     fill_ink,
     draw_axes,
     export_xopp,
@@ -313,6 +314,7 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .laser, .name = "Laser pointer: ink that fades, for showing", .keys = "" },
     .{ .cmd = .record_audio, .name = "Record audio with this note (start or stop)", .keys = "Ctrl Shift A" },
     .{ .cmd = .play_audio, .name = "Play or pause this note's recording", .keys = "" },
+    .{ .cmd = .delete_audio, .name = "Delete this note's recording", .keys = "" },
     .{ .cmd = .fill_ink, .name = "Fill the chosen shapes", .keys = "" },
     .{ .cmd = .draw_axes, .name = "Draw axes: drag out a graph's x and y axes", .keys = "" },
     .{ .cmd = .export_xopp, .name = "Export note as a Xournal++ file", .keys = "" },
@@ -800,6 +802,10 @@ pub const App = struct {
     pub const audioTick = app_audio.audioTick;
     pub const drawAudio = app_audio.drawAudio;
     pub const audioPress = app_audio.audioPress;
+    pub const deleteRecording = app_audio.deleteCurrentRecording;
+    pub const recButtonRect = app_audio.recButtonRect;
+    pub const audioTrashRect = app_audio.trashRect;
+    pub const audioCloseRect = app_audio.closeRect;
     pub const playMs = app_audio.playMs;
     pub const toggleFill = app_more.toggleFill;
     pub const addAxes = app_more.addAxes;

@@ -14,15 +14,17 @@ It's written in Zig and draws everything itself with OpenGL, straight on Wayland
 
 ## What you can do with it
 
-Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing. Misspelt words get a dotted red line, and right-clicking one offers fixes, using the Hunspell dictionary that's already on most Linux systems. Text can be coloured, headings fold away with the little arrow next to them, and Ctrl and the plus key zooms in (a pinch on the trackpad does too).
+Type like you would anywhere else. Headings, lists, checklists, quotes, code and tables are all there, and Markdown shortcuts like `# ` or `**bold**` work while you type. Select some text and a small bar appears with the formatting buttons. Right-click anything and you'll get the options that make sense for that thing. Misspelt words get a dotted red line, and right-clicking one offers fixes, using the Hunspell dictionary that's already on most Linux systems. Text can be coloured, headings fold away with the little arrow next to them, `Ctrl+Shift+O` jumps to any heading in the note, ticked checklist items can move to the bottom of their list, and Ctrl and the plus key zooms in (a pinch on the trackpad does too).
 
 Maths works the way it does on most of the internet: type `$$ ` for a formula on its own line, or put `$x^2$` inside a sentence. It's typeset properly, fractions and square roots and all, with the STIX Two Math font that comes inside the app.
 
 Pick up the pen and write wherever you like on the page. It feels pressure, and there are five pens plus a highlighter. If you hold the pen still at the end of a line, your wobbly circle becomes a proper circle. Scribble over something to delete it, or draw a line through words to cross them out. When you stop for a second, a small chip above your writing shows what it thinks you wrote, and tapping it swaps the ink for text. Lasso something and press Ctrl+Shift+T if you'd rather choose yourself. It does well with neat handwriting. Doctor's-prescription handwriting, less so. Search finds words in your handwriting too, even the ones you never converted.
 
-Lasso some ink to move it, scale it from a corner or turn it with the knob on top. Draw a few boxes and arrows, lasso them and press Ctrl+Shift+D, and they become a proper flowchart with your handwriting as the labels. Drag in the thin strip at the left edge to make room in the middle of a page. Hold Alt to erase without switching tools, and Ctrl+click any ink to pick up its colour and pen, like the eyedropper in Procreate.
+Lasso some ink to move it, scale it from a corner or turn it with the knob on top (hold Shift while dragging for a rectangle). Selected shapes can be filled in from `Ctrl+P`, and `Draw axes` lets you drag out x and y axes with arrows and tick marks. Draw a few boxes and arrows, lasso them and press Ctrl+Shift+D, and they become a proper flowchart with your handwriting as the labels. Drag in the thin strip at the left edge to make room in the middle of a page. Hold Alt to erase without switching tools, and Ctrl+click any ink to pick up its colour and pen, like the eyedropper in Procreate.
 
-Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides, and search finds the words inside it. Xournal++ files open too. When you're done, any note exports as a PDF with real text you can select, or prints. F5 makes the note fill the screen with a laser pointer, for when you have to explain it to someone.
+Press `Ctrl+Shift+A` or click the mic button in the header to record audio alongside the note. Recordings save next to the note as `.opus` files. During playback, ink you wrote later stays faint and fills in as the audio reaches it, and tapping a stroke in text mode jumps straight to when you wrote it. Recordings can be scrubbed, switched or deleted right from the playback bar.
+
+Drop a PDF in and you can write on its pages, which is exactly what I wanted for lecture slides, and search finds the words inside it. Xournal++ files open and export too. When you're done, any note exports as a PDF with real text you can select (filled shapes stay filled), or prints. F5 makes the note fill the screen with a laser pointer, for when you have to explain it to someone.
 
 Charts and diagrams are written as a few lines of plain text and drawn while you type, a bit like Mermaid. Flowcharts, mind maps, sequence, class, database and Gantt diagrams all work. You can drag the boxes around afterwards and export any of it as a PNG or SVG.
 
@@ -47,7 +49,7 @@ It isn't all good news. About 44 MB of that memory is a library the Intel graphi
 
 ## Installing
 
-You'll need Zig 0.17.1 and the usual desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU.
+You'll need Zig 0.17.1 and the usual desktop libraries: Wayland, EGL, GLESv2, FreeType, HarfBuzz, xkbcommon, fontconfig, libpng, zlib and ICU. PDF export loads `libcairo2` at runtime, and audio recording and playback load `libopus`, `libogg` and PulseAudio or PipeWire at runtime.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix ~/.local
@@ -57,7 +59,7 @@ tools/get-htr.sh      # if you want handwriting to text
 
 The two scripts download PDFium and the handwriting model and check them against fixed hashes. lekha only loads them the first time you open a PDF or convert handwriting, so you can skip either one.
 
-Your notes live in `~/Documents/Notes`, one folder per note, with the text in a JSON file and any pictures next to it. Each stroke keeps when it was drawn, down to every point, the way Apple's PencilKit does, so replays and handwriting reading know how you actually wrote it. There's no database, no account, and nothing leaves your computer. Set `LEKHA_DIR` if you'd like them somewhere else.
+Your notes live in `~/Documents/Notes`, one folder per note, with the text in a JSON file and any pictures or `.opus` recordings next to it. Each stroke keeps when it was drawn, down to every point, the way Apple's PencilKit does, so replays, audio sync and handwriting reading know how you actually wrote it. There's no database, no account, and nothing leaves your computer. Set `LEKHA_DIR` if you'd like them somewhere else.
 
 ## Tests
 
@@ -70,13 +72,13 @@ Each test is a short script in `tests/` that types, clicks and draws in an invis
 
 ## What it can't do yet
 
-Handwriting recognition only knows English and gets about one character in sixteen wrong. There are no layers, and no audio recording that plays back with your notes the way Notability does it. And since it's a project I work on in my spare time, the note format might still change.
+Handwriting recognition only knows English and gets about one character in sixteen wrong. There are no layers yet, and since it's a project I work on in my spare time, the note format might still change.
 
 I'd also love to say it's been tested with lots of tablets. So far the pen side has only met a mouse and my test scripts, because the tablet is still on its way.
 
 ## Thanks
 
-lekha borrows ideas from a lot of people's work. Apple Notes and GoodNotes showed me what a notes app should feel like, and Procreate showed how little interface a drawing app actually needs. Ink & Switch's Muse convinced me to keep modes and chrome out of the way. Steve Ruiz's perfect-freehand taught me a lot about how a stroke should start and end, and Rnote and Xournal++ proved this kind of app can be done on Linux. I read through both of their source code more than once. The selection handles, the laser, isometric paper, dashed lines and the Xournal++ import all started there.
+lekha borrows ideas from a lot of people's work. Apple Notes, Notability and GoodNotes showed me what a notes app should feel like, and Procreate showed how little interface a drawing app actually needs. Ink & Switch's Muse convinced me to keep modes and chrome out of the way. Steve Ruiz's perfect-freehand taught me a lot about how a stroke should start and end, and Rnote and Xournal++ proved this kind of app can be done on Linux. I read through both of their source code more than once. The selection handles, the laser, isometric paper, dashed lines, filled shapes, drawn axes and the Xournal++ import and export all started there.
 
 Handwriting recognition uses [OnlineHTR](https://github.com/PellelNitram/OnlineHTR) by Martin Lellep, based on Google's paper on fast LSTM handwriting recognition (Carbune et al., 2020). The model was trained on the IAM-OnDB dataset, which only allows non-commercial use, so the same goes for the model. The download script fetches it from the author's page; it isn't part of this repository.
 

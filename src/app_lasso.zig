@@ -163,7 +163,7 @@ pub fn xformApply(a: *App, into_doc: bool) void {
         const org = a.pg().strokeOrigin(&a.d, s);
         for (o.points, 0..) |p, k| {
             const q = xformPoint(xf, .{ org[0] + p.x, org[1] + p.y });
-            s.points[k] = .{ .x = q[0] - org[0], .y = q[1] - org[1], .p = p.p };
+            s.points[k] = .{ .x = q[0] - org[0], .y = q[1] - org[1], .p = p.p, .t = p.t };
         }
         s.width = if (xf.rotate) o.width else std.math.clamp(o.width * xf.k, 0.3, 60);
         s.computeBounds();

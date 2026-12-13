@@ -5,6 +5,7 @@ const App = app.App;
 const doc = @import("doc.zig");
 const sys = @import("sys.zig");
 const shapes = @import("shapes.zig");
+const theme = @import("theme.zig");
 
 pub fn toggleFill(a: *App) void {
     if (a.ink_sel.items.len == 0) return a.say("Choose shapes with the lasso first");
@@ -98,10 +99,19 @@ pub fn exportXopp(a: *App) void {
         bottom = @max(bottom, o[1] + s.bounds.y + s.bounds.h);
     }
     xml.print(a.gpa, "<?xml version=\"1.0\" standalone=\"no\"?>\n<xournal creator=\"lekha\" fileversion=\"4\">\n<page width=\"595.0\" height=\"{d:.1}\">\n<background type=\"solid\" color=\"#ffffffff\" style=\"plain\"/>\n<layer>\n", .{@max(842, bottom * k + 40)}) catch return;
+    const light = theme.Theme.light;
     for (a.d.strokes.items) |*s| {
         const o = pv.strokeOrigin(&a.d, s);
-        const col = a.th.ink(s.color);
-        xml.print(a.gpa, "<stroke tool=\"{s}\" color=\"#{x:0>2}{x:0>2}{x:0>2}ff\" width=\"{d:.2}\">", .{ if (s.tool == .marker) "highlighter" else "pen", @as(u8, @intFromFloat(col.r * 255)), @as(u8, @intFromFloat(col.g * 255)), @as(u8, @intFromFloat(col.b * 255)), s.width * k * (if (s.tool == .marker) @as(f32, 3.2) else 1) }) catch return;
+        const col = light.ink(s.color);
+        xml.print(a.gpa, "<stroke tool=\"{s}\" color=\"#{x:0>2}{x:0>2}{x:0>2}{s}\"{s} width=\"{d:.2}\">", .{
+            if (s.tool == .marker) "highlighter" else "pen",
+            @as(u8, @intFromFloat(col.r * 255)),
+            @as(u8, @intFromFloat(col.g * 255)),
+            @as(u8, @intFromFloat(col.b * 255)),
+            if (s.tool == .marker) "7f" else "ff",
+            if (s.fill) " fill=\"56\"" else "",
+            s.width * k * (if (s.tool == .marker) @as(f32, 3.2) else 1),
+        }) catch return;
         for (s.points) |p| xml.print(a.gpa, "{d:.2} {d:.2} ", .{ (o[0] + p.x) * k, (o[1] + p.y) * k }) catch return;
         xml.appendSlice(a.gpa, "</stroke>\n") catch return;
     }

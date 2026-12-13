@@ -813,7 +813,7 @@ pub fn drawFoldMarks(a: *App, o: [2]f32) void {
 }
 
 pub fn textClick(a: *App, px: f32, py: f32, mods: Mods) void {
-    if (a.player != null) if (a.strokeAtPage(px, py)) |si| if (a.seekToStroke(si)) return;
+    if (a.d.recordings.items.len > 0 and !mods.shift and !mods.ctrl) if (a.strokeAtPage(px, py)) |si| if (a.seekToStroke(si)) return;
     if (a.clicked.count == 1) if (a.headingAt(px, py)) |hb| return a.toggleFold(hb);
     const pos = a.pg().hit(&a.d, px, py);
     // checkbox?
@@ -1392,6 +1392,26 @@ pub fn penDown(a: *App, kind: PenKind, x: f32, y: f32, pressure: f32) void {
     }
     if (a.ring != null) return a.ringPress(x, y);
     if (a.laser and kind == .pen and !a.pen_btn1) return a.button(.left, true, .{});
+    if (kind == .pen and !a.pen_btn1) {
+        const ap = a.toPage(x, y);
+        if (a.axes_armed) {
+            a.axes_armed = false;
+            a.axes_from = ap;
+            a.drag = .space;
+            a.space_y0 = ap[1];
+            a.space_dy = 0;
+            a.needs_frame = true;
+            return;
+        }
+        if (a.space_armed) {
+            a.space_armed = false;
+            a.drag = .space;
+            a.space_y0 = ap[1];
+            a.space_dy = 0;
+            a.needs_frame = true;
+            return;
+        }
+    }
     if (kind == .pen and (a.tool == .pen or a.tool == .marker)) {
         const hp = a.toPage(x, y);
         if (a.shapeHandleAt(hp[0], hp[1])) |vi| return a.startShapeEdit(vi);

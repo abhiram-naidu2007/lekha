@@ -184,6 +184,7 @@ pub fn chooseTemplate(a: *App) void {
 }
 
 pub fn deleteNote(a: *App) void {
+    a.stopAudio();
     const i = a.note orelse return;
     a.saveNow();
     a.st.trash(i) catch |e| {

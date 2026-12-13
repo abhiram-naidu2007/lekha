@@ -116,6 +116,17 @@ pub fn hoverTip(a: *App) ?Tip {
     if (a.toggleRect().contains(a.mx, a.my)) return .{ .rc = a.toggleRect(), .text = "Notes list   Ctrl \\", .above = false };
     if (a.newRect().contains(a.mx, a.my)) return .{ .rc = a.newRect(), .text = "New note   Ctrl N", .above = false };
     if (a.rewind != null) return null;
+    if (a.note != null and !a.capture and !a.tablet) {
+        const rb = a.recButtonRect();
+        if (rb.contains(a.mx, a.my)) {
+            if (a.recorder == null and a.d.recordings.items.len > 0 and a.mx < rb.x + rb.h) return .{ .rc = rb, .text = "Play recording", .above = false };
+            return .{ .rc = rb, .text = "Record audio   Ctrl Shift A", .above = false };
+        }
+        if (a.player != null) {
+            if (a.audioTrashRect().contains(a.mx, a.my)) return .{ .rc = a.audioTrashRect(), .text = "Delete recording", .above = true };
+            if (a.audioCloseRect().contains(a.mx, a.my)) return .{ .rc = a.audioCloseRect(), .text = "Close player", .above = true };
+        }
+    }
     for (head_btns, 0..) |hb, i| {
         const rc = a.headBtnRect(i);
         if (rc.contains(a.mx, a.my)) return .{ .rc = rc, .text = hb.tip, .above = false };

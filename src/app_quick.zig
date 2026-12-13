@@ -592,6 +592,7 @@ pub fn run(a: *App, cmd: Cmd) void {
         .trash_open => a.openTrash(),
         .record_audio => a.toggleRecord(),
         .play_audio => a.togglePause(),
+        .delete_audio => a.deleteRecording(),
         .fill_ink => a.toggleFill(),
         .draw_axes => {
             a.axes_armed = true;

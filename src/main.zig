@@ -784,7 +784,10 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ sys.getenv("LEKHA_DIR") orelse ".", rest[0..fsp] }) catch fail(ln_no, "path", rest);
                 const body = sys.readFile(gpa, p, 64 << 20) catch fail(ln_no, "cannot read", p);
                 defer gpa.free(body);
-                if (std.mem.count(u8, body, rest[fsp + 1 ..]) == 0) fail(ln_no, "file lacks", rest[fsp + 1 ..]);
+                const needle = rest[fsp + 1 ..];
+                if (needle.len == 0) {
+                    if (body.len == 0) fail(ln_no, "empty file", p);
+                } else if (std.mem.count(u8, body, needle) == 0) fail(ln_no, "file lacks", needle);
             } else if (std.mem.eql(u8, cmd, "exportpdf")) {
                 a.exportPdf();
             } else if (std.mem.eql(u8, cmd, "expectorder")) {
@@ -940,6 +943,19 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 if (i >= a.d.strokes.items.len or !std.mem.eql(u8, @tagName(a.d.strokes.items[i].tool), want)) {
                     std.log.err("script line {d}: stroke {d} brush is not {s}", .{ ln_no, i, want });
                     std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "expectaudio") and nn >= 1) {
+                const want: usize = @intFromFloat(nums[0]);
+                if (a.d.recordings.items.len != want) {
+                    std.log.err("script line {d}: {d} recordings, expected {d}", .{ ln_no, a.d.recordings.items.len, want });
+                    std.process.exit(1);
+                }
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                _ = it.next();
+                if (it.next()) |st| {
+                    const playing = a.player != null;
+                    if (std.mem.eql(u8, st, "playing") and !playing) fail(ln_no, "audio not playing", rest);
+                    if (std.mem.eql(u8, st, "idle") and playing) fail(ln_no, "audio still playing", rest);
                 }
             } else if (std.mem.eql(u8, cmd, "expectcolor") and nn >= 1) {
                 // expectcolor I: stroke I has palette colour index (ink red orange yellow green blue purple)

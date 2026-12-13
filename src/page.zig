@@ -378,8 +378,14 @@ pub const Page = struct {
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
         const paper0 = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
         if (r.vec) |vv| {
+            const col = paperInk(th, s.color, s.tool, paper0);
+            if (s.fill and s.points.len > 2) {
+                p.fill_verts.clearRetainingCapacity();
+                for (s.points) |q| p.fill_verts.append(p.gpa, .{ q.x, q.y }) catch break;
+                vv.fillPoly(p.fill_verts.items, v.ox + o[0], v.oy + o[1], col.alpha(col.a * 0.22));
+            }
             ink.meshStyled(p.gpa, s.points, s.width, s.tool, s.dash, &p.verts) catch return;
-            vv.mesh(p.verts.items, v.ox + o[0], v.oy + o[1], 1, paperInk(th, s.color, s.tool, paper0));
+            vv.mesh(p.verts.items, v.ox + o[0], v.oy + o[1], 1, col);
             s.mesh_dirty = true;
             return;
         }

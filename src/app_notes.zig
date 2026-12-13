@@ -288,7 +288,7 @@ pub fn open(a: *App, index_in: usize) void {
 }
 
 pub fn noteIsEmpty(a: *const App) bool {
-    if (a.note == null or a.d.strokes.items.len > 0 or a.d.blocks.items.len > 2) return false;
+    if (a.note == null or a.d.strokes.items.len > 0 or a.d.recordings.items.len > 0 or a.d.blocks.items.len > 2) return false;
     for (a.d.blocks.items) |b| if (b.text.items.len > 0 or b.attrs.kind == .image or b.attrs.kind == .chart or b.attrs.kind == .table) return false;
     return true;
 }
@@ -307,6 +307,7 @@ pub fn newNote(a: *App) void {
 
 /// Makes `d` a new note in `folder` and opens it (the document is taken either way).
 pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
+    a.stopAudio();
     a.exitReplay(false);
     var d = d_in;
     const idx = a.st.create(folder, &d) catch |e| {

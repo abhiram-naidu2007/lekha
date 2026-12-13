@@ -197,6 +197,18 @@ pub const Doc = struct {
         }
     }
 
+    pub fn fillPoly(d: *Doc, pts: []const [2]f32, tx: f32, ty: f32, col: theme.Color) void {
+        if (col.a <= 0 or pts.len < 3) return;
+        const a = d.a;
+        a.new_path(d.cr);
+        a.move_to(d.cr, tx + pts[0][0], ty + pts[0][1]);
+        for (pts[1..]) |pt| a.line_to(d.cr, tx + pt[0], ty + pt[1]);
+        a.close_path(d.cr);
+        a.fill_rule(d.cr, 0);
+        d.color(col);
+        a.fill(d.cr);
+    }
+
     pub fn mesh(d: *Doc, verts: []const [2]f32, tx: f32, ty: f32, k: f32, col: theme.Color) void {
         if (col.a <= 0 or verts.len < 3) return;
         const a = d.a;

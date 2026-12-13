@@ -61,12 +61,13 @@ footer { margin-top: 72px; color: var(--soft); font-size: 14px; border-top: 1px 
 
 <h2>What it does</h2>
 <ul class="plain">
-<li><b>Type.</b> <span>Headings, lists, checklists, tables, code, colours, folding sections, Markdown as you type, spell check.</span></li>
-<li><b>Write.</b> <span>Pressure, five pens and a highlighter, shapes that snap and can be reshaped, scale and rotate, dashed lines, a laser for presenting.</span></li>
+<li><b>Type.</b> <span>Headings, lists, checklists (with ticked items moved to the bottom), tables, code, colours, folding sections, <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd> to jump to a heading, Markdown as you type, spell check.</span></li>
+<li><b>Write.</b> <span>Pressure, five pens and a highlighter, shapes that snap and can be reshaped, filled shapes, drawn x/y axes, rectangle lasso (<kbd>Shift</kbd>), scale and rotate, dashed lines, a laser for presenting.</span></li>
+<li><b>Record.</b> <span>Audio saved as <code>.opus</code> files alongside the note. Ink written later stays faint and fills in during playback, and tapping a stroke jumps to when you wrote it.</span></li>
 <li><b>Read handwriting.</b> <span>Pause and a chip offers your writing as text. Search finds handwritten words you never converted.</span></li>
 <li><b>Maths.</b> <span><code>$x^2$</code> inline and <code>$$</code> blocks, typeset from the font's own maths tables.</span></li>
 <li><b>Diagrams.</b> <span>Flowcharts, mind maps, sequence and Gantt from a few lines of text, or draw boxes and arrows and turn them into one.</span></li>
-<li><b>PDFs.</b> <span>Write on lecture slides, search inside them, export any note as a PDF with real text. Xournal++ files open too.</span></li>
+<li><b>PDFs.</b> <span>Write on lecture slides, search inside them, export any note as a PDF with real text. Xournal++ files open and export too.</span></li>
 <li><b>Link and look back.</b> <span><code>[[links]]</code>, #tags, a graph of everything, and a replay of how each note was written.</span></li>
 </ul>
 
@@ -97,7 +98,9 @@ tools/get-htr.sh      # handwriting to text, optional</code></pre>
 <table>
 <tr><td><kbd>Ctrl</kbd> <kbd>P</kbd></td><td>Every command, by name</td></tr>
 <tr><td><kbd>F1</kbd></td><td>Every feature and its key</td></tr>
-<tr><td><kbd>Alt</kbd> <kbd>P</kbd> / <kbd>Alt</kbd> <kbd>L</kbd></td><td>Pen / lasso</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>O</kbd> / <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></td><td>Open a note / jump to a heading</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd></td><td>Record audio with this note</td></tr>
+<tr><td><kbd>Alt</kbd> <kbd>P</kbd> / <kbd>Alt</kbd> <kbd>L</kbd></td><td>Pen / lasso (<kbd>Shift</kbd>+drag for a rectangle)</td></tr>
 <tr><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> / <kbd>D</kbd></td><td>Lassoed ink to text / to a diagram</td></tr>
 <tr><td><kbd>F5</kbd></td><td>Present with the laser</td></tr>
 <tr><td><kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></td><td>Zoom</td></tr>
@@ -105,10 +108,10 @@ tools/get-htr.sh      # handwriting to text, optional</code></pre>
 <p style="margin-top:14px">Any key can be changed in <code>~/.config/lekha/keys.conf</code>.</p>
 
 <h2 id="files">Your files</h2>
-<p>Notes live in <code>~/Documents/Notes</code>, one folder per note: <code>note.json</code> for the text and ink, pictures and PDFs beside it, and a small replay file. No database, no account, nothing leaves your computer. Every stroke keeps when each point was drawn, so replays and handwriting reading know how you actually wrote.</p>
+<p>Notes live in <code>~/Documents/Notes</code>, one folder per note: <code>note.json</code> for the text and ink, pictures, <code>.opus</code> recordings and PDFs beside it, and a small replay file. No database, no account, nothing leaves your computer. Every stroke keeps when each point was drawn, so replays, audio sync and handwriting reading know how you actually wrote.</p>
 
 <h2>Thanks</h2>
-<p>Ideas from Apple Notes, GoodNotes, Procreate, Rnote, Xournal++, Krita and Ink &amp; Switch's Muse. Handwriting model from <a href="https://github.com/PellelNitram/OnlineHTR">OnlineHTR</a> (non-commercial). PDFs by <a href="https://pdfium.googlesource.com/pdfium/">PDFium</a>. Maths set in <a href="https://github.com/stipub/stixfonts">STIX Two Math</a>.</p>
+<p>Ideas from Apple Notes, Notability, GoodNotes, Procreate, Rnote, Xournal++, Krita and Ink &amp; Switch's Muse. Handwriting model from <a href="https://github.com/PellelNitram/OnlineHTR">OnlineHTR</a> (non-commercial). PDFs by <a href="https://pdfium.googlesource.com/pdfium/">PDFium</a>. Maths set in <a href="https://github.com/stipub/stixfonts">STIX Two Math</a>.</p>
 
 <footer>lekha is a spare-time project. The note format may still change.</footer>
 </main>

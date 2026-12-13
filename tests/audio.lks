@@ -1,4 +1,4 @@
-# Audio (fake microphone in tests): record while writing, the note keeps the recording; Go to heading; ticked items move down
+# Audio (fake microphone in tests): record, play, tap stroke to seek, delete recording, Go to heading, ticked items move down, axes, rectangle lasso, fill, xopp export
 type Rec\n
 key ctrl+shift+a
 expecttoast Recording
@@ -9,7 +9,27 @@ key ctrl+shift+a
 expecttoast Kept
 save
 expectfile Rec.lekha/note.json|"recordings"
+expectaudio 1 idle
 key alt+t
+click 450 230
+sleepms 20
+expectaudio 1 playing
+click 969 684
+expecttoast Deleted
+expectaudio 0 idle
+key ctrl+shift+a
+sleepms 400
+key ctrl+shift+a
+expectaudio 1 idle
+key ctrl+p
+type delete this note
+key Return
+expecttoast Deleted
+expectaudio 0 idle
+save
+reopen
+expectaudio 0 idle
+
 key ctrl+End
 type # Part A\n
 type [] one\n
@@ -18,3 +38,33 @@ type three
 key ctrl+p
 type move ticked
 key Return
+expect 2 one
+expect 3 three
+expect 4 two
+key ctrl+shift+o
+type Part A
+key Return
+type X
+expectstart 1 XPart A
+key ctrl+p
+type draw axes
+key Return
+drag 420 420 560 540
+expectstrokes 9
+key alt+l
+hold shift
+drag 380 180 520 260
+hold none
+expectinksel 1
+key ctrl+p
+type fill the chosen
+key Return
+key ctrl+z
+key ctrl+shift+z
+save
+expectfile Rec.lekha/note.json|"fill": true
+key ctrl+p
+type export note as a xournal
+key Return
+expecttoast .xopp
+expectfile .exports/Rec.xopp|

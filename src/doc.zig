@@ -583,8 +583,9 @@ pub const Doc = struct {
     }
 
     pub fn deleteStroke(d: *Doc, i: usize) !void {
-        const s = d.strokes.items[i];
-        d.apply(.{ .del_stroke = .{ .stroke = .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = try d.gpa.dupe(Point, s.points) } } });
+        var sv = d.savedOf(i);
+        sv.points = try d.gpa.dupe(Point, sv.points);
+        d.apply(.{ .del_stroke = .{ .stroke = sv } });
     }
 
     // ------------------------------------------------------------ queries
@@ -709,4 +710,25 @@ test "list numbers follow structure" {
     try std.testing.expectEqual(@as(u32, 1), d.listNumber(2));
     try std.testing.expectEqual(@as(u32, 3), d.listNumber(3));
     try std.testing.expectEqual(@as(u32, 1), d.listNumber(5));
+}
+
+test "deleting a stroke preserves fill, dash, and timing on undo" {
+    const gpa = std.testing.allocator;
+    var d = try Doc.initEmpty(gpa);
+    defer d.deinit();
+    var pts = [_]Point{ .{ .x = 0, .y = 0, .p = 0.5 }, .{ .x = 20, .y = 0, .p = 0.5 }, .{ .x = 10, .y = 20, .p = 0.5 } };
+    d.begin(.{}, .other);
+    try d.addStroke(.{ .id = 123, .block = d.blocks.items[0].id, .x = 10, .y = 20, .tool = .pen, .color = .blue, .width = 2, .points = &pts, .t0 = 987654, .ms = 420, .dash = 1, .fill = true });
+    d.commit(.{});
+    d.begin(.{}, .other);
+    try d.deleteStroke(0);
+    d.commit(.{});
+    try std.testing.expectEqual(@as(usize, 0), d.strokes.items.len);
+    _ = d.undoOnce();
+    try std.testing.expectEqual(@as(usize, 1), d.strokes.items.len);
+    const s = d.strokes.items[0];
+    try std.testing.expect(s.fill);
+    try std.testing.expectEqual(@as(u8, 1), s.dash);
+    try std.testing.expectEqual(@as(i64, 987654), s.t0);
+    try std.testing.expectEqual(@as(u32, 420), s.ms);
 }

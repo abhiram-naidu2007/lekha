@@ -356,9 +356,21 @@ pub const Player = struct {
                 p.pos.store(if (i > 0) pk[i - 1].end -| pre_skip else 0, .release);
                 if (pa) |s| _ = pulse.?.flush(s, &err);
             }
-            if (p.paused.load(.acquire) or i >= pk.len) {
+            if (p.paused.load(.acquire)) {
                 _ = c.usleep(10_000);
                 continue;
+            }
+            if (i >= pk.len) {
+                if (pa) |s| {
+                    var left = @min(pulse.?.latency(s, &err), 2_000_000);
+                    while (left > 0 and !p.stop_flag.load(.acquire) and p.seek_to.load(.acquire) < 0) {
+                        const step = @min(left, 10_000);
+                        _ = c.usleep(@intCast(step));
+                        left -= step;
+                    }
+                    if (p.seek_to.load(.acquire) >= 0) continue;
+                }
+                break;
             }
             const got = a.decode(dec, p.track.data.ptr + pk[i].off, pk[i].len, &pcm, pcm.len, 0);
             i += 1;
