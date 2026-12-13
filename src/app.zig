@@ -443,6 +443,7 @@ pub const App = struct {
     rewind: ?*Rewind = null,
     /// when the stroke being drawn began (its drawing time goes on the tape)
     ink_started: i64 = 0,
+    ink_started_wall: i64 = 0,
     /// the user's settings (Settings panel, ~/.config/lekha/settings.conf)
     cfg: settings_mod.Settings = .{},
     /// the Help sheet or Settings, over everything
@@ -1120,8 +1121,11 @@ pub const App = struct {
                 for (strokes.items) |s| a.gpa.free(s);
                 strokes.deinit(a.gpa);
             }
+            var times: std.ArrayList([2]f64) = .empty;
+            defer times.deinit(a.gpa);
             for (l.items) |si| {
                 const s = &a.d.strokes.items[si];
+                times.append(a.gpa, .{ @as(f64, @floatFromInt(s.t0)) / 1000, @as(f64, @floatFromInt(s.ms)) / 1000 }) catch return false;
                 const o = a.pg().strokeOrigin(&a.d, s);
                 const pts = a.gpa.alloc([2]f32, s.points.len) catch return false;
                 for (s.points, 0..) |p, k| pts[k] = .{ o[0] + p.x, o[1] + p.y };
@@ -1130,7 +1134,7 @@ pub const App = struct {
                     return false;
                 };
             }
-            const pts = htr.fromInk(a.gpa, strokes.items) catch continue;
+            const pts = htr.fromTimedInk(a.gpa, strokes.items, times.items) catch continue;
             defer a.gpa.free(pts);
             const txt = htr.recognize(model, a.gpa, pts) catch continue;
             if (txt.len == 0) {
@@ -6330,6 +6334,7 @@ pub const App = struct {
 
     fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
         a.ink_started = sys.nowMs();
+        a.ink_started_wall = sys.wallMs();
         a.ink_ruled = false;
         // each brush has its own feel: (smoothing cutoff, speed factor, pressure exponent)
         const k: [3]f32 = switch (t) {
@@ -6644,6 +6649,8 @@ pub const App = struct {
             .color = if (a.builder.tool == .marker) a.marker_color else a.color,
             .width = a.builder.width,
             .points = pts,
+            .t0 = a.ink_started_wall,
+            .ms = a.tw.stroke_ms,
         }) catch {};
         a.d.commit(a.sel);
         a.changed();

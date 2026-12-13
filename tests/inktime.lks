@@ -1,0 +1,6 @@
+# Each stroke keeps when it was drawn and how long it took (note.json "t" and "ms"); handwriting reading uses them
+type Timed\n
+key alt+p
+pen 400 200 450 230 500 200
+save
+expectfile Timed.lekha/note.json|"ms": 

@@ -102,6 +102,9 @@ pub const Stroke = struct {
     width: f32 = 2.2,
     /// points relative to the origin; p is pressure 0..1
     points: []Point,
+    /// when drawing started (wall ms) and how long it took; 0 when unknown
+    t0: i64 = 0,
+    ms: u32 = 0,
     /// bounds of the points (relative to the origin), widened by the stroke radius
     bounds: gl.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     mesh: gl.Mesh = .{},
@@ -153,7 +156,7 @@ pub const Op = union(enum) {
 pub const St = u16;
 
 pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []St };
-pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point };
+pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0 };
 
 pub const TxnKind = enum { typing, other };
 
@@ -352,7 +355,7 @@ pub const Doc = struct {
             },
             .add_stroke => |s| {
                 const pts = d.gpa.dupe(Point, s.stroke.points) catch return;
-                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts };
+                var st: Stroke = .{ .id = s.stroke.id, .block = s.stroke.block, .x = s.stroke.x, .y = s.stroke.y, .tool = s.stroke.tool, .color = s.stroke.color, .width = s.stroke.width, .points = pts, .t0 = s.stroke.t0, .ms = s.stroke.ms };
                 st.computeBounds();
                 d.strokes.append(d.gpa, st) catch d.gpa.free(pts);
                 d.ink_version += 1;
@@ -568,7 +571,7 @@ pub const Doc = struct {
     /// A stroke as data (its points borrowed).
     pub fn savedOf(d: *const Doc, i: usize) SavedStroke {
         const s = d.strokes.items[i];
-        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points };
+        return .{ .id = s.id, .block = s.block, .x = s.x, .y = s.y, .tool = s.tool, .color = s.color, .width = s.width, .points = s.points, .t0 = s.t0, .ms = s.ms };
     }
 
     pub fn deleteStroke(d: *Doc, i: usize) !void {

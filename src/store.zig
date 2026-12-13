@@ -570,6 +570,12 @@ pub const Store = struct {
                 .width = std.math.clamp(num(so.get("width")), 0.3, 60),
                 .points = pts,
             };
+            if (so.get("t")) |tv| if (tv == .integer) {
+                st.t0 = tv.integer;
+            };
+            if (so.get("ms")) |mv| if (mv == .integer) {
+                st.ms = @intCast(std.math.clamp(mv.integer, 0, 600_000));
+            };
             if (so.get("tool")) |t| if (t == .string) {
                 st.tool = std.meta.stringToEnum(doc.Tool, t.string) orelse .pen;
             };
@@ -637,7 +643,9 @@ pub const Store = struct {
         for (d.strokes.items, 0..) |s, i| {
             try w.raw(if (i == 0) "\n    {" else ",\n    {");
             const inv = 1 / d.ink_scale;
-            try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, \"points\": \"", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
+            try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, ", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
+            if (s.t0 != 0) try w.fmt("\"t\": {d}, \"ms\": {d}, ", .{ s.t0, s.ms });
+            try w.raw("\"points\": \"");
             const unit_pts = try gpa.dupe(doc.Point, s.points);
             defer gpa.free(unit_pts);
             if (d.ink_scale != 1) for (unit_pts) |*p| {
