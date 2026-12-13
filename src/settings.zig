@@ -36,6 +36,8 @@ pub const Settings = struct {
     /// keep every change on the note's tape (replay, restore any moment)
     tape: bool = true,
     spell: bool = true,
+    /// after a pause in writing, offer the handwriting as text in a chip above it
+    ink_chip: bool = true,
     sort: Sort = .edited,
 
     pub fn path(buf: []u8) []const u8 {

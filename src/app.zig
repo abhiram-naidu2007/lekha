@@ -524,6 +524,10 @@ pub const App = struct {
     space_armed: bool = false,
     xf: ?Xform = null,
     shape_edit: ?ShapeEdit = null,
+    recent_ink: std.ArrayList(u64) = .empty,
+    recent_end: i64 = 0,
+    chip_n: usize = 0,
+    chip_text: std.ArrayList(u8) = .empty,
     dash: u8 = 0,
     trashed: std.ArrayList(Trashed) = .empty,
     trash_purged: bool = false,
@@ -688,6 +692,8 @@ pub const App = struct {
         a.label_cache.deinit(a.gpa);
         a.binds.deinit(a.gpa);
         a.laser_pts.deinit(a.gpa);
+        a.recent_ink.deinit(a.gpa);
+        a.chip_text.deinit(a.gpa);
         a.clearTrashedList();
         a.trashed.deinit(a.gpa);
         a.laser_cuts.deinit(a.gpa);
@@ -2847,6 +2853,9 @@ pub const App = struct {
                 a.indexInk();
             } else next = if (next) |n| @min(n, @max(due, now + 50)) else @max(due, now + 50);
         }
+        if (a.cfg.ink_chip and a.recent_ink.items.len > 0 and a.chip_n != a.recent_ink.items.len and a.drag == .none) {
+            if (now - a.recent_end >= 1200) a.readRecent() else next = if (next) |n| @min(n, a.recent_end + 1200) else a.recent_end + 1200;
+        }
         if (!a.trash_purged and now - a.started_ms > 8000 and a.drag == .none) {
             a.trash_purged = true;
             a.loadTrashed(30 * std.time.ms_per_day);
@@ -2996,6 +3005,7 @@ pub const App = struct {
         a.drawFmtBar();
         a.drawLinkPeek();
         a.drawContext();
+        a.drawChip();
         a.drawNoteDrag();
         a.drawToast();
         a.drawTips();
@@ -5394,6 +5404,7 @@ pub const App = struct {
         .{ .name = "hover", .title = "Hover preview", .note = "A ring under the pen shows its size and colour" },
         .{ .name = "swap_buttons", .title = "Swap barrel buttons", .note = "Normally lower: erase · upper: tool ring, drag to scroll" },
         .{ .section = "Writing", .name = "spell", .title = "Check spelling", .note = "Red underline under words the dictionary doesn't know; right-click for fixes" },
+        .{ .name = "ink_chip", .title = "Offer handwriting as text", .note = "After you pause, a chip above the ink shows it as text; tap it to swap" },
         .{ .section = "History", .name = "tape", .title = "Keep every change", .note = "Replay a note and bring back any moment (Ctrl Shift R)" },
     };
 
@@ -6539,6 +6550,7 @@ pub const App = struct {
             a.drag = .laser;
             return;
         }
+        if (a.chipRect()) |cr| if (cr.contains(x, y)) return a.convertRecent();
         if (a.space_armed or a.inGutter(x, y)) {
             a.space_armed = false;
             a.drag = .space;
@@ -7231,6 +7243,7 @@ pub const App = struct {
             .dash = if (a.builder.tool == .marker) 0 else a.dash,
         }) catch {};
         a.d.commit(a.sel);
+        if (snapped == null and a.builder.tool != .marker) a.noteRecentInk(new_id) else a.recent_ink.clearRetainingCapacity();
         if (a.shape_edit) |*se| se.ver = a.d.version;
         a.changed();
     }
@@ -7250,7 +7263,9 @@ pub const App = struct {
         const bi = a.pg().blockAt(o[1] + miny);
         const top = a.pg().tops.items[bi];
         a.d.begin(a.sel, .other);
-        a.d.addStroke(.{ .id = sys.newId(), .block = a.d.blocks.items[bi].id, .x = o[0], .y = o[1] - top, .tool = .pen, .color = .ink, .width = 2.2, .points = pts }) catch {};
+        const rid = sys.newId();
+        a.d.addStroke(.{ .id = rid, .block = a.d.blocks.items[bi].id, .x = o[0], .y = o[1] - top, .tool = .pen, .color = .ink, .width = 2.2, .points = pts }) catch {};
+        a.noteRecentInk(rid);
         a.d.commit(a.sel);
         a.changed();
     }
@@ -7954,6 +7969,112 @@ pub const App = struct {
         a.d.commit(a.sel);
         a.ink_move = .{ 0, 0 };
         a.changed();
+    }
+
+    fn noteRecentInk(a: *App, id: u64) void {
+        const now = sys.nowMs();
+        if (now - a.recent_end > 4000) a.recent_ink.clearRetainingCapacity();
+        a.recent_ink.append(a.gpa, id) catch {};
+        a.recent_end = now;
+        a.chip_n = 0;
+        a.chip_text.clearRetainingCapacity();
+    }
+
+    fn readRecent(a: *App) void {
+        a.chip_n = a.recent_ink.items.len;
+        a.chip_text.clearRetainingCapacity();
+        var k: usize = 0;
+        for (a.recent_ink.items) |id| if (a.d.strokeIndex(id) != null) {
+            a.recent_ink.items[k] = id;
+            k += 1;
+        };
+        a.recent_ink.shrinkRetainingCapacity(k);
+        a.chip_n = k;
+        if (k == 0) return;
+        var pb: [1024]u8 = undefined;
+        if (!sys.exists(htrPath(&pb))) return;
+        var texts: std.ArrayList([]u8) = .empty;
+        defer {
+            for (texts.items) |t| a.gpa.free(t);
+            texts.deinit(a.gpa);
+        }
+        var my: f32 = 0;
+        if (!a.readInk(a.recent_ink.items, &texts, &my)) return;
+        for (texts.items, 0..) |t, i| {
+            if (i > 0) a.chip_text.append(a.gpa, ' ') catch {};
+            a.chip_text.appendSlice(a.gpa, t) catch {};
+        }
+        a.needs_frame = true;
+    }
+
+    fn chipRect(a: *App) ?Rect {
+        if (a.chip_text.items.len == 0 or a.recent_ink.items.len == 0 or a.chip_n != a.recent_ink.items.len) return null;
+        if (a.tool != .pen or a.drag != .none) return null;
+        const pv = a.pg();
+        var x0: f32 = std.math.inf(f32);
+        var y0: f32 = std.math.inf(f32);
+        for (a.recent_ink.items) |id| {
+            const i = a.d.strokeIndex(id) orelse return null;
+            const s = &a.d.strokes.items[i];
+            const o = pv.strokeOrigin(&a.d, s);
+            x0 = @min(x0, o[0] + s.bounds.x);
+            y0 = @min(y0, o[1] + s.bounds.y);
+        }
+        const po = a.pageOrigin();
+        const f = a.fonts.fileForWeight(.sans, .medium);
+        const w = @min(a.textW(a.chip_text.items, f, a.u(11.5)), a.u(320)) + a.u(56);
+        return .{ .x = po[0] + x0, .y = po[1] + y0 - a.u(34), .w = w, .h = a.u(26) };
+    }
+
+    fn drawChip(a: *App) void {
+        const rc = a.chipRect() orelse return;
+        const th = &a.th;
+        const hot = a.hover(rc);
+        a.r.shadow(rc, th.crust.alpha(0.35), rc.h / 2, a.u(8));
+        a.r.border(rc, if (hot) th.surface1 else th.surface, th.ink(.accent).alpha(0.6), 1, rc.h / 2);
+        const f = a.fonts.fileForWeight(.sans, .medium);
+        _ = a.text("Aa", rc.x + a.u(10), rc.y + rc.h / 2 + a.u(10.5) * 0.36, a.fonts.fileForWeight(.sans, .semibold), a.u(10.5), th.ink(.accent), null);
+        _ = a.text(a.chip_text.items, rc.x + a.u(34), rc.y + rc.h / 2 + a.u(11.5) * 0.36, f, a.u(11.5), th.fg, rc.w - a.u(44));
+    }
+
+    fn convertRecent(a: *App) void {
+        if (a.chip_text.items.len == 0) return;
+        const pv = a.pg();
+        var maxy: f32 = 0;
+        for (a.recent_ink.items) |id| if (a.d.strokeIndex(id)) |i| {
+            const s = &a.d.strokes.items[i];
+            const o = pv.strokeOrigin(&a.d, s);
+            maxy = @max(maxy, o[1] + s.bounds.y);
+        };
+        const bi = @min(pv.blockAt(maxy), @as(u32, @intCast(a.d.blocks.items.len - 1)));
+        var texts: std.ArrayList([]u8) = .empty;
+        defer {
+            for (texts.items) |t| a.gpa.free(t);
+            texts.deinit(a.gpa);
+        }
+        var my: f32 = 0;
+        if (!a.readInk(a.recent_ink.items, &texts, &my) or texts.items.len == 0) return;
+        a.d.begin(a.sel, .other);
+        for (a.recent_ink.items) |id| if (a.d.strokeIndex(id)) |i| a.d.deleteStroke(i) catch {};
+        const b = a.d.blocks.items[bi];
+        var at: u32 = bi;
+        for (texts.items, 0..) |txt, ti| {
+            if (ti == 0 and b.len() == 0 and bi > 0) {
+                a.d.replace(bi, 0, 0, txt, 0) catch {};
+            } else {
+                at += 1;
+                _ = a.d.insertBlock(at, .{}, txt) catch {};
+            }
+        }
+        a.sel = doc.Sel.caret(.{ .block = at, .off = a.blk(at).len() });
+        a.d.commit(a.sel);
+        a.recent_ink.clearRetainingCapacity();
+        a.chip_text.clearRetainingCapacity();
+        a.changed();
+    }
+
+    pub fn chipTextPub(a: *App) []const u8 {
+        return a.chip_text.items;
     }
 
     fn diagramFromInk(a: *App) void {
