@@ -88,7 +88,7 @@ pub const Tool = enum(u8) {
     }
 };
 
-pub const Point = struct { x: f32, y: f32, p: f32 };
+pub const Point = struct { x: f32, y: f32, p: f32, t: f32 = 0 };
 
 pub const Stroke = struct {
     id: u64,

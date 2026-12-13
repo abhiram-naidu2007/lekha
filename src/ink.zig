@@ -22,6 +22,7 @@ pub const Builder = struct {
     /// 1-euro filter state: the smoothed speed and the last event time
     speed: f32 = 0,
     last_ns: i64 = 0,
+    start_ns: i64 = 0,
     pressure: f32 = 0.5,
     has_pressure: bool = false,
     width: f32 = 2.2,
@@ -40,6 +41,7 @@ pub const Builder = struct {
         b.smooth = .{ x, y };
         b.speed = 0;
         b.last_ns = sys.nowNs();
+        b.start_ns = b.last_ns;
         b.has_pressure = p != null;
         b.pressure = p orelse 0.5;
         b.width = width;
@@ -74,7 +76,7 @@ pub const Builder = struct {
             const rp = @min(1.0, 1.0 - sp);
             b.pressure += (rp - b.pressure) * (sp * 0.275);
         }
-        b.points.append(b.gpa, .{ .x = b.smooth[0] - b.origin[0], .y = b.smooth[1] - b.origin[1], .p = curveG(b.pressure, b.gamma) }) catch {};
+        b.points.append(b.gpa, .{ .x = b.smooth[0] - b.origin[0], .y = b.smooth[1] - b.origin[1], .p = curveG(b.pressure, b.gamma), .t = @as(f32, @floatFromInt(sys.nowNs() - b.start_ns)) / 1e6 }) catch {};
     }
 
     /// Ends the stroke: the last point goes exactly where the pen lifted.
@@ -86,7 +88,7 @@ pub const Builder = struct {
         if (b.points.items.len > 0) {
             const l = b.points.items[b.points.items.len - 1];
             if (@abs(l.x - lx) > 0.3 or @abs(l.y - ly) > 0.3)
-                b.points.append(b.gpa, .{ .x = lx, .y = ly, .p = l.p }) catch {};
+                b.points.append(b.gpa, .{ .x = lx, .y = ly, .p = l.p, .t = @as(f32, @floatFromInt(sys.nowNs() - b.start_ns)) / 1e6 }) catch {};
         }
     }
 
@@ -427,4 +429,56 @@ test "encode round trip" {
     try std.testing.expectEqual(@as(f32, 1.5), back[0].x);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0), back[back.len - 1].x, 0.07);
     try std.testing.expectApproxEqAbs(@as(f32, 5.0), back[back.len - 1].y, 0.07);
+}
+
+pub fn hasTimes(pts: []const doc.Point) bool {
+    if (pts.len < 2 or pts[pts.len - 1].t <= 0) return false;
+    for (1..pts.len) |i| if (pts[i].t < pts[i - 1].t) return false;
+    return true;
+}
+
+pub fn encodeTimes(gpa: std.mem.Allocator, pts: []const doc.Point) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var prev: u32 = 0;
+    for (pts) |p| {
+        const ms: u32 = @intFromFloat(@round(std.math.clamp(p.t, 0, 3_600_000)));
+        var d: u32 = ms -| prev;
+        prev = ms;
+        while (d >= 0x80) : (d >>= 7) try out.append(gpa, @as(u8, @truncate(d)) | 0x80);
+        try out.append(gpa, @truncate(d));
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+pub fn decodeTimes(bytes: []const u8, pts: []doc.Point) void {
+    var i: usize = 0;
+    var acc: u32 = 0;
+    for (pts) |*p| {
+        var d: u32 = 0;
+        var sh: u5 = 0;
+        while (i < bytes.len) {
+            const b = bytes[i];
+            i += 1;
+            d |= @as(u32, b & 0x7f) << sh;
+            if (b & 0x80 == 0) break;
+            if (sh >= 28) return;
+            sh += 7;
+        }
+        acc +%= d;
+        p.t = @floatFromInt(acc);
+    }
+}
+
+test "point times round-trip as varint deltas" {
+    const gpa = std.testing.allocator;
+    var pts = [_]doc.Point{ .{ .x = 0, .y = 0, .p = 1, .t = 0 }, .{ .x = 1, .y = 0, .p = 1, .t = 8 }, .{ .x = 2, .y = 0, .p = 1, .t = 300 }, .{ .x = 3, .y = 0, .p = 1, .t = 70000 } };
+    try std.testing.expect(hasTimes(&pts));
+    const enc = try encodeTimes(gpa, &pts);
+    defer gpa.free(enc);
+    try std.testing.expect(enc.len <= 7);
+    var back = pts;
+    for (&back) |*p| p.t = 0;
+    decodeTimes(enc, &back);
+    for (pts, back) |a, b| try std.testing.expectEqual(a.t, b.t);
 }

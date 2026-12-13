@@ -570,6 +570,13 @@ pub const Store = struct {
                 .width = std.math.clamp(num(so.get("width")), 0.3, 60),
                 .points = pts,
             };
+            if (so.get("times")) |tv| if (tv == .string) {
+                if (std.base64.standard.Decoder.calcSizeForSlice(tv.string)) |n| {
+                    const tb = try gpa.alloc(u8, n);
+                    defer gpa.free(tb);
+                    if (std.base64.standard.Decoder.decode(tb, tv.string)) |_| ink.decodeTimes(tb, st.points) else |_| {}
+                } else |_| {}
+            };
             if (so.get("t")) |tv| if (tv == .integer) {
                 st.t0 = tv.integer;
             };
@@ -645,6 +652,16 @@ pub const Store = struct {
             const inv = 1 / d.ink_scale;
             try w.fmt("\"id\": \"{x:0>16}\", \"block\": \"{x:0>16}\", \"x\": {d:.2}, \"y\": {d:.2}, \"tool\": \"{s}\", \"color\": \"{s}\", \"width\": {d:.2}, ", .{ s.id, s.block, s.x * inv, s.y * inv, @tagName(s.tool), s.color.name(), s.width * inv });
             if (s.t0 != 0) try w.fmt("\"t\": {d}, \"ms\": {d}, ", .{ s.t0, s.ms });
+            if (ink.hasTimes(s.points)) {
+                const traw = try ink.encodeTimes(gpa, s.points);
+                defer gpa.free(traw);
+                const tenc = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(traw.len));
+                defer gpa.free(tenc);
+                _ = std.base64.standard.Encoder.encode(tenc, traw);
+                try w.raw("\"times\": \"");
+                try w.raw(tenc);
+                try w.raw("\", ");
+            }
             try w.raw("\"points\": \"");
             const unit_pts = try gpa.dupe(doc.Point, s.points);
             defer gpa.free(unit_pts);

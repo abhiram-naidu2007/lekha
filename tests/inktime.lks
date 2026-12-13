@@ -1,6 +1,9 @@
-# Each stroke keeps when it was drawn and how long it took (note.json "t" and "ms"); handwriting reading uses them
+# Strokes keep when they were drawn: note.json "t" and "ms" per stroke, "times" per point (ms from the stroke start, as PencilKit keeps them)
 type Timed\n
 key alt+p
-pen 400 200 450 230 500 200
+penslow 400 200 420 215 440 228 460 230 480 215 500 200
 save
-expectfile Timed.lekha/note.json|"ms": 
+expectfile Timed.lekha/note.json|"times": "
+reopen
+save
+expectfile Timed.lekha/note.json|"times": "

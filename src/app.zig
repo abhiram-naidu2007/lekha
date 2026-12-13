@@ -1142,9 +1142,20 @@ pub const App = struct {
             }
             var times: std.ArrayList([2]f64) = .empty;
             defer times.deinit(a.gpa);
+            var pms: std.ArrayList([]const f32) = .empty;
+            defer {
+                for (pms.items) |x| a.gpa.free(x);
+                pms.deinit(a.gpa);
+            }
             for (l.items) |si| {
                 const s = &a.d.strokes.items[si];
                 times.append(a.gpa, .{ @as(f64, @floatFromInt(s.t0)) / 1000, @as(f64, @floatFromInt(s.ms)) / 1000 }) catch return false;
+                const pm = a.gpa.alloc(f32, s.points.len) catch return false;
+                for (s.points, 0..) |p, k| pm[k] = p.t;
+                pms.append(a.gpa, pm) catch {
+                    a.gpa.free(pm);
+                    return false;
+                };
                 const o = a.pg().strokeOrigin(&a.d, s);
                 const pts = a.gpa.alloc([2]f32, s.points.len) catch return false;
                 for (s.points, 0..) |p, k| pts[k] = .{ o[0] + p.x, o[1] + p.y };
@@ -1153,7 +1164,7 @@ pub const App = struct {
                     return false;
                 };
             }
-            const pts = htr.fromTimedInk(a.gpa, strokes.items, times.items) catch continue;
+            const pts = htr.fromTimedInk(a.gpa, strokes.items, times.items, pms.items) catch continue;
             defer a.gpa.free(pts);
             const txt = htr.recognize(model, a.gpa, pts) catch continue;
             if (txt.len == 0) {

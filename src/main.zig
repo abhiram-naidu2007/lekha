@@ -368,6 +368,15 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 walk(a, nums[0..nn], true);
                 a.penUp();
                 settle(a, w, h, scale);
+            } else if (std.mem.eql(u8, cmd, "penslow") and nn >= 4) {
+                a.penDown(.pen, nums[0], nums[1], 0.5);
+                var k: usize = 2;
+                while (k + 1 < nn) : (k += 2) {
+                    _ = c.usleep(15_000);
+                    a.penMove(nums[k], nums[k + 1], 0.5);
+                }
+                a.penUp();
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "pendwell") and nn >= 4) {
                 // pendwell x0 y0 x1 y1 [...]: a pen stroke held still at its end (real time, through tick)
                 a.penDown(.pen, nums[0], nums[1], 0.5);

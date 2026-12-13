@@ -286,10 +286,10 @@ pub const pen_speed: f32 = 8;
 pub const pen_gap: f32 = 0.1;
 
 pub fn fromInk(gpa: std.mem.Allocator, strokes: []const []const [2]f32) ![]Pt {
-    return fromTimedInk(gpa, strokes, null);
+    return fromTimedInk(gpa, strokes, null, null);
 }
 
-pub fn fromTimedInk(gpa: std.mem.Allocator, strokes: []const []const [2]f32, times: ?[]const [2]f64) ![]Pt {
+pub fn fromTimedInk(gpa: std.mem.Allocator, strokes: []const []const [2]f32, times: ?[]const [2]f64, point_ms: ?[]const []const f32) ![]Pt {
     var ymin: f32 = std.math.inf(f32);
     var ymax: f32 = -std.math.inf(f32);
     var total: usize = 0;
@@ -311,11 +311,14 @@ pub fn fromTimedInk(gpa: std.mem.Allocator, strokes: []const []const [2]f32, tim
         var len: f32 = 0;
         for (1..s.len) |pi| len += std.math.hypot(s[pi][0] - s[pi - 1][0], s[pi][1] - s[pi - 1][1]);
         const sv: f32 = if (timed) std.math.clamp(len / @as(f32, @floatCast(times.?[si][1])), v * 0.25, v * 4) else v;
+        const own: ?[]const f32 = if (point_ms) |pm| (if (si < pm.len and pm[si].len == s.len and s.len > 1 and pm[si][s.len - 1] > 0) pm[si] else null) else null;
         for (s, 0..) |p, pi| {
             if (k > 0) {
                 const q = out[k - 1];
                 const d = std.math.hypot(p[0] - q.x, -p[1] - q.y);
-                if (pi == 0 and timed and si > 0) {
+                if (pi > 0 and own != null) {
+                    t += std.math.clamp((own.?[pi] - own.?[pi - 1]) / 1000, 0, 0.25);
+                } else if (pi == 0 and timed and si > 0) {
                     const prev_end = times.?[si - 1][0] + times.?[si - 1][1];
                     const gap: f32 = @floatCast(times.?[si][0] - prev_end);
                     t += std.math.clamp(gap, 0.02, 0.5);
