@@ -484,13 +484,13 @@ pub fn drawGraph(a: *App) void {
 
 pub fn toggleRect(a: *const App) Rect {
     const cv = a.canvasRect();
-    const hh = a.headerH();
+    const hh = @round(a.u(34));
     return .{ .x = cv.x + a.u(10), .y = cv.y + (hh - a.u(22)) / 2, .w = a.u(22), .h = a.u(22) };
 }
 
 pub fn newRect(a: *const App) Rect {
     const cv = a.canvasRect();
-    const hh = a.headerH();
+    const hh = @round(a.u(34));
     return .{ .x = cv.x + cv.w - a.u(32), .y = cv.y + (hh - a.u(22)) / 2, .w = a.u(22), .h = a.u(22) };
 }
 
@@ -523,26 +523,34 @@ pub fn folderRowH(a: *const App) f32 {
     return @round(a.u(24));
 }
 
+pub fn filterBarTop(a: *const App) f32 {
+    return a.u(42);
+}
+
 pub fn foldersTop(a: *const App) f32 {
-    return a.u(46);
+    return a.u(70);
 }
 
 pub fn tagsShown(a: *const App) usize {
-    return @min(a.tag_list.items.len, 6);
+    return if (a.show_all_tags) a.tag_list.items.len else @min(a.tag_list.items.len, 6);
 }
 
 pub fn tagsTop(a: *const App) f32 {
-    return a.foldersTop() + @as(f32, @floatFromInt(a.st.folders.items.len + 2)) * a.folderRowH() + a.u(6);
+    return a.foldersTop() + @as(f32, @floatFromInt(a.st.folders.items.len + 5)) * a.folderRowH() + a.u(6);
 }
 
-pub fn notesTop(a: *const App) f32 {
+pub fn notesHeaderTop(a: *const App) f32 {
     const n = a.tagsShown();
     const tags_h = if (n > 0) a.u(22) + @as(f32, @floatFromInt(n)) * a.folderRowH() else 0;
     return a.tagsTop() + tags_h + a.u(4);
 }
 
+pub fn notesTop(a: *const App) f32 {
+    return a.notesHeaderTop() + a.u(22);
+}
+
 pub fn noteRowH(a: *const App) f32 {
-    return @round(a.u(52));
+    return @round(a.u(if (a.compact_list) 30 else 52));
 }
 
 pub fn drawSidebar(a: *App) void {
@@ -566,8 +574,36 @@ pub fn drawSidebar(a: *App) void {
         _ = a.text("Search", tx, base, f_reg, sz, th.dim, null);
         if (a.search_focus) r.rect(tx, sr.y + a.u(6), 1.5, sr.h - a.u(12), th.fg, 0);
     } else {
-        const w = a.text(a.search.text.items, tx, base, f_reg, sz, th.fg, sr.w - a.u(32));
+        const w = a.text(a.search.text.items, tx, base, f_reg, sz, th.fg, sr.w - a.u(54));
         if (a.search_focus) r.rect(tx + @min(w, a.textW(a.search.text.items[0..a.search.caret], f_reg, sz)), sr.y + a.u(6), 1.5, sr.h - a.u(12), th.fg, 0);
+    }
+    // Search-all-notes button on right edge of search bar
+    {
+        const far: Rect = .{ .x = sr.x + sr.w - a.u(26), .y = sr.y + a.u(3), .w = a.u(22), .h = sr.h - a.u(6) };
+        if (a.hover(far)) r.rectR(far, th.surface1.alpha(0.9), a.u(4));
+        const fw = a.textW("All", f_reg, a.u(9.5));
+        _ = a.text("All", far.x + (far.w - fw) / 2, far.y + far.h / 2 + a.u(9.5) * 0.36, f_reg, a.u(9.5), if (a.hover(far)) th.fg else th.dim, null);
+    }
+
+    // smart filter pills
+    {
+        const fy = a.filterBarTop();
+        const fh = a.u(20);
+        const pills = [_]struct { lbl: []const u8, q: []const u8 }{
+            .{ .lbl = "All", .q = "" },
+            .{ .lbl = "Pinned", .q = "is:pinned" },
+            .{ .lbl = "Tasks", .q = "todo:" },
+            .{ .lbl = "Ink", .q = "has:ink" },
+        };
+        const gap = a.u(4);
+        const pw = (sw - a.u(20) - gap * 3) / 4;
+        for (pills, 0..) |p, pi| {
+            const pr: Rect = .{ .x = a.u(10) + @as(f32, @floatFromInt(pi)) * (pw + gap), .y = fy, .w = pw, .h = fh };
+            const active = std.mem.eql(u8, a.search.text.items, p.q);
+            r.rectR(pr, if (active) th.ink(.accent).alpha(0.22) else if (a.hover(pr)) th.surface1.alpha(0.9) else th.surface.alpha(0.7), a.u(5));
+            const lw = a.textW(p.lbl, f_reg, a.u(10));
+            _ = a.text(p.lbl, pr.x + (pr.w - lw) / 2, pr.y + pr.h / 2 + a.u(10) * 0.36, f_reg, a.u(10), if (active) th.ink(.accent) else th.subtext, null);
+        }
     }
 
     // folders
@@ -577,13 +613,16 @@ pub fn drawSidebar(a: *App) void {
     var i: usize = 0;
     while (i < names_count) : (i += 1) {
         const sel = if (i == 0) a.folder == null else a.folder == i - 1;
-        const name = if (i == 0) "All Notes" else a.st.folders.items[i - 1];
+        const full_name = if (i == 0) "All Notes" else a.st.folders.items[i - 1];
+        const depth: f32 = if (i == 0) 0 else @floatFromInt(@min(4, std.mem.count(u8, full_name, "/")));
+        const indent = depth * a.u(12);
+        const name = if (i == 0) full_name else if (std.mem.lastIndexOfScalar(u8, full_name, '/')) |sl| full_name[sl + 1 ..] else full_name;
         const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
         if (sel) r.rectR(row, th.surface1.alpha(0.85), a.u(6)) else if (a.hover(row)) r.rectR(row, th.surface.alpha(0.8), a.u(6));
-        a.icon(if (i == 0) .notes else .folder, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (sel) th.ink(.accent) else th.dim, false);
+        a.icon(if (i == 0) .notes else .folder, row.x + a.u(4) + indent, y + (rh - a.u(18)) / 2, a.u(18), if (sel) th.ink(.accent) else th.dim, false);
         if (a.folder_edit != null and i > 0 and a.folder_edit.?.fi == i - 1) {
             const fe = &a.folder_edit.?.field;
-            const box: Rect = .{ .x = row.x + a.u(22), .y = y + a.u(3), .w = row.w - a.u(28), .h = rh - a.u(6) };
+            const box: Rect = .{ .x = row.x + a.u(22) + indent, .y = y + a.u(3), .w = row.w - a.u(28) - indent, .h = rh - a.u(6) };
             r.border(box, th.bg, th.ink(.accent).alpha(0.8), 1.5, a.u(5));
             if (a.folder_edit.?.fresh and fe.text.items.len > 0) r.rect(box.x + a.u(4), box.y + a.u(4), @min(box.w - a.u(8), a.textW(fe.text.items, f_med, sz) + a.u(2)), box.h - a.u(8), th.selection(), a.u(2));
             _ = a.text(fe.text.items, box.x + a.u(5), y + rh / 2 + sz * 0.36, f_med, sz, th.fg, box.w - a.u(10));
@@ -591,10 +630,10 @@ pub fn drawSidebar(a: *App) void {
             y += rh;
             continue;
         }
-        _ = a.text(name, row.x + a.u(26), y + rh / 2 + sz * 0.36, if (sel) f_semi else f_med, sz, th.fg, row.w - a.u(60));
+        _ = a.text(name, row.x + a.u(26) + indent, y + rh / 2 + sz * 0.36, if (sel) f_semi else f_med, sz, th.fg, row.w - a.u(60) - indent);
         var cnt: usize = 0;
         for (a.st.notes.items) |m| {
-            if (i == 0 or std.mem.eql(u8, m.folder, a.st.folders.items[i - 1])) cnt += 1;
+            if (i == 0 or app.app_notes.inFolder(m.folder, a.st.folders.items[i - 1])) cnt += 1;
         }
         var nb: [16]u8 = undefined;
         const ns = std.fmt.bufPrint(&nb, "{d}", .{cnt}) catch "";
@@ -608,12 +647,36 @@ pub fn drawSidebar(a: *App) void {
         const hot = a.hover(row);
         a.icon(.plus, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (hot) th.subtext else th.dim, false);
         _ = a.text("New Folder", row.x + a.u(26), y + rh / 2 + sz * 0.36, f_reg, sz, if (hot) th.subtext else th.dim, null);
+        y += rh;
+    }
+    // recently deleted
+    {
+        const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
+        const hot = a.hover(row);
+        a.icon(.trash, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (hot) th.ink(.red) else th.dim, false);
+        _ = a.text("Recently Deleted", row.x + a.u(26), y + rh / 2 + sz * 0.36, f_reg, sz, if (hot) th.fg else th.dim, null);
+        y += rh;
+    }
+    // templates
+    {
+        const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
+        const hot = a.hover(row);
+        a.icon(.notes, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (hot) th.ink(.accent) else th.dim, false);
+        _ = a.text("Templates", row.x + a.u(26), y + rh / 2 + sz * 0.36, f_reg, sz, if (hot) th.fg else th.dim, null);
+        y += rh;
+    }
+    // attachments
+    {
+        const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
+        const hot = a.hover(row);
+        a.icon(.folder, row.x + a.u(4), y + (rh - a.u(18)) / 2, a.u(18), if (hot) th.ink(.accent) else th.dim, false);
+        _ = a.text("Attachments", row.x + a.u(26), y + rh / 2 + sz * 0.36, f_reg, sz, if (hot) th.fg else th.dim, null);
     }
 
     // the most used tags: click to list their notes
     if (a.tagsShown() > 0) {
         y = a.tagsTop();
-        _ = a.text("Tags", a.u(16), y + a.u(14), f_semi, a.u(10), th.dim, null);
+        _ = a.text(if (a.show_all_tags) "Tags (all)" else if (a.tag_list.items.len > 6) "Tags (more…)" else "Tags", a.u(16), y + a.u(14), f_semi, a.u(10), th.dim, null);
         y += a.u(22);
         for (a.tag_list.items[0..a.tagsShown()]) |tg| {
             const row: Rect = .{ .x = a.u(6), .y = y, .w = sw - a.u(12), .h = rh };
@@ -628,12 +691,33 @@ pub fn drawSidebar(a: *App) void {
         }
     }
 
+    // notes header + compact + sort order
+    {
+        const nht = a.notesHeaderTop();
+        _ = a.text("Notes", a.u(16), nht + a.u(14), f_semi, a.u(10), th.dim, null);
+        const sort_lbl = switch (a.st.order) {
+            .edited => "Sort: Edited",
+            .created => "Sort: Created",
+            .title => "Sort: Title",
+        };
+        const sw_lbl = a.textW(sort_lbl, f_reg, a.u(10));
+        const srect: Rect = .{ .x = sw - sw_lbl - a.u(18), .y = nht + a.u(2), .w = sw_lbl + a.u(10), .h = a.u(18) };
+        if (a.hover(srect)) r.rectR(srect, th.surface.alpha(0.9), a.u(4));
+        _ = a.text(sort_lbl, srect.x + a.u(5), nht + a.u(14), f_reg, a.u(10), if (a.hover(srect)) th.fg else th.dim, null);
+        const clbl = if (a.compact_list) "Cards" else "Compact";
+        const cw_lbl = a.textW(clbl, f_reg, a.u(10));
+        const crect: Rect = .{ .x = srect.x - cw_lbl - a.u(14), .y = nht + a.u(2), .w = cw_lbl + a.u(10), .h = a.u(18) };
+        if (a.hover(crect)) r.rectR(crect, th.surface.alpha(0.9), a.u(4));
+        _ = a.text(clbl, crect.x + a.u(5), nht + a.u(14), f_reg, a.u(10), if (a.hover(crect)) th.fg else th.dim, null);
+    }
+
     // notes
     const nt = a.notesTop();
+    const list_bot = if (a.tabBarRect()) |tbr| tbr.y else a.height;
     r.rect(a.u(14), nt - a.u(5), sw - a.u(28), 1, th.surface.alpha(0.9), 0);
-    r.clip(.{ .x = 0, .y = nt, .w = sw, .h = a.height - nt });
+    r.clip(.{ .x = 0, .y = nt, .w = sw, .h = list_bot - nt });
     const nh = a.noteRowH();
-    const max_list = @max(0, @as(f32, @floatFromInt(a.visible.items.len)) * nh - (a.height - nt) + a.u(20));
+    const max_list = @max(0, @as(f32, @floatFromInt(a.visible.items.len)) * nh - (list_bot - nt) + a.u(20));
     a.list_scroll = std.math.clamp(a.list_scroll, 0, max_list);
     y = nt - a.list_scroll;
     for (a.visible.items) |ni| {
@@ -656,17 +740,38 @@ pub fn drawSidebar(a: *App) void {
             const pin_col = if (m.pinned) th.ink(.accent) else if (a.hover(pr)) th.subtext else th.dim.alpha(0.7);
             a.painter.draw(r, .pin, pr.x + a.u(1), pr.y + a.u(1), a.u(16), pin_col, 1.45);
         }
-        var db: [64]u8 = undefined;
-        const date = formatDate(&db, m.modified, false);
-        const ssz = a.u(10.5);
-        const dw = a.text(date, row.x + a.u(10), y + a.u(37), f_med, ssz, th.subtext, null);
-        const live_prev = if (sel) a.livePreview() else m.preview;
-        const strokes = if (sel) a.d.strokes.items.len else m.strokes;
-        const prev = if (live_prev.len > 0) live_prev else if (strokes > 0) "Handwriting" else "No additional text";
-        _ = a.text(prev, row.x + a.u(10) + dw + a.u(7), y + a.u(37), f_reg, ssz, th.dim, row.w - dw - a.u(30));
+        if (!a.compact_list) {
+            var db: [64]u8 = undefined;
+            const date = formatDate(&db, m.modified, false);
+            const ssz = a.u(10.5);
+            const dw = a.text(date, row.x + a.u(10), y + a.u(37), f_med, ssz, th.subtext, null);
+            const live_prev = if (sel) a.livePreview() else m.preview;
+            const strokes = if (sel) a.d.strokes.items.len else m.strokes;
+            const prev = if (live_prev.len > 0) live_prev else if (strokes > 0) "Handwriting" else "No additional text";
+            _ = a.text(prev, row.x + a.u(10) + dw + a.u(7), y + a.u(37), f_reg, ssz, th.dim, row.w - dw - a.u(30));
+        }
         y += nh;
     }
     r.clip(null);
+    if (a.tabBarRect()) |tbr| {
+        r.rect(tbr.x, tbr.y, tbr.w, tbr.h, th.mantle, 0);
+        r.rect(tbr.x, tbr.y, tbr.w, 1, th.surface1.alpha(0.8), 0);
+        const f_tab = a.fonts.fileForWeight(.sans, .medium);
+        const sz_t = a.u(10);
+        const n_tabs: f32 = @floatFromInt(@max(1, a.tabs.items.len));
+        const tw_max = @min(a.u(110), (tbr.w - a.u(8)) / n_tabs);
+        const cur_dir = if (a.note) |ci| a.st.notes.items[ci].dir else "";
+        for (a.tabs.items, 0..) |tdir, ti| {
+            const tr: Rect = .{ .x = tbr.x + a.u(4) + @as(f32, @floatFromInt(ti)) * tw_max, .y = tbr.y + a.u(4), .w = tw_max - a.u(3), .h = tbr.h - a.u(7) };
+            const act = std.mem.eql(u8, tdir, cur_dir);
+            if (act) r.rectR(tr, th.surface1.alpha(0.95), a.u(4)) else if (a.hover(tr)) r.rectR(tr, th.surface.alpha(0.85), a.u(4));
+            const lbl: []const u8 = if (a.noteByDir(tdir)) |ni| (if (a.st.notes.items[ni].title.len > 0) a.st.notes.items[ni].title else "New") else "Note";
+            _ = a.text(lbl, tr.x + a.u(5), tr.y + tr.h / 2 + sz_t * 0.36, f_tab, sz_t, if (act) th.fg else th.subtext, @max(a.u(10), tr.w - a.u(18)));
+            const xr: Rect = .{ .x = tr.x + tr.w - a.u(14), .y = tr.y + (tr.h - a.u(12)) / 2, .w = a.u(12), .h = a.u(12) };
+            if (a.hover(xr)) r.rectR(xr, th.surface2, a.u(3));
+            _ = a.text("×", xr.x + a.u(2.5), xr.y + xr.h / 2 + sz_t * 0.36, f_tab, sz_t, if (a.hover(xr)) th.fg else th.dim, null);
+        }
+    }
 }
 
 /// The first non-empty line after the title, for the open note's list entry.

@@ -1,0 +1,28 @@
+# Folders in folders: the outer one lists what is inside; deleting it keeps the notes
+save
+click 70 @folder1
+type Work
+key Return
+type Plan\n
+type one
+save
+rightclick 70 @folder1
+key Down
+key Down
+key Return
+type Work/Trips
+key Return
+key ctrl+n
+type Goa\n
+type two
+save
+expectfile Work/Trips/Goa.lekha/note.json|two
+click 70 @folder1
+expectlisted 2
+click 70 @folder2
+expectlisted 1
+dblclick 70 @folder1
+type Office
+key Return
+expectfile Office/Trips/Goa.lekha/note.json|two
+expectfile .tabs|Office/Trips/Goa.lekha

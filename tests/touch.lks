@@ -1,0 +1,72 @@
+# Fingers: scroll, flick, pinch, tap, hold, two-finger undo; drawing when Settings say so
+type Touch\nOne\nTwo
+pen 440 320 620 360
+expectstrokes 1
+# a finger scrolls and does not draw, whatever the tool
+key alt+p
+key ctrl+shift+Return
+key ctrl+shift+Return
+key ctrl+shift+Return
+key alt+p
+key ctrl+Home
+touch down 1 600 600
+touch move 1 600 560
+touch move 1 600 400
+touch up 1
+expectstrokes 1
+# two fingers apart: zoom
+touch down 1 500 400
+touch down 2 700 400
+touch move 1 400 400
+touch move 2 800 400
+touch up 1
+touch up 2
+expectzoom 2
+touch down 1 400 400
+touch down 2 800 400
+touch move 1 500 400
+touch move 2 700 400
+touch up 2
+touch up 1
+expectzoom 1
+# a quick tap with two fingers undoes, with three redoes
+pen 440 420 620 460
+expectstrokes 2
+touch down 1 500 400
+touch down 2 600 400
+touch up 1
+touch up 2
+expectstrokes 1
+touch down 1 500 400
+touch down 2 600 400
+touch down 3 700 400
+touch up 1
+touch up 2
+touch up 3
+expectstrokes 2
+# held still: the menu
+touch down 1 500 500
+touch hold
+touch up 1
+expectctx 11
+key Escape
+# a tap presses buttons
+touch down 1 1142 19
+touch up 1
+expectpanel settings
+key Escape
+# with "Finger draws" on, the pen tool draws
+set finger_draws = true
+key alt+p
+touch down 1 500 560
+touch move 1 560 580
+touch move 1 640 600
+touch up 1
+expectstrokes 3
+# a second finger right after the first takes the line back and moves the page
+touch down 1 500 600
+touch move 1 520 600
+touch down 2 700 600
+touch up 1
+touch up 2
+expectstrokes 3

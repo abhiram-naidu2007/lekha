@@ -133,6 +133,7 @@ const cut = App.cut;
 pub fn cursor(a: *const App) Cursor {
     if (a.quick != null) return if (a.quickRect().contains(a.mx, a.my)) .pointer else .default;
     if (a.paletteRect().contains(a.mx, a.my) or (a.brush_card and a.brushCardRect().contains(a.mx, a.my))) return .pointer;
+    if (a.overRef(a.mx, a.my)) return if (a.held.ctrl) .crosshair else .move;
     if (a.mx < a.sidebarW()) return if (a.searchRect().contains(a.mx, a.my)) .text else .default;
     if (a.my < a.headerH()) return .default;
     if (a.drag == .pan or a.drag == .move_box) return .move;
@@ -149,6 +150,9 @@ pub fn pointerMove(a: *App, x: f32, y: f32) void {
     a.mx = x;
     a.my = y;
     a.needs_frame = true;
+    if (a.layer_drag) |ld| return a.layerSlide(ld.idx, ld.rc, x);
+    if (a.wheel.drag != .none) return a.wheelMove(x, y);
+    if (a.refDragging()) return a.refMove(x, y);
     if (a.ctx != null) {
         a.ctx.?.sel = a.ctxRowAt(x, y);
         return;
@@ -269,6 +273,7 @@ pub fn moveNote(a: *App, ni: usize, folder: []const u8) void {
         a.gpa.free(h.*);
         h.* = nd;
     };
+    a.retab(old_dir, new_dir);
     if (is_open) a.tw.flush(new_dir, a.st.saved_hash);
     a.refreshLinks();
     a.refilter();
@@ -302,7 +307,7 @@ pub fn inGutter(a: *App, x: f32, y: f32) bool {
     if (a.tool == .text or a.graph_on or a.rewind != null or a.drag != .none) return false;
     const cv = a.canvasRect();
     if (y < cv.y + a.headerH() or y > cv.y + cv.h or a.paletteRect().contains(x, y)) return false;
-    const o = a.pageOrigin();
+    const o = a.originAt(0);
     return x >= cv.x + a.u(2) and x < @min(cv.x + a.u(26), o[0] - a.u(24));
 }
 
@@ -423,6 +428,9 @@ pub fn drawSpace(a: *App, o: [2]f32) void {
 pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     a.needs_frame = true;
     a.syncInk();
+    if (!down) a.layer_drag = null;
+    if (!down) a.wheelRelease();
+    if (!down) a.refRelease();
     if (!down) if (a.rewind) |rw| {
         rw.drag = false;
         return;
@@ -430,6 +438,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     if (!down) {
         if (a.drag == .graph_node or a.drag == .graph_pan) return a.graphRelease(mods);
         a.endDrag();
+        a.sheet_lock = null;
         return;
     }
     if (b == .right) {
@@ -452,6 +461,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     if (b != .left) return;
     const x = a.mx;
     const y = a.my;
+    a.holdSheet(x, y);
     if (a.ctx != null) {
         if (a.ctxRowAt(x, y)) |row| return a.ctxRun(row);
         a.ctx = null;
@@ -478,17 +488,27 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     if (a.fmtPress(x, y)) return;
     if (a.findClick(x, y)) return;
     if (a.find) |*f| f.focus = false;
+    if (a.wheel.open and !a.graph_on) {
+        if (a.wheelRect().contains(x, y)) return a.wheelPress(x, y);
+        if (!a.paletteRect().contains(x, y)) a.closeWheel();
+    }
     // the brush card, then the palette
     if (a.brush_card and !a.graph_on) {
         if (a.brushCardRect().contains(x, y)) return a.brushCardClick(x, y);
         if (!a.paletteRect().contains(x, y)) a.brush_card = false;
     }
     if (a.tablet and a.tabletExitRect().contains(x, y)) return a.toggleTablet();
+    if (a.pdfBarPress(x, y)) return;
+    if (a.lassoBarRect()) |bar| if (bar.contains(x, y)) {
+        a.lassoBarClick(x);
+        return;
+    };
     const pr = a.paletteRect();
-    if (pr.contains(x, y) and !a.graph_on and !a.tablet) {
+    if (pr.contains(x, y) and !a.graph_on and !a.tablet and !(a.read.on and a.tool == .text)) {
         a.paletteClick(x);
         return;
     }
+    if (a.refPress(x, y)) return;
     if (a.side != null and x >= a.sideRect().x) return a.sidePress(x, y);
     // sidebar
     if (x < a.sidebarW()) {
@@ -505,6 +525,46 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         if (a.newRect().contains(x, y)) {
             if (a.graph_on) a.closeGraph();
             a.newNote();
+            return;
+        }
+        if (a.zoomPillRect().contains(x, y)) {
+            a.setZoom(if (a.zoom < 0.9) 1.0 else if (a.zoom < 1.15) 1.25 else if (a.zoom < 1.4) 1.5 else 0.75, a.width / 2, a.height / 2);
+            return;
+        }
+        if (a.paperPillRect().contains(x, y)) {
+            a.cfg.paper = switch (a.cfg.paper) {
+                .plain => .lines,
+                .lines => .grid,
+                .grid => .dots,
+                .dots => .iso_dots,
+                .iso_dots => .iso_grid,
+                .iso_grid => .plain,
+            };
+            a.applySettings(true);
+            return;
+        }
+        if (a.dailyPillRect().contains(x, y)) {
+            a.run(.daily);
+            return;
+        }
+        if (a.pagesPillRect().contains(x, y)) {
+            a.openPanel(.pages);
+            return;
+        }
+        if (a.layersPillRect().contains(x, y)) {
+            a.openPanel(.layers);
+            return;
+        }
+        if (a.stickersPillRect().contains(x, y)) {
+            a.openPanel(.stickers);
+            return;
+        }
+        if (a.exportPillRect().contains(x, y)) {
+            a.run(.export_note);
+            return;
+        }
+        if (a.outlinePillRect().contains(x, y)) {
+            a.openQuick(.headings);
             return;
         }
         for (head_btns, 0..) |hb, i| if (a.headBtnRect(i).contains(x, y)) return a.headPress(hb.cmd);
@@ -553,7 +613,7 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
         a.space_dy = 0;
         return;
     }
-    if (a.tool == .text and a.boxPress(p[0], p[1], mods)) return;
+    if (a.tool == .text and !a.d.locked and a.boxPress(p[0], p[1], mods)) return;
     if (a.tool == .text and (mods.alt or a.held.alt) and a.startScrub(p[0], p[1])) return;
     if (a.tool == .text) if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
         if (a.pg().chartChip(&a.d, bi, p[0], p[1])) return a.cycleChart(bi, mods.shift);
@@ -567,7 +627,9 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
     };
     switch (a.tool) {
         .text => a.textClick(p[0], p[1], mods),
-        .pen, .marker => if (a.shapeHandleAt(p[0], p[1])) |vi| {
+        .pen, .marker => if (a.note != null and a.noteLocked(a.note.?)) {
+            a.say("Note is locked — unlock from sidebar or Ctrl+P");
+        } else if (a.shapeHandleAt(p[0], p[1])) |vi| {
             a.startShapeEdit(vi);
         } else if ((mods.ctrl or a.held.ctrl) and a.strokeAtPage(p[0], p[1]) != null) {
             a.pickInk(a.strokeAtPage(p[0], p[1]).?);
@@ -576,7 +638,9 @@ pub fn button(a: *App, b: Button, down: bool, mods: Mods) void {
             a.drag = .erase;
             a.eraseAt(x, y);
         } else a.startInk(p[0], p[1], null, a.inkTool()),
-        .eraser => {
+        .eraser => if (a.note != null and a.noteLocked(a.note.?)) {
+            a.say("Note is locked — unlock from sidebar or Ctrl+P");
+        } else {
             a.d.begin(a.sel, .other);
             a.drag = .erase;
             a.eraseAt(x, y);
@@ -626,19 +690,25 @@ pub fn paletteClick(a: *App, x: f32) void {
         }
         bx += a.u(22);
     }
+    if (a.wheelBtnRect().contains(x, a.my)) if (a.wheel.open) a.closeWheel() else a.openWheel();
 }
 
 pub fn setTool(a: *App, t: Tool) void {
     if (t != .lasso) a.ink_sel.clearRetainingCapacity();
     if (t != .pen) a.brush_card = false;
+    if (t == .text or t == .eraser) a.wheel.open = false;
     a.tool = t;
     a.needs_frame = true;
     a.blink_epoch = sys.nowMs();
 }
 
 pub fn sidebarClick(a: *App, x: f32, y: f32) void {
-    _ = x;
     if (a.searchRect().contains(a.mx, y)) {
+        const sr = a.searchRect();
+        if (a.mx >= sr.x + sr.w - a.u(28)) {
+            a.run(.find);
+            return;
+        }
         a.search_focus = true;
         a.search.caret = a.search.text.items.len;
         return;
@@ -646,8 +716,24 @@ pub fn sidebarClick(a: *App, x: f32, y: f32) void {
     a.search_focus = false;
     const rh = a.folderRowH();
     const ft = a.foldersTop();
+    if (y >= a.filterBarTop() and y < ft) {
+        const qs = [_][]const u8{ "", "is:pinned", "todo:", "has:ink" };
+        const gap = a.u(4);
+        const pw = (a.sidebarW() - a.u(20) - gap * 3) / 4;
+        const idx: usize = @intFromFloat(std.math.clamp((x - a.u(10)) / (pw + gap), 0, 3));
+        a.search.clear();
+        if (qs[idx].len > 0) a.search.insert(a.gpa, qs[idx]);
+        a.list_scroll = 0;
+        a.refilter();
+        return;
+    }
     const nt = a.notesTop();
     const tt = a.tagsTop() + a.u(22);
+    if (a.tagsShown() > 0 and y >= a.tagsTop() and y < tt) {
+        a.show_all_tags = !a.show_all_tags;
+        a.needs_frame = true;
+        return;
+    }
     if (a.tagsShown() > 0 and y >= tt and y < tt + @as(f32, @floatFromInt(a.tagsShown())) * rh) {
         const row: usize = @intFromFloat((y - tt) / rh);
         const tg = a.tag_list.items[row].name;
@@ -663,15 +749,58 @@ pub fn sidebarClick(a: *App, x: f32, y: f32) void {
         const row: usize = @intFromFloat((y - ft) / rh);
         if (a.folder_edit) |fe| if (row == 0 or fe.fi != row - 1) a.commitFolderEdit();
         if (row > 0 and row - 1 < a.st.folders.items.len and a.clicked.count >= 2) return a.startFolderEdit(row - 1);
-        if (row == 0) a.folder = null else if (row - 1 < a.st.folders.items.len) a.folder = row - 1 else {
+        if (row == 0) a.folder = null else if (row - 1 < a.st.folders.items.len) a.folder = row - 1 else if (row - 1 == a.st.folders.items.len) {
             a.makeFolder();
             if (a.folder) |fi| a.startFolderEdit(fi);
+        } else if (row - 1 == a.st.folders.items.len + 1) {
+            a.openQuick(.trash);
+            return;
+        } else if (row - 1 == a.st.folders.items.len + 2) {
+            a.openQuick(.template);
+            return;
+        } else {
+            a.openPanel(.attachments);
+            return;
         }
         a.list_scroll = 0;
         a.refilter();
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
         return;
     }
+    if (y >= a.notesHeaderTop() and y < nt) {
+        if (x < a.sidebarW() - a.u(86)) {
+            a.compact_list = !a.compact_list;
+            a.list_scroll = 0;
+            a.needs_frame = true;
+            return;
+        }
+        // setSort keeps the open note's index right while the list moves around it
+        a.setSort(switch (a.cfg.sort) {
+            .edited => .created,
+            .created => .title,
+            .title => .edited,
+        });
+        a.list_scroll = 0;
+        return;
+    }
+    if (a.tabBarRect()) |tbr| if (tbr.contains(x, y)) {
+        const n_tabs: f32 = @floatFromInt(@max(1, a.tabs.items.len));
+        const tw_max = @min(a.u(110), (tbr.w - a.u(8)) / n_tabs);
+        const ti: usize = @intFromFloat(@max(0, (x - (tbr.x + a.u(4))) / tw_max));
+        if (ti < a.tabs.items.len) {
+            const tr_x = tbr.x + a.u(4) + @as(f32, @floatFromInt(ti)) * tw_max;
+            const tr_w = tw_max - a.u(3);
+            if (x >= tr_x + tr_w - a.u(16) and x <= tr_x + tr_w) {
+                a.closeTab(ti);
+            } else if (a.noteByDir(a.tabs.items[ti])) |ni| {
+                if (a.graph_on) a.closeGraph();
+                a.open(ni);
+            } else {
+                a.closeTab(ti);
+            }
+        }
+        return;
+    };
     if (y >= nt) {
         const row: usize = @intFromFloat((y - nt + a.list_scroll) / a.noteRowH());
         if (row < a.visible.items.len) {
@@ -718,11 +847,18 @@ pub fn commitFolderEdit(a: *App) void {
     a.st.renameFolder(fe.fi, name) catch |e| {
         a.say(switch (e) {
             error.Taken => "There is a folder with that name already",
-            error.BadName => "A folder name can't be empty, start with a dot or hold a slash",
+            error.BadName => "A folder name can't be empty or start with a dot or a slash",
             else => "Could not rename the folder",
         });
         return;
     };
+    {
+        var o1: [4096]u8 = undefined;
+        var n1: [4096]u8 = undefined;
+        if (std.fmt.bufPrint(&o1, "{s}/{s}", .{ a.st.root, was })) |o| {
+            if (std.fmt.bufPrint(&n1, "{s}/{s}", .{ a.st.root, name })) |n| a.retab(o, n) else |_| {}
+        } else |_| {}
+    }
     for (a.st.folders.items, 0..) |f, k| if (std.mem.eql(u8, f, name)) {
         if (a.folder != null) a.folder = k;
     };
@@ -949,6 +1085,7 @@ pub fn extendWords(a: *App) void {
 }
 
 pub fn startInk(a: *App, px: f32, py: f32, pressure: ?f32, t: doc.Tool) void {
+    if (a.d.layerLocked(a.d.active_layer)) return a.say("This layer is locked. Unlock it in Layers, or pick another");
     a.ink_started = sys.nowMs();
     a.ink_started_wall = sys.wallMs();
     a.ink_ruled = false;
@@ -1191,6 +1328,7 @@ pub fn scribbleErase(a: *App) bool {
     while (i > 0) {
         i -= 1;
         const s = &a.d.strokes.items[i];
+        if (!a.d.layerEditable(s.layer)) continue;
         const so = a.pg().strokeOrigin(&a.d, s);
         const cx = so[0] + s.bounds.x + s.bounds.w / 2;
         const cy = so[1] + s.bounds.y + s.bounds.h / 2;
@@ -1447,6 +1585,7 @@ pub fn scrollBy(a: *App, dx: f32, dy: f32, smooth: bool) void {
         a.panel_scroll = std.math.clamp(a.panel_scroll + dy, 0, a.panel_max);
         return;
     }
+    if (a.overRef(a.mx, a.my)) return a.refScroll(dx, dy);
     if (a.mx < a.sidebarW()) {
         a.list_scroll += dy;
         return;
@@ -1473,12 +1612,25 @@ pub fn scrollBy(a: *App, dx: f32, dy: f32, smooth: bool) void {
     }
 }
 
+/// (x, y) is on something that lies over the page, so a pen there presses it and draws nothing.
+pub fn overCard(a: *App, x: f32, y: f32) bool {
+    if (a.panel != .none or a.quick != null or a.menu != null) return true;
+    if (a.graph_on) return false;
+    if (a.overRef(x, y)) return true;
+    if (a.wheel.open and a.wheelRect().contains(x, y)) return true;
+    return a.brush_card and a.brushCardRect().contains(x, y);
+}
+
 /// Pen and eraser from a tablet. A pen always writes, whatever tool is chosen; the eraser
 /// end always erases (Apple Pencil behaviour).
 pub fn penDown(a: *App, kind: PenKind, x: f32, y: f32, pressure: f32) void {
+    // the palm that came down before the pen
+    if (a.touch.n > 0) a.touchCancel();
+    a.holdSheet(x, y);
     a.mx = x;
     a.my = y;
-    if (a.rewind != null) return a.button(.left, true, .{});
+    if (a.rewind != null or a.ctx != null or a.overCard(x, y)) return a.button(.left, true, .{});
+    if (kind == .pen) if (a.lassoBarRect()) |rc| if (rc.contains(x, y)) return a.button(.left, true, .{});
     if (x < a.sidebarW() or (a.side != null and x >= a.sideRect().x) or a.paletteRect().contains(x, y) or y < a.headerH()) {
         a.button(.left, true, .{});
         return;
@@ -1522,7 +1674,7 @@ pub fn penDown(a: *App, kind: PenKind, x: f32, y: f32, pressure: f32) void {
 }
 
 pub fn penMove(a: *App, x: f32, y: f32, pressure: f32) void {
-    if (a.rewind != null) return a.pointerMove(x, y);
+    if (a.rewind != null or a.wheel.drag != .none or a.layer_drag != null or a.refDragging()) return a.pointerMove(x, y);
     a.mx = x;
     a.my = y;
     a.needs_frame = true;
@@ -1538,8 +1690,9 @@ pub fn penMove(a: *App, x: f32, y: f32, pressure: f32) void {
 }
 
 pub fn penUp(a: *App) void {
-    if (a.rewind != null) return a.button(.left, false, .{});
+    if (a.rewind != null or a.wheel.drag != .none or a.layer_drag != null or a.refDragging()) return a.button(.left, false, .{});
     a.endDrag();
+    a.sheet_lock = null;
     a.needs_frame = true;
 }
 

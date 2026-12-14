@@ -1,0 +1,52 @@
+# Layers: lock (no drawing, erasing or choosing), move, opacity; kept with the note
+type Stack\n
+key alt+p
+pen 440 220 520 260
+key ctrl+p
+type Layer: add
+key Return
+key alt+p
+pen 440 320 520 360
+pen 440 420 520 460
+expectlayer 0 100 0 1
+expectlayer 1 100 0 2
+key ctrl+p
+type Layer: lock
+key Return
+expecttoast Layer locked
+pen 600 320 680 360
+expecttoast This layer is locked
+expectstrokes 3
+key alt+l
+key ctrl+a
+expectinksel 1
+key Escape
+key ctrl+p
+type Layer: move the active layer down
+key Return
+expectactivelayer 0
+expectlayer 0 100 1 2
+expectlayer 1 100 0 1
+# the opacity line of the top row
+key ctrl+p
+type Layers: manage
+key Return
+click 626 125
+key Escape
+expectlayer 1 50 0 1
+save
+reopen
+expectlayer 0 100 1 2
+expectlayer 1 50 0 1
+key ctrl+p
+type Layer: lock
+key Return
+key ctrl+p
+type Layer: move the active layer up
+key Return
+# undoing an older stroke still finds its layer
+key ctrl+p
+type Layer: merge
+key Return
+expectlayers 1
+expectlayer 0 50 0 3

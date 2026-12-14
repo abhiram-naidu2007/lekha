@@ -177,7 +177,11 @@ pub const Saved = struct { id: u64, attrs: Attrs, text: []u8, styles: []St };
 /// An audio recording kept with the note ("rec-<id>.opus" in its folder); t is when it began (wall ms).
 pub const Recording = struct { id: u64, t: i64, ms: u64 };
 
-pub const Layer = struct { name: []u8, visible: bool = true };
+/// `opacity` is in percent; nothing draws on, erases or moves the ink of a locked layer.
+pub const Layer = struct { name: []u8, visible: bool = true, opacity: u8 = 100, locked: bool = false, blend: Blend = .normal };
+
+/// How a layer's strokes mix with what is below them.
+pub const Blend = enum(u8) { normal, multiply, screen, add };
 
 pub const SavedStroke = struct { id: u64, block: u64, x: f32, y: f32, tool: Tool, color: theme.Ink, width: f32, points: []Point, t0: i64 = 0, ms: u32 = 0, dash: u8 = 0, fill: bool = false, layer: u8 = 0 };
 
@@ -227,6 +231,9 @@ pub const Doc = struct {
     layers: std.ArrayList(Layer) = .empty,
     boxes: std.ArrayList(NoteBox) = .empty,
     active_layer: u8 = 0,
+    /// read only: a transaction is taken back as it ends, and `refused` says so
+    locked: bool = false,
+    refused: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) Doc {
         return .{ .gpa = gpa };
@@ -292,7 +299,7 @@ pub const Doc = struct {
         const now = sys.nowMs();
         if (d.cur != null) return;
         // consecutive typing within a second joins the last transaction (one undo per burst)
-        if (kind == .typing and d.undo.items.len > 0) {
+        if (!d.locked and kind == .typing and d.undo.items.len > 0) {
             const last = &d.undo.items[d.undo.items.len - 1];
             if (last.kind == .typing and now - last.time < 1000 and last.after.head.eql(sel.head) and d.redo.items.len == 0) {
                 d.cur = d.undo.pop().?;
@@ -308,6 +315,16 @@ pub const Doc = struct {
         d.cur = null;
         if (t.ops.items.len == 0) {
             freeTxn(d.gpa, &t);
+            return;
+        }
+        if (d.locked) {
+            var i = t.ops.items.len;
+            while (i > 0) {
+                i -= 1;
+                d.applyRaw(invert(t.ops.items[i]));
+            }
+            freeTxn(d.gpa, &t);
+            d.refused = true;
             return;
         }
         t.after = sel;
@@ -333,6 +350,10 @@ pub const Doc = struct {
     }
 
     pub fn undoOnce(d: *Doc) ?Sel {
+        if (d.locked) {
+            d.refused = d.undo.items.len > 0;
+            return null;
+        }
         var t = d.undo.pop() orelse return null;
         var i = t.ops.items.len;
         while (i > 0) {
@@ -344,6 +365,7 @@ pub const Doc = struct {
     }
 
     pub fn redoOnce(d: *Doc) ?Sel {
+        if (d.locked) return null;
         var t = d.redo.pop() orelse return null;
         for (t.ops.items) |op| d.applyRaw(op);
         d.undo.append(d.gpa, t) catch freeTxn(d.gpa, &t);
@@ -670,6 +692,63 @@ pub const Doc = struct {
         return d.layers.items[idx].visible;
     }
 
+    pub fn layerLocked(d: *const Doc, idx: u8) bool {
+        return idx < d.layers.items.len and d.layers.items[idx].locked;
+    }
+
+    /// The layer's ink can be chosen, moved and erased.
+    pub fn layerEditable(d: *const Doc, idx: u8) bool {
+        return d.layerVisible(idx) and !d.layerLocked(idx);
+    }
+
+    pub fn layerBlend(d: *const Doc, idx: u8) Blend {
+        return if (idx < d.layers.items.len) d.layers.items[idx].blend else .normal;
+    }
+
+    pub fn layerOpacity(d: *const Doc, idx: u8) f32 {
+        if (idx >= d.layers.items.len) return 1;
+        return @as(f32, @floatFromInt(d.layers.items[idx].opacity)) / 100;
+    }
+
+    /// Swaps layers `lo` and `lo` + 1. Undo steps follow (they name layers by number), so
+    /// undoing an older change still lands on the right layer.
+    pub fn swapLayers(d: *Doc, lo: u8) void {
+        if (@as(usize, lo) + 1 >= d.layers.items.len) return;
+        const hi = lo + 1;
+        const swap = struct {
+            fn of(l: u8, x: u8, y: u8) u8 {
+                return if (l == x) y else if (l == y) x else l;
+            }
+        }.of;
+        std.mem.swap(Layer, &d.layers.items[lo], &d.layers.items[hi]);
+        d.active_layer = swap(d.active_layer, lo, hi);
+        for (d.strokes.items) |*s| s.layer = swap(s.layer, lo, hi);
+        for ([_]*std.ArrayList(Txn){ &d.undo, &d.redo }) |list| for (list.items) |*t| for (t.ops.items) |*op| switch (op.*) {
+            .add_stroke => |*s| s.stroke.layer = swap(s.stroke.layer, lo, hi),
+            .del_stroke => |*s| s.stroke.layer = swap(s.stroke.layer, lo, hi),
+            else => {},
+        };
+        d.ink_version += 1;
+        d.version += 1;
+    }
+
+    /// Layer `idx` goes away: its strokes join `target` (or go too, when null) and the
+    /// layers above move down one. Strokes keep their order.
+    fn relayer(d: *Doc, idx: u8, target: ?u8) !void {
+        var ids: std.ArrayList(u64) = .empty;
+        defer ids.deinit(d.gpa);
+        for (d.strokes.items) |s| if (s.layer >= idx) try ids.append(d.gpa, s.id);
+        for (ids.items) |id| {
+            const i = d.strokeIndex(id) orelse continue;
+            var sv = d.savedOf(i);
+            sv.points = try d.gpa.dupe(Point, sv.points);
+            defer d.gpa.free(sv.points);
+            try d.deleteStroke(i);
+            if (sv.layer == idx) sv.layer = target orelse continue else sv.layer -= 1;
+            try d.addStroke(sv);
+        }
+    }
+
     pub fn layerName(d: *const Doc, idx: u8) []const u8 {
         if (idx < d.layers.items.len and d.layers.items[idx].name.len > 0) return d.layers.items[idx].name;
         return "Layer 1";
@@ -692,20 +771,7 @@ pub const Doc = struct {
 
     pub fn mergeLayerDown(d: *Doc, idx: u8) !void {
         if (idx == 0 or idx >= d.layers.items.len) return;
-        const target = idx - 1;
-        var si: usize = d.strokes.items.len;
-        while (si > 0) {
-            si -= 1;
-            const s = d.strokes.items[si];
-            if (s.layer == idx or s.layer > idx) {
-                var sv = d.savedOf(si);
-                sv.points = try d.gpa.dupe(Point, sv.points);
-                defer d.gpa.free(sv.points);
-                sv.layer = if (s.layer == idx) target else s.layer - 1;
-                try d.deleteStroke(si);
-                try d.addStroke(sv);
-            }
-        }
+        try d.relayer(idx, idx - 1);
         const rem = d.layers.orderedRemove(idx);
         d.gpa.free(rem.name);
         if (d.active_layer >= d.layers.items.len) d.active_layer = @intCast(d.layers.items.len - 1);
@@ -714,21 +780,7 @@ pub const Doc = struct {
 
     pub fn deleteLayer(d: *Doc, idx: u8) !void {
         if (d.layers.items.len <= 1 or idx >= d.layers.items.len) return;
-        var si: usize = d.strokes.items.len;
-        while (si > 0) {
-            si -= 1;
-            const s = d.strokes.items[si];
-            if (s.layer == idx) {
-                try d.deleteStroke(si);
-            } else if (s.layer > idx) {
-                var sv = d.savedOf(si);
-                sv.points = try d.gpa.dupe(Point, sv.points);
-                defer d.gpa.free(sv.points);
-                sv.layer -= 1;
-                try d.deleteStroke(si);
-                try d.addStroke(sv);
-            }
-        }
+        try d.relayer(idx, null);
         const rem = d.layers.orderedRemove(idx);
         d.gpa.free(rem.name);
         if (d.active_layer >= d.layers.items.len) d.active_layer = @intCast(d.layers.items.len - 1);

@@ -594,7 +594,13 @@ pub const Store = struct {
             const lo = lv.object;
             const nm = if (lo.get("name")) |nv| (if (nv == .string) nv.string else "Layer") else "Layer";
             const vis = if (lo.get("visible")) |vv| (if (vv == .bool) vv.bool else true) else true;
-            if (d.layers.items.len < 32) try d.layers.append(gpa, .{ .name = try gpa.dupe(u8, nm), .visible = vis });
+            if (d.layers.items.len < 32) try d.layers.append(gpa, .{
+                .name = try gpa.dupe(u8, nm),
+                .visible = vis,
+                .opacity = if (lo.get("opacity")) |ov| (if (ov == .integer) @intCast(std.math.clamp(ov.integer, 5, 100)) else 100) else 100,
+                .locked = if (lo.get("locked")) |kv| kv == .bool and kv.bool else false,
+                .blend = if (lo.get("blend")) |bv| (if (bv == .string) std.meta.stringToEnum(doc.Blend, bv.string) orelse .normal else .normal) else .normal,
+            });
         };
         if (obj.get("active_layer")) |al| if (al == .integer) {
             const max_l: i64 = if (d.layers.items.len > 0) @intCast(d.layers.items.len - 1) else 0;
@@ -751,7 +757,11 @@ pub const Store = struct {
             for (d.layers.items, 0..) |ly, li| {
                 try w.raw(if (li == 0) "\n    {\"name\": " else ",\n    {\"name\": ");
                 try w.string(ly.name);
-                try w.fmt(", \"visible\": {s}}}", .{if (ly.visible) "true" else "false"});
+                try w.fmt(", \"visible\": {s}", .{if (ly.visible) "true" else "false"});
+                if (ly.opacity != 100) try w.fmt(", \"opacity\": {d}", .{ly.opacity});
+                if (ly.locked) try w.raw(", \"locked\": true");
+                if (ly.blend != .normal) try w.fmt(", \"blend\": \"{s}\"", .{@tagName(ly.blend)});
+                try w.raw("}");
             }
         }
         if (d.recordings.items.len > 0) {
@@ -914,7 +924,7 @@ pub const Store = struct {
     }
 
     pub fn renameFolder(s: *Store, fi: usize, name: []const u8) !void {
-        if (name.len == 0 or name[0] == '.' or std.mem.indexOfAny(u8, name, "/\\") != null) return error.BadName;
+        if (name.len == 0 or name[0] == '.' or name[0] == '/' or name[name.len - 1] == '/' or std.mem.indexOfScalar(u8, name, '\\') != null or std.mem.indexOf(u8, name, "..") != null) return error.BadName;
         if (s.saver) |sv| sv.flush();
         const old = s.folders.items[fi];
         if (std.mem.eql(u8, old, name)) return;
@@ -923,19 +933,33 @@ pub const Store = struct {
         defer s.gpa.free(from);
         const to = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, name });
         defer s.gpa.free(to);
+        if (std.fs.path.dirname(to)) |par| sys.makePath(par) catch {};
         try sys.rename(from, to);
+        const old_slash = try std.fmt.allocPrint(s.gpa, "{s}/", .{old});
+        defer s.gpa.free(old_slash);
         for (s.notes.items) |*m| {
-            if (!std.mem.eql(u8, m.folder, old)) continue;
+            if (!std.mem.eql(u8, m.folder, old) and !std.mem.startsWith(u8, m.folder, old_slash)) continue;
             const nd = try std.fmt.allocPrint(s.gpa, "{s}{s}", .{ to, m.dir[from.len..] });
             s.gpa.free(m.dir);
             m.dir = nd;
-            const nf = try s.gpa.dupe(u8, name);
+            const nf = if (std.mem.eql(u8, m.folder, old))
+                try s.gpa.dupe(u8, name)
+            else
+                try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ name, m.folder[old_slash.len..] });
             s.gpa.free(m.folder);
             m.folder = nf;
         }
         const nn = try s.gpa.dupe(u8, name);
         s.gpa.free(old);
         s.folders.items[fi] = nn;
+        for (s.folders.items, 0..) |*f, oi| {
+            if (oi == fi) continue;
+            if (std.mem.startsWith(u8, f.*, old_slash)) {
+                const nf = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ name, f.*[old_slash.len..] });
+                s.gpa.free(f.*);
+                f.* = nf;
+            }
+        }
         s.index_dirty = true;
         s.sort();
     }

@@ -180,8 +180,21 @@ const quad_vs =
     \\}
 ;
 
-const quad_fs =
+/// The quad shader comes in two builds: with LCD, a second output carries how much each of red,
+/// green and blue covers what is below (dual source blending), so text uses the panel's
+/// subpixels: three times the detail across.
+const quad_fs_head = "#version 300 es\nout vec4 o;\n#define cover(a)\n";
+const quad_fs_head_lcd =
     \\#version 300 es
+    \\#extension GL_EXT_blend_func_extended : require
+    \\#define LCD 1
+    \\layout(location = 0, index = 0) out highp vec4 o;
+    \\layout(location = 0, index = 1) out highp vec4 o_cover;
+    \\#define cover(a) o_cover = a
+    \\
+;
+
+const quad_fs_body =
     \\precision highp float;
     \\uniform sampler2D u_mask;
     \\uniform sampler2D u_rgba;
@@ -193,7 +206,6 @@ const quad_fs =
     \\flat in vec4 v_color;
     \\flat in vec4 v_bcolor;
     \\flat in vec4 v_params;
-    \\out vec4 o;
     \\float sdRound(vec2 p, vec2 b, float r) {
     \\  vec2 q = abs(p) - b + r;
     \\  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
@@ -204,12 +216,22 @@ const quad_fs =
     \\  if (kind == 1.0) {
     \\    float a = texture(u_mask, v_uv).r;
     \\    o = v_color * pow(a, u_gamma);
+    \\    cover(vec4(o.a));
+    \\  } else if (kind == 5.0) {
+    \\    // three mask texels side by side: the coverage of the red, green and blue subpixel
+    \\    float dx = 1.0 / float(textureSize(u_mask, 0).x);
+    \\    vec3 a = vec3(texture(u_mask, v_uv - vec2(dx, 0.0)).r, texture(u_mask, v_uv).r, texture(u_mask, v_uv + vec2(dx, 0.0)).r);
+    \\    a = pow(a, vec3(u_gamma));
+    \\    o = vec4(v_color.rgb * a, v_color.a * a.g);
+    \\    cover(vec4(v_color.a * a, v_color.a * a.g));
     \\  } else if (kind == 2.0) {
     \\    o = texture(u_rgba, v_uv) * v_color.a;
+    \\    cover(vec4(o.a));
     \\  } else if (kind == 3.0) {
     \\    float blur = max(v_params.w, 0.5);
     \\    float d = sdRound(v_local, v_half, r);
     \\    o = v_color * (1.0 - smoothstep(-blur, blur, d));
+    \\    cover(vec4(o.a));
     \\  } else {
     \\    float d = sdRound(v_local, v_half, r);
     \\    float cov = clamp(0.5 - d, 0.0, 1.0);
@@ -221,6 +243,7 @@ const quad_fs =
     \\      fill = mix(fill, v_bcolor, edge);
     \\    }
     \\    o = fill * cov;
+    \\    cover(vec4(o.a));
     \\  }
     \\}
 ;
@@ -297,6 +320,9 @@ fn link(vs: []const u8, fs: []const u8) Error!c.GLuint {
 
 // ---------------------------------------------------------------- renderer
 
+/// from GL_EXT_blend_func_extended
+const gl_one_minus_src1_color: c.GLenum = 0x88FA;
+
 pub const Quad = extern struct {
     rect: [4]f32,
     uv: [4]f32 = .{ 0, 0, 0, 0 },
@@ -324,7 +350,9 @@ pub const Rect = struct {
 /// A triangle mesh on the GPU (ink). Vertices are 2D positions in the owner's local space.
 /// How a mesh fills: plainly, covering each pixel once however often the stroke crosses itself
 /// (highlighter), or once with a paper grain (pencil).
-pub const Fill = enum { solid, once, grain };
+/// `multiply` and `screen` also cover once, and tint what is below without hiding it: dark text on
+/// light paper, or light text on dark paper, stays as it was.
+pub const Fill = enum { solid, once, grain, multiply, screen, add };
 
 pub const Mesh = struct {
     vbo: c.GLuint = 0,
@@ -367,6 +395,8 @@ pub const Renderer = struct {
     width: f32 = 1,
     height: f32 = 1,
     image: c.GLuint = 0,
+    /// nothing is drawn outside it, whatever clip() is asked for
+    bound: ?Rect = null,
     marker_ref: u8 = 0,
     u_screen_q: c.GLint,
     u_screen_m: c.GLint,
@@ -377,6 +407,8 @@ pub const Renderer = struct {
     /// Glyph coverage curve: coverage^(1/1.3) fills partly covered stem pixels, so text on this
     /// 144 ppi panel keeps the weight it has on a Mac (the same curve as loka).
     gamma: f32 = 1.0 / 1.3,
+    /// the GPU can blend red, green and blue by different amounts (needed for LCD text)
+    dual: bool = false,
 
     pub const atlas_size = 2048;
 
@@ -384,7 +416,7 @@ pub const Renderer = struct {
         var r: Renderer = undefined;
         r = .{
             .gpa = gpa,
-            .quad_prog = try link(quad_vs, quad_fs),
+            .quad_prog = 0,
             .mesh_prog = try link(mesh_vs, mesh_fs),
             .vao = 0,
             .inst_vbo = 0,
@@ -398,6 +430,13 @@ pub const Renderer = struct {
             .u_color = 0,
             .u_gamma = 0,
         };
+        if (hasDualSource()) {
+            if (link(quad_vs, quad_fs_head_lcd ++ quad_fs_body)) |p| {
+                r.quad_prog = p;
+                r.dual = true;
+            } else |_| {}
+        }
+        if (r.quad_prog == 0) r.quad_prog = try link(quad_vs, quad_fs_head ++ quad_fs_body);
         r.u_screen_q = c.glGetUniformLocation(r.quad_prog, "u_screen");
         r.u_gamma = c.glGetUniformLocation(r.quad_prog, "u_gamma");
         r.u_screen_m = c.glGetUniformLocation(r.mesh_prog, "u_screen");
@@ -426,6 +465,17 @@ pub const Renderer = struct {
         r.mask_tex = makeTex(c.GL_R8, c.GL_RED);
         c.glBindVertexArray(0);
         return r;
+    }
+
+    fn hasDualSource() bool {
+        var n: c.GLint = 0;
+        c.glGetIntegerv(c.GL_NUM_EXTENSIONS, &n);
+        var i: c.GLuint = 0;
+        while (i < @as(c.GLuint, @intCast(@max(n, 0)))) : (i += 1) {
+            const s = c.glGetStringi(c.GL_EXTENSIONS, i);
+            if (s != null and std.mem.eql(u8, std.mem.span(@as([*:0]const u8, @ptrCast(s))), "GL_EXT_blend_func_extended")) return true;
+        }
+        return false;
     }
 
     fn attrib(loc: c.GLuint, n: c.GLint, ty: c.GLenum, norm: bool, stride: c.GLsizei, off: usize) void {
@@ -465,6 +515,7 @@ pub const Renderer = struct {
         r.stream.clearRetainingCapacity();
         r.cmds.clearRetainingCapacity();
         r.image = 0;
+        r.bound = null;
     }
 
     fn pushQuad(r: *Renderer, q: Quad, image: c.GLuint) void {
@@ -501,8 +552,12 @@ pub const Renderer = struct {
         r.pushQuad(.{ .rect = .{ rc.x, rc.y, rc.w, rc.h }, .color = col.pack(), .params = .{ radius, 0, 3, blur } }, 0);
     }
 
-    pub fn glyph(r: *Renderer, x: f32, y: f32, w: f32, h: f32, uv: [4]f32, col: Color, rgba: bool) void {
-        r.pushQuad(.{ .rect = .{ x, y, w, h }, .uv = uv, .color = col.pack(), .params = .{ 0, 0, if (rgba) 2 else 1, 0 } }, 0);
+    pub fn glyph(r: *Renderer, x: f32, y: f32, w: f32, h: f32, uv: [4]f32, col: Color, look: enum { mask, lcd, rgba }) void {
+        r.pushQuad(.{ .rect = .{ x, y, w, h }, .uv = uv, .color = col.pack(), .params = .{ 0, 0, switch (look) {
+            .mask => 1,
+            .rgba => 2,
+            .lcd => 5,
+        }, 0 } }, 0);
     }
 
     pub fn imageQuadPx(r: *Renderer, rc: Rect, tex: c.GLuint, pw: u32, ph: u32, radius: f32, opacity: f32) void {
@@ -558,7 +613,15 @@ pub const Renderer = struct {
         }, .fill = fill } }) catch {};
     }
 
-    pub fn clip(r: *Renderer, rc: ?Rect) void {
+    pub fn clip(r: *Renderer, rc_in: ?Rect) void {
+        var rc = rc_in;
+        if (r.bound) |b| if (rc) |v| {
+            const x = @max(b.x, v.x);
+            const y = @max(b.y, v.y);
+            rc = .{ .x = x, .y = y, .w = @max(0, @min(b.x + b.w, v.x + v.w) - x), .h = @max(0, @min(b.y + b.h, v.y + v.h) - y) };
+        } else {
+            rc = b;
+        };
         if (rc) |v| {
             const x0: i32 = @intFromFloat(@floor(@max(v.x, 0)));
             const y0: i32 = @intFromFloat(@floor(@max(v.y, 0)));
@@ -604,6 +667,7 @@ pub const Renderer = struct {
                     c.glUseProgram(prog);
                     c.glUniform2f(r.u_screen_q, r.width, r.height);
                     c.glUniform1f(r.u_gamma, r.gamma);
+                    if (r.dual) c.glBlendFunc(c.GL_ONE, gl_one_minus_src1_color);
                     c.glBindVertexArray(r.vao);
                     c.glDisable(c.GL_STENCIL_TEST);
                 }
@@ -626,6 +690,7 @@ pub const Renderer = struct {
                 if (prog != r.mesh_prog) {
                     prog = r.mesh_prog;
                     c.glUseProgram(prog);
+                    c.glBlendFunc(c.GL_ONE, c.GL_ONE_MINUS_SRC_ALPHA);
                     c.glUniform2f(r.u_screen_m, r.width, r.height);
                     c.glBindVertexArray(r.mesh_vao);
                     c.glEnableVertexAttribArray(0);
@@ -640,6 +705,12 @@ pub const Renderer = struct {
                 c.glUniform3f(r.u_xform, xf[0], xf[1], xf[2]);
                 c.glUniform4f(r.u_color, col[0], col[1], col[2], col[3]);
                 c.glUniform1f(r.u_grain, if (fill == .grain) 1 else 0);
+                switch (fill) {
+                    .multiply => c.glBlendFunc(c.GL_DST_COLOR, c.GL_ONE_MINUS_SRC_ALPHA),
+                    .screen => c.glBlendFunc(c.GL_ONE_MINUS_DST_COLOR, c.GL_ONE),
+                    .add => c.glBlendFunc(c.GL_ONE, c.GL_ONE),
+                    else => c.glBlendFunc(c.GL_ONE, c.GL_ONE_MINUS_SRC_ALPHA),
+                }
                 if (fill != .solid) {
                     // a highlighter (or pencil) stroke covers each pixel once, however often it crosses itself
                     if (r.marker_ref == 255) {

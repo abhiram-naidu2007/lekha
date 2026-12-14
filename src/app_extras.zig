@@ -34,7 +34,7 @@ pub fn jumpToPdfPage(a: *App, media: u64, page0: u32) void {
     for (a.d.blocks.items, 0..) |b, bi| {
         if (b.attrs.kind == .image and b.attrs.page == page0 + 1 and (media == 0 or b.attrs.media == media)) {
             a.sel = doc.Sel.caret(.{ .block = @intCast(bi), .off = 0 });
-            a.scroll_target = std.math.clamp(a.pg().tops.items[bi] - a.u(16), a.minScroll(), a.maxScroll());
+            a.scroll_target = std.math.clamp(a.viewY(a.pg().tops.items[bi]) - a.u(16), a.minScroll(), a.maxScroll());
             a.needs_frame = true;
             return;
         }
@@ -44,7 +44,7 @@ pub fn jumpToPdfPage(a: *App, media: u64, page0: u32) void {
 pub fn jumpToSheet(a: *App, si: usize) void {
     if (si >= a.page.sheets.items.len) return;
     const sh = a.page.sheets.items[si];
-    a.scroll_target = std.math.clamp(sh.y - a.u(12), a.minScroll(), a.maxScroll());
+    a.scroll_target = std.math.clamp(a.viewY(sh.y) - a.u(12), a.minScroll(), a.maxScroll());
     a.needs_frame = true;
 }
 
@@ -127,6 +127,7 @@ pub fn moveSheet(a: *App, si: usize, dir: i32) void {
 }
 
 pub fn layerAdd(a: *App) void {
+    if (a.isLocked()) return;
     _ = a.d.addLayer("") catch return;
     a.changed();
     var mb: [48]u8 = undefined;
@@ -138,6 +139,7 @@ pub fn layerSelect(a: *App, idx: u8) void {
     if (idx >= a.d.layers.items.len) return;
     a.d.active_layer = idx;
     a.d.layers.items[idx].visible = true;
+    a.d.version += 1;
     a.changed();
 }
 
@@ -146,12 +148,14 @@ pub fn layerToggleVisible(a: *App, idx: u8) void {
     if (idx >= a.d.layers.items.len) return;
     a.d.layers.items[idx].visible = !a.d.layers.items[idx].visible;
     a.d.ink_version += 1;
+    a.d.version += 1;
     a.changed();
 }
 
 pub fn layerMergeDown(a: *App) void {
     if (a.d.active_layer == 0 or a.d.layers.items.len <= 1) return a.say("Already on the bottom layer");
     a.d.begin(a.sel, .other);
+    if (a.isLocked()) return;
     a.d.mergeLayerDown(a.d.active_layer) catch {};
     a.d.commit(a.sel);
     a.changed();
@@ -161,6 +165,7 @@ pub fn layerMergeDown(a: *App) void {
 pub fn layerDelete(a: *App, idx: u8) void {
     if (a.d.layers.items.len <= 1) return a.say("Cannot delete the only layer");
     a.d.begin(a.sel, .other);
+    if (a.isLocked()) return;
     a.d.deleteLayer(idx) catch {};
     a.d.commit(a.sel);
     a.changed();

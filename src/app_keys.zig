@@ -57,7 +57,14 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (a.panel != .none) return a.panelKey(sym, utf8, m);
     if (a.quick != null) return a.quickKey(sym, utf8, m);
     if (a.folder_edit != null) return a.folderEditKey(sym, utf8, m);
+    if (a.wheel.open and a.wheelKey(sym, utf8, m)) return;
     if (a.matchBind(sym, m)) |cmd| return a.run(cmd);
+    if (m.ctrl and !m.alt) switch (sym) {
+        c.XKB_KEY_Tab, c.XKB_KEY_ISO_Left_Tab => return a.stepTab(if (m.shift) -1 else 1),
+        c.XKB_KEY_Page_Down => if (a.tabs.items.len > 1) return a.stepTab(1),
+        c.XKB_KEY_Page_Up => if (a.tabs.items.len > 1) return a.stepTab(-1),
+        else => {},
+    };
     if (a.capture and m.ctrl and (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter)) return a.requestQuit();
     if (a.capture and sym == c.XKB_KEY_Escape and a.menu == null and a.quick == null and a.panel == .none and a.find == null and a.side == null and a.sel.empty()) return a.requestQuit();
     if (a.presenting and a.presentKey(sym)) return;
@@ -79,7 +86,7 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (m.ctrl and !m.alt and sym == c.XKB_KEY_comma) return a.openPanel(.settings);
     if (a.menu != null and a.menuKey(sym, utf8)) return;
     if (a.pdfFormKey(sym, utf8)) return;
-    if (a.tool == .text and a.find == null and !a.search_focus and !a.graph_on and a.boxKey(sym, utf8, m)) return;
+    if (a.tool == .text and a.find == null and !a.search_focus and !a.graph_on and !a.d.locked and a.boxKey(sym, utf8, m)) return;
     if (m.ctrl and !m.alt and !m.shift) {
         switch (sym) {
             c.XKB_KEY_p => return a.openQuick(.commands),
@@ -89,9 +96,19 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
         }
     }
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_G or sym == c.XKB_KEY_g)) return a.run(.local_graph);
+    if (m.ctrl and !m.shift and !m.alt and (sym == c.XKB_KEY_W or sym == c.XKB_KEY_w) and a.tabs.items.len > 1) {
+        if (a.note) |ci| {
+            const dir = a.st.notes.items[ci].dir;
+            for (a.tabs.items, 0..) |tdir, ti| if (std.mem.eql(u8, tdir, dir)) {
+                a.closeTab(ti);
+                return;
+            };
+        }
+    }
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_F or sym == c.XKB_KEY_f)) return a.run(.find);
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_D or sym == c.XKB_KEY_d)) return a.run(.daily);
     if (m.ctrl and m.shift and !m.alt and (sym == c.XKB_KEY_R or sym == c.XKB_KEY_r)) return a.run(.replay);
+    if (m.ctrl and !m.shift and !m.alt and (sym == c.XKB_KEY_R or sym == c.XKB_KEY_r)) return a.run(.pdf_theme);
     if (m.ctrl and m.alt and !m.shift and a.find == null) switch (sym) {
         c.XKB_KEY_t => return a.run(.table),
         c.XKB_KEY_Down => return a.run(.table_row),
@@ -102,6 +119,8 @@ pub fn key(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     if (a.find != null and a.find.?.focus) return a.findKey(sym, utf8, m);
     if (a.search_focus) return a.searchKey(sym, utf8, m);
     if (a.graph_on) return a.graphKey(sym, m);
+    if (sym == c.XKB_KEY_F9) return a.toggleRead();
+    if (a.read.on and a.tool == .text and a.readKey(sym, m)) return;
 
     if (m.ctrl and !m.alt) {
         switch (sym) {

@@ -13,6 +13,10 @@ key ctrl+f
 type Page
 expectpdfhits 1
 key Escape
+expectsteady
+key ctrl+r
+expectsetting pdf_theme true
+expecttoast follow the theme
 key alt+p
 pen 500 300 600 320 700 300
 expectstrokes 1

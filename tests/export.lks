@@ -1,19 +1,53 @@
-# Export a chart or diagram: a PNG (twice the pixels) and an SVG, never over an older file
-type Export\n
-type ```er Shop\nCUSTOMER ||--o{ ORDER : places\nCUSTOMER {\n  int id PK\n}\n\n
-type ```chart\nMon 2\nTue 4\nWed 3\n\n
-type after
+# The export sheet: formats, paper, page list; nothing is overwritten
+type Report\nFirst page
+key ctrl+shift+Return
+type Second page
+key ctrl+shift+Return
+type Third page
 key ctrl+p
-type export this chart
+type export: choose
 key Return
-expecttoast Put the caret
-key ctrl+Home
-key Down
+expectpanel export_note
+key Return
+expecttoast Saved Report.pdf
+expectpanel none
+expectfile .exports/Report.pdf %PDF-1.
 key ctrl+p
-type export this chart
+type export: choose
 key Return
-expecttoast Shop.png
+key Return
+expecttoast Saved Report 2.pdf
+# pages 2 and 3 only, A5 landscape
 key ctrl+p
-type export this chart
+type export: choose
 key Return
-expecttoast Shop-2.png
+click 806 171
+click 900 219
+click 700 314
+type 2-3
+key Return
+expecttoast Saved Report 3.pdf
+# one PNG a page, with a name of its own
+key ctrl+p
+type export: choose
+key Return
+click 740 124
+click 700 409
+key ctrl+BackSpace
+type Pic
+key Return
+expecttoast Saved Pic page 1.png
+expectfile .exports/Pic page 3.png|PNG
+key ctrl+p
+type export: choose
+key Return
+click 811 124
+key Return
+expecttoast Saved Report.md
+expectfile .exports/Report.md|# Report
+key ctrl+p
+type export: choose
+key Return
+click 901 124
+key Return
+expecttoast Saved Report.xopp

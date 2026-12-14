@@ -61,7 +61,31 @@ pub fn openPlayback(a: *App, ri: usize, from_ms: u64) void {
         a.track = null;
         return a.say("Could not play sound");
     };
+    a.player.?.speed.store(a.play_speed, .release);
     a.needs_frame = true;
+}
+
+const speeds = [_]u32{ 100, 125, 150, 200 };
+
+pub fn cycleSpeed(a: *App) void {
+    var k: usize = 0;
+    for (speeds, 0..) |s, i| if (s == a.play_speed) {
+        k = i;
+    };
+    a.play_speed = speeds[(k + 1) % speeds.len];
+    if (a.player) |p| p.speed.store(a.play_speed, .release);
+    var b: [32]u8 = undefined;
+    var sb: [8]u8 = undefined;
+    a.say(std.fmt.bufPrint(&b, "Playback speed {s}", .{speedText(a, &sb)}) catch "Speed changed");
+}
+
+fn speedText(a: *const App, buf: []u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{d}×", .{@as(f32, @floatFromInt(a.play_speed)) / 100}) catch "1×";
+}
+
+fn speedRect(a: *App) Rect {
+    const bar = barRect(a);
+    return .{ .x = bar.x + bar.w - a.u(98), .y = bar.y + (bar.h - a.u(22)) / 2, .w = a.u(40), .h = a.u(22) };
 }
 
 pub fn stopPlayback(a: *App) void {
@@ -199,7 +223,7 @@ pub fn drawAudio(a: *App) void {
     const ts: u64 = @intFromFloat(total);
     const lbl = std.fmt.bufPrint(&tb, "{d}:{d:0>2} / {d}:{d:0>2}", .{ ns / 60, ns % 60, ts / 60, ts % 60 }) catch "";
     const lw = a.textW(lbl, f, sz);
-    _ = a.text(lbl, bar.x + bar.w - lw - a.u(66), bar.y + bar.h / 2 + sz * 0.36, f, sz, th.subtext, null);
+    _ = a.text(lbl, bar.x + bar.w - lw - a.u(104), bar.y + bar.h / 2 + sz * 0.36, f, sz, th.subtext, null);
     if (a.d.recordings.items.len > 1) {
         const pr_rc = prevRect(a);
         const nx_rc = nextRect(a);
@@ -218,6 +242,12 @@ pub fn drawAudio(a: *App) void {
         const x = tr.x + tr.w * @as(f32, @floatCast(@as(f64, @floatFromInt(m.ms)) / 1000 / total));
         r.rect(x, tr.y + tr.h + a.u(2), 1, a.u(3), th.subtext.alpha(0.6), 0);
     };
+    const sp = speedRect(a);
+    if (a.hover(sp) or a.play_speed != 100) r.rectR(sp, th.surface2.alpha(0.8), a.u(6));
+    var spb: [8]u8 = undefined;
+    const spt = speedText(a, &spb);
+    const spw = a.textW(spt, f, a.u(10.5));
+    _ = a.text(spt, sp.x + (sp.w - spw) / 2, sp.y + sp.h / 2 + a.u(10.5) * 0.36, f, a.u(10.5), if (a.play_speed != 100) th.ink(.accent) else th.subtext, null);
     const dr = trashRect(a);
     a.icon(.trash, dr.x + a.u(2), dr.y + a.u(2), a.u(18), if (a.hover(dr)) th.ink(.red) else th.subtext, false);
     const xr = closeRect(a);
@@ -247,7 +277,7 @@ pub fn closeRect(a: *App) Rect {
 fn trackRect(a: *App) Rect {
     const bar = barRect(a);
     const left = if (a.d.recordings.items.len > 1) a.u(100) else a.u(44);
-    return .{ .x = bar.x + left, .y = bar.y + bar.h / 2 - a.u(2), .w = @max(a.u(40), bar.w - left - a.u(166)), .h = a.u(4) };
+    return .{ .x = bar.x + left, .y = bar.y + bar.h / 2 - a.u(2), .w = @max(a.u(40), bar.w - left - a.u(204)), .h = a.u(4) };
 }
 
 pub fn audioPress(a: *App, x: f32, y: f32) bool {
@@ -274,6 +304,10 @@ pub fn audioPress(a: *App, x: f32, y: f32) bool {
             openPlayback(a, (a.track_idx + 1) % n, 0);
             return true;
         }
+    }
+    if (speedRect(a).contains(x, y)) {
+        cycleSpeed(a);
+        return true;
     }
     if (trashRect(a).contains(x, y)) {
         deleteRecording(a, a.track_idx);

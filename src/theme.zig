@@ -39,7 +39,10 @@ pub const Color = struct {
 
 /// Ink colours are stored by meaning, not value, so a page written at night in white ink reads
 /// as black ink in the paper mood (an idea from Saber).
-pub const Ink = enum(u8) {
+///
+/// Any other colour is its RGB value with bit 24 set ("#rrggbb" in files); it looks the same in
+/// every theme.
+pub const Ink = enum(u32) {
     ink,
     accent,
     red,
@@ -48,11 +51,32 @@ pub const Ink = enum(u8) {
     blue,
     purple,
     yellow,
+    _,
 
+    const custom_bit: u32 = 1 << 24;
+    threadlocal var name_buf: [4][8]u8 = undefined;
+    threadlocal var name_at: usize = 0;
+
+    pub fn custom(v: [3]u8) Ink {
+        return @fromBackingInt(custom_bit | @as(u32, v[0]) << 16 | @as(u32, v[1]) << 8 | v[2]);
+    }
+    /// The colour itself, when it is not one of the named ones.
+    pub fn rgb(i: Ink) ?[3]u8 {
+        const v = @backingInt(i);
+        if (v & custom_bit == 0) return null;
+        return .{ @truncate(v >> 16), @truncate(v >> 8), @truncate(v) };
+    }
+    /// Good until the fourth call after this one.
     pub fn name(i: Ink) []const u8 {
-        return @tagName(i);
+        const v = i.rgb() orelse return std.enums.tagName(Ink, i) orelse "ink";
+        name_at = (name_at + 1) % name_buf.len;
+        return std.fmt.bufPrint(&name_buf[name_at], "#{x:0>2}{x:0>2}{x:0>2}", .{ v[0], v[1], v[2] }) catch "ink";
     }
     pub fn parse(s: []const u8) Ink {
+        if (s.len == 7 and s[0] == '#') {
+            const v = std.fmt.parseInt(u24, s[1..], 16) catch return .ink;
+            return @fromBackingInt(custom_bit | @as(u32, v));
+        }
         return std.meta.stringToEnum(Ink, s) orelse .ink;
     }
 };
@@ -121,6 +145,22 @@ pub const Theme = struct {
         .paper = true,
     };
 
+    /// True black and near-white text: the most contrast a screen has, and no light at all from
+    /// the page on an OLED one.
+    pub const oled: Theme = blk: {
+        var t = fallback;
+        t.crust = .{ .r = 0, .g = 0, .b = 0 };
+        t.mantle = .{ .r = 0, .g = 0, .b = 0 };
+        t.bg = .{ .r = 0, .g = 0, .b = 0 };
+        t.surface = Color.hex("141416").?;
+        t.surface1 = Color.hex("242428").?;
+        t.surface2 = Color.hex("3a3a40").?;
+        t.fg = Color.hex("f6f6f8").?;
+        t.subtext = Color.hex("c4c4cc").?;
+        t.dim = Color.hex("8a8a94").?;
+        break :blk t;
+    };
+
     pub fn ink(t: *const Theme, i: Ink) Color {
         return switch (i) {
             .ink => t.fg,
@@ -131,6 +171,7 @@ pub const Theme = struct {
             .blue => t.blue,
             .purple => t.magenta,
             .yellow => t.yellow,
+            _ => if (i.rgb()) |v| .{ .r = @as(f32, @floatFromInt(v[0])) / 255, .g = @as(f32, @floatFromInt(v[1])) / 255, .b = @as(f32, @floatFromInt(v[2])) / 255 } else t.fg,
         };
     }
 

@@ -156,7 +156,7 @@ pub fn drawRing(a: *App) void {
                 .lasso => "Lasso",
                 else => "Text",
             },
-            .color => |ic| @tagName(ic),
+            .color => |ic| ic.name(),
         };
         const f_med = a.fonts.fileForWeight(.sans, .medium);
         const sz = a.u(10.5);

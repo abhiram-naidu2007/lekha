@@ -39,6 +39,10 @@ const Api = struct {
     form_from_xobj: ?*const fn (?*anyopaque) callconv(.c) ?*anyopaque = null,
     page_insert_obj: ?*const fn (Page, ?*anyopaque) callconv(.c) void = null,
     obj_bounds: ?*const fn (?*anyopaque, *f32, *f32, *f32, *f32) callconv(.c) c_int = null,
+    obj_count: ?*const fn (Page) callconv(.c) c_int = null,
+    obj_get: ?*const fn (Page, c_int) callconv(.c) ?*anyopaque = null,
+    obj_type: ?*const fn (?*anyopaque) callconv(.c) c_int = null,
+    to_device: ?*const fn (Page, c_int, c_int, c_int, c_int, c_int, f64, f64, *c_int, *c_int) callconv(.c) c_int = null,
     obj_xform: ?*const fn (?*anyopaque, f64, f64, f64, f64, f64, f64) callconv(.c) void = null,
     page_gen: ?*const fn (Page) callconv(.c) c_int = null,
     save_copy: ?*const fn (Doc, *FileWrite, c_ulong) callconv(.c) c_int = null,
@@ -48,6 +52,9 @@ const Api = struct {
     bm_dest: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
     bm_action: ?*const fn (?*anyopaque) callconv(.c) ?*anyopaque = null,
     dest_page: ?*const fn (Doc, ?*anyopaque) callconv(.c) c_int = null,
+    link_next: ?*const fn (Page, *c_int, *?*anyopaque) callconv(.c) c_int = null,
+    link_rect: ?*const fn (?*anyopaque, *[4]f32) callconv(.c) c_int = null,
+    text_bounded: ?*const fn (?*anyopaque, f64, f64, f64, f64, ?[*]u16, c_int) callconv(.c) c_int = null,
     link_at: ?*const fn (Page, f64, f64) callconv(.c) ?*anyopaque = null,
     link_dest: ?*const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque = null,
     link_action: ?*const fn (?*anyopaque) callconv(.c) ?*anyopaque = null,
@@ -58,6 +65,7 @@ const Api = struct {
     init_form: ?*const fn (Doc, *FormInfo) callconv(.c) ?*anyopaque = null,
     exit_form: ?*const fn (?*anyopaque) callconv(.c) void = null,
     ffl_draw: ?*const fn (?*anyopaque, Bitmap, Page, c_int, c_int, c_int, c_int, c_int, c_int) callconv(.c) void = null,
+    form_type: ?*const fn (Doc) callconv(.c) c_int = null,
     form_after_load: ?*const fn (?*anyopaque, Page) callconv(.c) void = null,
     form_before_close: ?*const fn (?*anyopaque, Page) callconv(.c) void = null,
     form_lbtn_down: ?*const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int = null,
@@ -164,6 +172,10 @@ fn ensure() ?*const Api {
         .form_from_xobj = sym(h, *const fn (?*anyopaque) callconv(.c) ?*anyopaque, "FPDF_NewFormObjectFromXObject"),
         .page_insert_obj = sym(h, *const fn (Page, ?*anyopaque) callconv(.c) void, "FPDFPage_InsertObject"),
         .obj_bounds = sym(h, *const fn (?*anyopaque, *f32, *f32, *f32, *f32) callconv(.c) c_int, "FPDFPageObj_GetBounds"),
+        .obj_count = sym(h, *const fn (Page) callconv(.c) c_int, "FPDFPage_CountObjects"),
+        .obj_get = sym(h, *const fn (Page, c_int) callconv(.c) ?*anyopaque, "FPDFPage_GetObject"),
+        .obj_type = sym(h, *const fn (?*anyopaque) callconv(.c) c_int, "FPDFPageObj_GetType"),
+        .to_device = sym(h, *const fn (Page, c_int, c_int, c_int, c_int, c_int, f64, f64, *c_int, *c_int) callconv(.c) c_int, "FPDF_PageToDevice"),
         .obj_xform = sym(h, *const fn (?*anyopaque, f64, f64, f64, f64, f64, f64) callconv(.c) void, "FPDFPageObj_Transform"),
         .page_gen = sym(h, *const fn (Page) callconv(.c) c_int, "FPDFPage_GenerateContent"),
         .save_copy = sym(h, *const fn (Doc, *FileWrite, c_ulong) callconv(.c) c_int, "FPDF_SaveAsCopy"),
@@ -173,6 +185,9 @@ fn ensure() ?*const Api {
         .bm_dest = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetDest"),
         .bm_action = sym(h, *const fn (?*anyopaque) callconv(.c) ?*anyopaque, "FPDFBookmark_GetAction"),
         .dest_page = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) c_int, "FPDFDest_GetDestPageIndex"),
+        .link_next = sym(h, *const fn (Page, *c_int, *?*anyopaque) callconv(.c) c_int, "FPDFLink_Enumerate"),
+        .link_rect = sym(h, *const fn (?*anyopaque, *[4]f32) callconv(.c) c_int, "FPDFLink_GetAnnotRect"),
+        .text_bounded = sym(h, *const fn (?*anyopaque, f64, f64, f64, f64, ?[*]u16, c_int) callconv(.c) c_int, "FPDFText_GetBoundedText"),
         .link_at = sym(h, *const fn (Page, f64, f64) callconv(.c) ?*anyopaque, "FPDFLink_GetLinkAtPoint"),
         .link_dest = sym(h, *const fn (Doc, ?*anyopaque) callconv(.c) ?*anyopaque, "FPDFLink_GetDest"),
         .link_action = sym(h, *const fn (?*anyopaque) callconv(.c) ?*anyopaque, "FPDFLink_GetAction"),
@@ -183,6 +198,7 @@ fn ensure() ?*const Api {
         .init_form = sym(h, *const fn (Doc, *FormInfo) callconv(.c) ?*anyopaque, "FPDFDOC_InitFormFillEnvironment"),
         .exit_form = sym(h, *const fn (?*anyopaque) callconv(.c) void, "FPDFDOC_ExitFormFillEnvironment"),
         .ffl_draw = sym(h, *const fn (?*anyopaque, Bitmap, Page, c_int, c_int, c_int, c_int, c_int, c_int) callconv(.c) void, "FPDF_FFLDraw"),
+        .form_type = sym(h, *const fn (Doc) callconv(.c) c_int, "FPDF_GetFormType"),
         .form_after_load = sym(h, *const fn (?*anyopaque, Page) callconv(.c) void, "FORM_OnAfterLoadPage"),
         .form_before_close = sym(h, *const fn (?*anyopaque, Page) callconv(.c) void, "FORM_OnBeforeClosePage"),
         .form_lbtn_down = sym(h, *const fn (?*anyopaque, Page, c_int, f64, f64) callconv(.c) c_int, "FORM_OnLButtonDown"),
@@ -235,7 +251,126 @@ pub fn info(path: []const u8) !Info {
     return .{ .pages = @intCast(n), .aspects = out };
 }
 
-pub fn render(path: []const u8, page: u32, w: u32, h: u32) ![]u8 {
+/// The colours white paper and black text turn into, when pages follow the theme.
+pub const Tint = struct { paper: [3]u8, text: [3]u8 };
+
+/// How a page is drawn for the screen. With `lcd`, every red, green and blue subpixel gets its
+/// own sample, like the rest of the text.
+pub const Look = struct { tint: ?Tint = null, lcd: bool = false };
+
+/// How dark text must get before it counts in full: lifts thin grey stems on a dark page, with
+/// the curve the app's own text uses (gl.zig, gamma).
+const stem_curve: [256]u8 = blk: {
+    @setEvalBranchQuota(100_000);
+    var t: [256]u8 = undefined;
+    for (&t, 0..) |*v, i| {
+        const cover = 1 - @as(f64, @floatFromInt(i)) / 255;
+        v.* = @intFromFloat(@round(255 * (1 - std.math.pow(f64, cover, 1.0 / 1.3))));
+    }
+    break :blk t;
+};
+
+/// Three samples across for each pixel become one RGB pixel. Each subpixel also takes some of
+/// its neighbours (FreeType's default filter), which keeps colour fringes out of sight.
+fn toSubpixels(wide: []const u8, out: []u8, w: u32, h: u32) void {
+    const weights = [5]u32{ 0x08, 0x4D, 0x56, 0x4D, 0x08 };
+    const ww: i32 = @intCast(w * 3);
+    for (0..h) |y| {
+        const src = wide[y * w * 12 ..][0 .. w * 12];
+        const dst = out[y * w * 4 ..][0 .. w * 4];
+        for (0..w) |x| {
+            for (0..3) |k| {
+                const mid: i32 = @intCast(x * 3 + k);
+                var sum: u32 = 0;
+                for (weights, 0..) |wt, i| {
+                    const at = std.math.clamp(mid + @as(i32, @intCast(i)) - 2, 0, ww - 1);
+                    sum += wt * src[@as(usize, @intCast(at)) * 4 + k];
+                }
+                dst[x * 4 + k] = @intCast(@min(sum >> 8, 255));
+            }
+            dst[x * 4 + 3] = 255;
+        }
+    }
+}
+
+/// Maps lightness onto text..paper and keeps the hue, so coloured figures stay coloured.
+fn tintPixel(px: *[4]u8, t: Tint) void {
+    const r: i32 = px[0];
+    const g: i32 = px[1];
+    const b: i32 = px[2];
+    const l = @divTrunc(r * 77 + g * 150 + b * 29, 256);
+    const lift: i32 = stem_curve[@intCast(std.math.clamp(l, 0, 255))];
+    for (0..3) |k| {
+        const base = @divTrunc(@as(i32, t.text[k]) * (255 - lift) + @as(i32, t.paper[k]) * lift, 255);
+        px[k] = @intCast(std.math.clamp(base + @as(i32, px[k]) - l, 0, 255));
+    }
+}
+
+const Box = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+/// Where the page shows pictures, in pixels. A picture that fills the page is a scan: it is
+/// recoloured like text, so it is not listed.
+fn pictures(a: *const Api, pg: Page, w: u32, h: u32, out: []Box) []Box {
+    const count = a.obj_count orelse return out[0..0];
+    const get = a.obj_get orelse return out[0..0];
+    const kind = a.obj_type orelse return out[0..0];
+    const bounds = a.obj_bounds orelse return out[0..0];
+    const device = a.to_device orelse return out[0..0];
+    const iw: i32 = @intCast(w);
+    const ih: i32 = @intCast(h);
+    var n: usize = 0;
+    var k: c_int = 0;
+    const total = count(pg);
+    while (k < total and n < out.len) : (k += 1) {
+        const o = get(pg, k);
+        const image = 3; // FPDF_PAGEOBJ_IMAGE
+        if (o == null or kind(o) != image) continue;
+        var f: [4]f32 = undefined;
+        if (bounds(o, &f[0], &f[1], &f[2], &f[3]) == 0) continue;
+        var p: [4]c_int = undefined;
+        if (device(pg, 0, 0, iw, ih, 0, f[0], f[1], &p[0], &p[1]) == 0) continue;
+        if (device(pg, 0, 0, iw, ih, 0, f[2], f[3], &p[2], &p[3]) == 0) continue;
+        const bx: Box = .{
+            // without the rim, where the picture blends with the white page
+            .x0 = std.math.clamp(@min(p[0], p[2]) + 1, 0, iw),
+            .y0 = std.math.clamp(@min(p[1], p[3]) + 1, 0, ih),
+            .x1 = std.math.clamp(@max(p[0], p[2]) - 1, 0, iw),
+            .y1 = std.math.clamp(@max(p[1], p[3]) - 1, 0, ih),
+        };
+        if (bx.x1 <= bx.x0 or bx.y1 <= bx.y0) continue;
+        const area = @as(i64, bx.x1 - bx.x0) * (bx.y1 - bx.y0);
+        if ( area * 10 > @as(i64, iw) * ih * 7) continue;
+        out[n] = bx;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+fn tintPage(px: []u8, w: u32, h: u32, t: Tint, keep: []const Box) void {
+    for (0..h) |y| {
+        const row = px[y * w * 4 ..][0 .. w * 4];
+        var x: usize = 0;
+        next: while (x < w) : (x += 1) {
+            for (keep) |b| if (y >= b.y0 and y < b.y1 and x >= b.x0 and x < b.x1) {
+                x = @intCast(b.x1 - 1);
+                continue :next;
+            };
+            tintPixel(row[x * 4 ..][0..4], t);
+        }
+    }
+}
+
+pub fn render(path: []const u8, page: u32, w: u32, h: u32, look: Look) ![]u8 {
+    // past this size (deep zoom) stems are many pixels wide and subpixels add nothing
+    if (!look.lcd or w > 3000) return renderPlain(path, page, w, h, look.tint);
+    const wide = try renderPlain(path, page, w * 3, h, look.tint);
+    defer alloc.free(wide);
+    const px = try alloc.alloc(u8, @as(usize, w) * h * 4);
+    toSubpixels(wide, px, w, h);
+    return px;
+}
+
+fn renderPlain(path: []const u8, page: u32, w: u32, h: u32, tint: ?Tint) ![]u8 {
     _ = c.pthread_mutex_lock(&lock);
     defer _ = c.pthread_mutex_unlock(&lock);
     const a = ensure() orelse return error.NoPdfium;
@@ -248,7 +383,7 @@ pub fn render(path: []const u8, page: u32, w: u32, h: u32) ![]u8 {
     defer a.bmp_destroy(bmp);
     _ = a.bmp_fill(bmp, 0, 0, @intCast(w), @intCast(h), 0xFFFFFFFF);
     a.render(bmp, pg, 0, 0, @intCast(w), @intCast(h), 0, flag_annot | flag_reverse_bytes);
-    if (a.init_form != null and a.exit_form != null and a.ffl_draw != null) {
+    if (hasForms(a, d) and a.init_form != null and a.exit_form != null and a.ffl_draw != null) {
         var fi: FormInfo = makeFormInfo();
         if (a.init_form.?(d, &fi)) |env| {
             defer a.exit_form.?(env);
@@ -259,10 +394,14 @@ pub fn render(path: []const u8, page: u32, w: u32, h: u32) ![]u8 {
     }
     var i: usize = 3;
     while (i < px.len) : (i += 4) px[i] = 255;
+    if (tint) |t| {
+        var boxes: [64]Box = undefined;
+        tintPage(px, w, h, t, pictures(a, pg, w, h, &boxes));
+    }
     return px;
 }
 
-pub const Job = struct { key: u64, path: []u8, page: u32, w: u32, h: u32 };
+pub const Job = struct { key: u64, path: []u8, page: u32, w: u32, h: u32, look: Look };
 pub const Done = struct { key: u64, w: u32, h: u32, px: ?[]u8 };
 
 pub const Worker = struct {
@@ -284,7 +423,7 @@ pub const Worker = struct {
         return true;
     }
 
-    pub fn request(wk: *Worker, key: u64, path: []const u8, page: u32, w: u32, h: u32) void {
+    pub fn request(wk: *Worker, key: u64, path: []const u8, page: u32, w: u32, h: u32, look: Look) void {
         if (!wk.start()) return;
         const p = alloc.dupe(u8, path) catch return;
         _ = c.pthread_mutex_lock(&wk.mutex);
@@ -293,7 +432,7 @@ pub const Worker = struct {
             alloc.free(p);
             return;
         };
-        wk.jobs.append(alloc, .{ .key = key, .path = p, .page = page, .w = w, .h = h }) catch {
+        wk.jobs.append(alloc, .{ .key = key, .path = p, .page = page, .w = w, .h = h, .look = look }) catch {
             alloc.free(p);
             return;
         };
@@ -313,6 +452,12 @@ pub const Worker = struct {
                 wk.done.append(alloc, .{ .key = j.key, .w = 0, .h = 0, .px = null }) catch {};
             } else i += 1;
         }
+        // the worker takes the last job: the first page asked for (one in view) goes there
+        std.mem.sort(Job, wk.jobs.items, keep, struct {
+            fn after(order: []const u64, x: Job, y: Job) bool {
+                return std.mem.indexOfScalar(u64, order, x.key).? > std.mem.indexOfScalar(u64, order, y.key).?;
+            }
+        }.after);
     }
 
     pub fn busyNow(wk: *Worker) bool {
@@ -339,7 +484,7 @@ pub const Worker = struct {
             const j = wk.jobs.pop().?;
             wk.busy = true;
             _ = c.pthread_mutex_unlock(&wk.mutex);
-            const px = render(j.path, j.page, j.w, j.h) catch null;
+            const px = render(j.path, j.page, j.w, j.h, j.look) catch null;
             alloc.free(j.path);
             _ = c.pthread_mutex_lock(&wk.mutex);
             wk.busy = false;
@@ -351,6 +496,23 @@ pub const Worker = struct {
 };
 
 pub var worker: Worker = .{};
+
+test "subpixels: flat areas stay neutral" {
+    var wide: [48]u8 = @splat(90);
+    for (0..12) |i| wide[i * 4 + 3] = 255;
+    var out: [16]u8 = undefined;
+    toSubpixels(&wide, &out, 4, 1);
+    for (0..4) |i| try std.testing.expectEqualSlices(u8, &.{ 90, 90, 90, 255 }, out[i * 4 ..][0..4]);
+}
+
+test "page colours follow the theme, pictures keep theirs" {
+    const t: Tint = .{ .paper = .{ 20, 20, 20 }, .text = .{ 230, 230, 230 } };
+    var px = [_]u8{ 255, 255, 255, 255, 0, 0, 0, 255, 200, 0, 0, 255, 255, 255, 255, 255 };
+    tintPage(&px, 4, 1, t, &.{.{ .x0 = 3, .y0 = 0, .x1 = 4, .y1 = 1 }});
+    try std.testing.expectEqualSlices(u8, &.{ 20, 20, 20, 255, 230, 230, 230, 255 }, px[0..8]);
+    try std.testing.expect(px[8] > px[9] and px[9] == px[10]);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 255, 255, 255 }, px[12..16]);
+}
 
 pub fn allText(gpa: std.mem.Allocator, path: []const u8, out: *std.ArrayList(u8)) !void {
     _ = c.pthread_mutex_lock(&lock);
@@ -375,6 +537,10 @@ pub fn allText(gpa: std.mem.Allocator, path: []const u8, out: *std.ArrayList(u8)
         for (utf8) |ch| try out.append(gpa, if (ch == '\r' or ch == 0) ' ' else ch);
         try out.append(gpa, '\n');
     }
+}
+
+pub fn freeAspects(s: []u16) void {
+    alloc.free(s);
 }
 
 pub fn freePixels(px: []u8) void {
@@ -621,6 +787,16 @@ fn ffiLocalTime(_: ?*FormInfo) callconv(.c) SystemTime {
     return .{};
 }
 
+/// Form handling is only set up for documents with forms: in PDFium 8206 FORM_OnAfterLoadPage
+/// crashes about once in sixty starts, also in a C program of twenty lines.
+fn hasForms(a: *const Api, d: Doc) bool {
+    const f = a.form_type orelse return true;
+    return f(d) != 0;
+}
+
+/// What the open form was set up with. PDFium keeps its address, so it must not be on the stack.
+var active_info: FormInfo = .{};
+
 fn makeFormInfo() FormInfo {
     return .{ .version = 1, .FFI_GetLocalTime = ffiLocalTime };
 }
@@ -740,6 +916,60 @@ pub fn linkAt(path: []const u8, page: u32, nx: f32, ny: f32) PdfLink {
     return .{};
 }
 
+/// Where the links of a page are, as parts of its width and height.
+pub fn linkBoxes(gpa: std.mem.Allocator, path: []const u8, page: u32, out: *std.ArrayList(TextBox)) void {
+    out.clearRetainingCapacity();
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return;
+    const next = a.link_next orelse return;
+    const rect = a.link_rect orelse return;
+    const d = open(a, path) orelse return;
+    var sz: SizeF = .{ .w = 612, .h = 792 };
+    _ = a.size(d, @intCast(page), &sz);
+    const pg = a.load_page(d, @intCast(page)) orelse return;
+    defer a.close_page(pg);
+    var at: c_int = 0;
+    var link: ?*anyopaque = null;
+    while (out.items.len < 400 and next(pg, &at, &link) != 0) {
+        var f: [4]f32 = undefined; // left, top, right, bottom, in points from the bottom left
+        if (rect(link, &f) == 0) continue;
+        out.append(gpa, .{
+            .x0 = @min(f[0], f[2]) / sz.w,
+            .x1 = @max(f[0], f[2]) / sz.w,
+            .y0 = 1 - @max(f[1], f[3]) / sz.h,
+            .y1 = 1 - @min(f[1], f[3]) / sz.h,
+        }) catch return;
+    }
+}
+
+/// The text inside a box of a page.
+pub fn textIn(gpa: std.mem.Allocator, path: []const u8, page: u32, box: TextBox) ![]u8 {
+    _ = c.pthread_mutex_lock(&lock);
+    defer _ = c.pthread_mutex_unlock(&lock);
+    const a = ensure() orelse return error.NoPdfium;
+    const get = a.text_bounded orelse return error.NoPdfium;
+    const d = open(a, path) orelse return error.BadPdf;
+    var sz: SizeF = .{ .w = 612, .h = 792 };
+    _ = a.size(d, @intCast(page), &sz);
+    const pg = a.load_page(d, @intCast(page)) orelse return error.BadPage;
+    defer a.close_page(pg);
+    const tp = a.text_load(pg) orelse return error.BadPage;
+    defer a.text_close(tp);
+    const l: f64 = box.x0 * sz.w;
+    const r: f64 = box.x1 * sz.w;
+    const t: f64 = (1 - box.y0) * sz.h;
+    const b: f64 = (1 - box.y1) * sz.h;
+    const n = get(tp, l, t, r, b, null, 0);
+    if (n <= 0) return gpa.dupe(u8, "");
+    const buf = try gpa.alloc(u16, @intCast(n));
+    defer gpa.free(buf);
+    const got: usize = @intCast(@max(get(tp, l, t, r, b, buf.ptr, n), 0));
+    var len = @min(got, buf.len);
+    while (len > 0 and buf[len - 1] == 0) len -= 1;
+    return std.unicode.utf16LeToUtf8Alloc(gpa, buf[0..len]);
+}
+
 pub const FormRes = enum { none, toggled, focused };
 
 var form_active: ?struct {
@@ -748,7 +978,6 @@ var form_active: ?struct {
     doc: Doc,
     env: ?*anyopaque,
     pg: Page,
-    fi: FormInfo,
 } = null;
 
 fn saveDocToPath(a: *const Api, d: Doc, path: []const u8) bool {
@@ -797,6 +1026,7 @@ pub fn hasFormAt(path: []const u8, page: u32, nx: f32, ny: f32) bool {
     const f_exit = a.exit_form orelse return false;
     const f_has = a.has_form orelse return false;
     const d = open(a, path) orelse return false;
+    if (!hasForms(a, d)) return false;
     var sz: SizeF = .{ .w = 612, .h = 792 };
     _ = a.size(d, @intCast(page), &sz);
     const pg = a.load_page(d, @intCast(page)) orelse return false;
@@ -834,15 +1064,21 @@ pub fn formClick(path: []const u8, page: u32, nx: f32, ny: f32) FormRes {
             alloc.free(z);
             return .none;
         };
-        var fi = makeFormInfo();
-        const env = f_init(d, &fi) orelse {
+        if (!hasForms(a, d)) {
+            a.close_page(pg);
+            a.close(d);
+            alloc.free(z);
+            return .none;
+        }
+        active_info = makeFormInfo();
+        const env = f_init(d, &active_info) orelse {
             a.close_page(pg);
             a.close(d);
             alloc.free(z);
             return .none;
         };
         if (a.form_after_load) |fal| fal(env, pg);
-        form_active = .{ .path = z, .page = page, .doc = d, .env = env, .pg = pg, .fi = fi };
+        form_active = .{ .path = z, .page = page, .doc = d, .env = env, .pg = pg };
         break :blk &form_active.?;
     };
     var sz: SizeF = .{ .w = 612, .h = 792 };
@@ -902,7 +1138,7 @@ test "pdf bookmarks, linkAt, and form safety" {
     const ln = linkAt("tests/two-pages.pdf", 0, 0.5, 0.5);
     try std.testing.expect(ln.kind == .none or ln.kind == .goto or ln.kind == .uri);
     try std.testing.expect(!hasFormAt("tests/two-pages.pdf", 0, 0.5, 0.5));
-    const px = try render("tests/two-pages.pdf", 0, 120, 160);
+    const px = try render("tests/two-pages.pdf", 0, 120, 160, .{ .lcd = true });
     defer freePixels(px);
     try std.testing.expectEqual(@as(usize, 120 * 160 * 4), px.len);
 }

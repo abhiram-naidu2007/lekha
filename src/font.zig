@@ -1,6 +1,7 @@
 //! Fonts: fontconfig finds the files, FreeType rasterizes, HarfBuzz shapes.
 //! Rendering follows the desktop (loka): grayscale anti-aliasing, light hinting (vertical
-//! only, so horizontal positions keep their fractions), FreeType stem darkening, and
+//! only, so horizontal positions keep their fractions), FreeType stem darkening, and (unless
+//! "Sharp text" is off) LCD subpixel coverage, which the mask atlas keeps as three texels a pixel, and
 //! horizontal subpixel positioning in quarter pixels. Glyphs live in two GPU atlases: a coverage
 //! mask for outline fonts and RGBA for colour emoji.
 const std = @import("std");
@@ -58,6 +59,7 @@ pub const Glyph = struct {
     h: f32 = 0,
     left: f32 = 0,
     top: f32 = 0,
+    lcd: bool = false,
     rgba: bool = false,
     empty: bool = true,
 };
@@ -127,6 +129,8 @@ pub const Fonts = struct {
     sized: std.ArrayList(Sized) = .empty,
     sized_for: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     glyphs: std.AutoHashMapUnmanaged(u64, Glyph) = .empty,
+    /// glyph masks hold red, green and blue coverage (see setLcd)
+    lcd: bool = false,
     mask: Packer,
     rgba: Packer,
     buf: *c.hb_buffer_t,
@@ -142,6 +146,8 @@ pub const Fonts = struct {
         var no: c.FT_Bool = 0;
         _ = c.FT_Property_Set(lib, "cff", "no-stem-darkening", &no);
         _ = c.FT_Property_Set(lib, "autofitter", "no-stem-darkening", &no);
+        // no effect where FreeType has its own LCD method (Harmony), which has no colour fringes
+        _ = c.FT_Library_SetLcdFilter(lib, c.FT_LCD_FILTER_DEFAULT);
         const n = gl.Renderer.atlas_size * gl.Renderer.atlas_size;
         f.* = .{
             .gpa = gpa,
@@ -470,9 +476,10 @@ pub const Fonts = struct {
         const slot = ft.*.glyph;
         if (slot.*.format == c.FT_GLYPH_FORMAT_OUTLINE) {
             c.FT_Outline_Translate(&slot.*.outline, @intCast(sub * 16), 0);
-            if (c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_LIGHT) != 0) return .{};
+            if (c.FT_Render_Glyph(slot, if (f.lcd) c.FT_RENDER_MODE_LCD else c.FT_RENDER_MODE_LIGHT) != 0) return .{};
         }
         const bm = slot.*.bitmap;
+        const lcd = bm.pixel_mode == c.FT_PIXEL_MODE_LCD;
         if (bm.width == 0 or bm.rows == 0) return .{};
         const rgba = bm.pixel_mode == c.FT_PIXEL_MODE_BGRA;
         const p = if (rgba) &f.rgba else &f.mask;
@@ -494,7 +501,7 @@ pub const Fonts = struct {
                     dst[col * 4 + 2] = src[col * 4 + 0];
                     dst[col * 4 + 3] = src[col * 4 + 3];
                 }
-            } else if (bm.pixel_mode == c.FT_PIXEL_MODE_GRAY) {
+            } else if (bm.pixel_mode == c.FT_PIXEL_MODE_GRAY or lcd) {
                 @memcpy(dst[0..bm.width], src[0..bm.width]);
             } else return .{};
         }
@@ -505,13 +512,21 @@ pub const Fonts = struct {
                 @as(f32, @floatFromInt(at[0])) / fs,            @as(f32, @floatFromInt(at[1])) / fs,
                 @as(f32, @floatFromInt(at[0] + bm.width)) / fs, @as(f32, @floatFromInt(at[1] + bm.rows)) / fs,
             },
-            .w = @as(f32, @floatFromInt(bm.width)) * s,
+            .w = @as(f32, @floatFromInt(if (lcd) bm.width / 3 else bm.width)) * s,
             .h = @as(f32, @floatFromInt(bm.rows)) * s,
             .left = @as(f32, @floatFromInt(slot.*.bitmap_left)) * s,
             .top = @as(f32, @floatFromInt(slot.*.bitmap_top)) * s,
             .rgba = rgba,
+            .lcd = lcd,
             .empty = false,
         };
+    }
+
+    /// LCD subpixel text on or off.
+    pub fn setLcd(f: *Fonts, on: bool) void {
+        if (f.lcd == on) return;
+        f.lcd = on;
+        f.reset();
     }
 
     /// Atlas overflow: start over. Glyphs are rendered again as they are drawn.
@@ -550,7 +565,7 @@ pub const Fonts = struct {
             if (g.empty) continue;
             const px = @floor(q / 4) + g.left;
             const py = @round(baseline + s.y) - g.top;
-            r.glyph(px, py, g.w, g.h, g.uv, col, g.rgba);
+            r.glyph(px, py, g.w, g.h, g.uv, col, if (g.rgba) .rgba else if (g.lcd) .lcd else .mask);
         }
     }
 

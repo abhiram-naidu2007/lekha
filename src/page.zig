@@ -30,7 +30,60 @@ pub fn paperInk(th: *const theme.Theme, i: theme.Ink, tool: doc.Tool, paper: boo
         const dark: theme.Color = .{ .r = 0.11, .g = 0.105, .b = 0.12 };
         return if (tool == .pencil) dark.alpha(0.9) else dark;
     }
+    // laid over the page, see `Fill.multiply`
+    if (paper and tool == .marker) return highlighter(i);
     return inkColor(th, i, tool);
+}
+
+/// Marker colours for white pages, the same in every theme. Light enough that black text stays
+/// clear where they can only lie on top of it, as in an exported PDF.
+fn highlighter(i: theme.Ink) theme.Color {
+    const col: theme.Color = switch (i) {
+        .yellow => .{ .r = 1, .g = 0.84, .b = 0.05 },
+        .orange => .{ .r = 1, .g = 0.6, .b = 0.15 },
+        .red => .{ .r = 1, .g = 0.36, .b = 0.4 },
+        .green => .{ .r = 0.25, .g = 0.82, .b = 0.35 },
+        .blue => .{ .r = 0.25, .g = 0.62, .b = 1 },
+        .purple => .{ .r = 0.72, .g = 0.42, .b = 0.96 },
+        .ink, .accent => .{ .r = 0.6, .g = 0.6, .b = 0.62 },
+        _ => theme.Theme.light.ink(i),
+    };
+    return col.alpha(0.45);
+}
+
+const Callout = struct { ink: theme.Ink, head: bool };
+
+/// The callout quote block `bi` belongs to: a run of quote lines from one that starts with
+/// "[!kind]", as in Obsidian.
+fn calloutAt(d: *const doc.Doc, bi: u32) ?Callout {
+    var k = bi;
+    while (bi - k < 200) : (k -= 1) {
+        const b = &d.blocks.items[k];
+        if (b.attrs.kind != .quote) return null;
+        if (calloutInk(b.text.items)) |i| return .{ .ink = i, .head = k == bi };
+        if (k == 0) return null;
+    }
+    return null;
+}
+
+fn calloutInk(t: []const u8) ?theme.Ink {
+    if (!std.mem.startsWith(u8, t, "[!")) return null;
+    const end = std.mem.indexOfScalar(u8, t, ']') orelse return null;
+    const kinds = [_]struct { name: []const u8, ink: theme.Ink }{
+        .{ .name = "tip", .ink = .green },      .{ .name = "success", .ink = .green },  .{ .name = "done", .ink = .green },
+        .{ .name = "warning", .ink = .orange }, .{ .name = "caution", .ink = .orange }, .{ .name = "question", .ink = .yellow },
+        .{ .name = "danger", .ink = .red },     .{ .name = "error", .ink = .red },      .{ .name = "bug", .ink = .red },
+        .{ .name = "example", .ink = .purple }, .{ .name = "important", .ink = .purple },
+    };
+    for (kinds) |kd| if (std.ascii.eqlIgnoreCase(kd.name, t[2..end])) return kd.ink;
+    return if (end > 2) .blue else null;
+}
+
+test "callout kinds" {
+    try std.testing.expectEqual(theme.Ink.orange, calloutInk("[!Warning] Hot").?);
+    try std.testing.expectEqual(theme.Ink.blue, calloutInk("[!note]").?);
+    try std.testing.expectEqual(null, calloutInk("[!] x"));
+    try std.testing.expectEqual(null, calloutInk("[!note"));
 }
 
 pub fn inkFill(tool: doc.Tool) gl.Fill {
@@ -41,7 +94,8 @@ pub fn inkFill(tool: doc.Tool) gl.Fill {
     };
 }
 
-pub const Sheet = struct { y: f32, h: f32 };
+/// `row`: where the sheet's top is when pages show side by side (two to a row).
+pub const Sheet = struct { y: f32, h: f32, row: f32 = 0 };
 
 pub const Page = struct {
     gpa: std.mem.Allocator,
@@ -61,6 +115,8 @@ pub const Page = struct {
     paged: bool = false,
     laid_paged: bool = false,
     pdf_overlay: bool = false,
+    /// PDF pages drawn with nothing to show yet (tests)
+    blank_pages: u32 = 0,
     verts: std.ArrayList([2]f32) = .empty,
     /// glyph ranges not drawn this block (formulas shown as values)
     hide: std.ArrayList([2]u32) = .empty,
@@ -352,6 +408,18 @@ pub const Page = struct {
                 const last = p.sheets.items[p.sheets.items.len - 1];
                 p.sheets.append(p.gpa, .{ .y = last.y + last.h + gap, .h = a4_h }) catch break;
             }
+            var row: f32 = 0;
+            const s = p.sheets.items;
+            var i: usize = 0;
+            while (i < s.len) : (i += 2) {
+                var h = s[i].h;
+                s[i].row = row;
+                if (i + 1 < s.len) {
+                    s[i + 1].row = row;
+                    h = @max(h, s[i + 1].h);
+                }
+                row += h + gap;
+            }
         }
     }
 
@@ -506,7 +574,9 @@ pub const Page = struct {
 
     /// Caret position for a page point.
     pub fn hit(p: *Page, d: *const doc.Doc, x: f32, y: f32) doc.Pos {
-        const bi = p.blockAt(y);
+        var bi = p.blockAt(y);
+        // the empty rest of a sheet belongs to the last line on it
+        if (p.paged and bi > 0 and d.blocks.items[bi].attrs.kind == .page_break) bi -= 1;
         const b = &d.blocks.items[bi];
         const l = p.lay(b);
         if (y > p.text_h) return .{ .block = bi, .off = b.len() };
@@ -572,6 +642,23 @@ pub const Page = struct {
         return bi < p.hidden.items.len and p.hidden.items[bi];
     }
 
+    fn onPdf(p: *const Page, d: *const doc.Doc, s: *const doc.Stroke) bool {
+        const bi = p.index.get(s.block) orelse return false;
+        return bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0;
+    }
+
+    /// The highlighter strokes (under the text) or the rest, layer by layer from the bottom.
+    fn drawInk(p: *Page, r: *gl.Renderer, d: *doc.Doc, under: bool, th: *const theme.Theme, v: View) void {
+        const n = @max(1, d.layers.items.len);
+        for (0..n) |li| for (d.strokes.items) |*s| {
+            // ink of a layer that is gone counts as the bottom one's
+            const at: usize = if (s.layer < n) s.layer else 0;
+            // a PDF page is opaque, so a highlighter goes over it
+            const below = s.tool.under() and !p.onPdf(d, s);
+            if (at == li and below == under) p.drawStroke(r, d, s, th, v);
+        };
+    }
+
     pub fn drawStroke(p: *Page, r: *gl.Renderer, d: *const doc.Doc, s: *doc.Stroke, th: *const theme.Theme, v: View) void {
         if (!d.layerVisible(s.layer)) return;
         if (p.index.get(s.block)) |sbi| if (p.isHidden(sbi)) return;
@@ -579,14 +666,17 @@ pub const Page = struct {
         if (o[1] + s.bounds.y + s.bounds.h < v.y0 or o[1] + s.bounds.y > v.y1) return;
         const paper0 = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
         if (r.vec) |vv| {
-            const col = paperInk(th, s.color, s.tool, paper0);
+            const col0 = paperInk(th, s.color, s.tool, paper0);
+            const col = col0.alpha(col0.a * d.layerOpacity(s.layer));
             if (s.fill and s.points.len > 2) {
                 p.fill_verts.clearRetainingCapacity();
                 for (s.points) |q| p.fill_verts.append(p.gpa, .{ q.x, q.y }) catch break;
                 vv.fillPoly(p.fill_verts.items, v.ox + o[0], v.oy + o[1], col.alpha(col.a * 0.22));
             }
             ink.meshStyled(p.gpa, s.points, s.width, s.tool, s.dash, &p.verts) catch return;
+            vv.blend(@backingInt(d.layerBlend(s.layer)));
             vv.mesh(p.verts.items, v.ox + o[0], v.oy + o[1], 1, col);
+            vv.blend(0);
             s.mesh_dirty = true;
             return;
         }
@@ -596,7 +686,11 @@ pub const Page = struct {
             s.mesh_dirty = false;
         }
         const paper = if (p.index.get(s.block)) |bi| bi < d.blocks.items.len and d.blocks.items[bi].attrs.page > 0 else false;
-        var col = paperInk(th, s.color, s.tool, paper);
+        // a page in the theme's colours takes the theme's ink
+        const white = paper and (p.images == null or p.images.?.look.tint == null);
+        var col = paperInk(th, s.color, s.tool, white);
+        if (paper and !white and s.tool == .marker) col = th.ink(s.color).alpha(0.5);
+        col = col.alpha(col.a * d.layerOpacity(s.layer));
         if (p.ink_now != 0 and s.t0 > p.ink_now and s.t0 >= p.ink_from and s.t0 <= p.ink_to) col = col.alpha(col.a * 0.18);
         if (s.fill and s.points.len > 2) {
             var cx: f32 = 0;
@@ -616,7 +710,12 @@ pub const Page = struct {
             }
             r.streamMesh(p.fill_verts.items, v.ox + o[0], v.oy + o[1], 1, col.alpha(col.a * 0.22), .solid);
         }
-        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, col, inkFill(s.tool));
+        r.mesh(&s.mesh, v.ox + o[0], v.oy + o[1], 1, col, if (paper and s.tool.under()) (if (white) .multiply else .screen) else switch (d.layerBlend(s.layer)) {
+            .normal => inkFill(s.tool),
+            .multiply => .multiply,
+            .screen => .screen,
+            .add => .add,
+        });
     }
 
     pub fn draw(p: *Page, r: *gl.Renderer, fonts: *font.Fonts, d: *doc.Doc, th: *const theme.Theme, v: View, sel: doc.Sel, show_caret: bool) void {
@@ -642,7 +741,7 @@ pub const Page = struct {
         }
 
         // highlighter ink sits under the text, like a real marker
-        for (d.strokes.items) |*s| if (s.tool.under()) p.drawStroke(r, d, s, th, v);
+        p.drawInk(r, d, true, th, v);
 
         for (d.blocks.items, 0..) |*b, i| {
             const top = p.tops.items[i];
@@ -654,7 +753,7 @@ pub const Page = struct {
 
         for (d.boxes.items) |*bx| p.drawBox(r, fonts, d, bx, th, v);
 
-        for (d.strokes.items) |*s| if (!s.tool.under()) p.drawStroke(r, d, s, th, v);
+        p.drawInk(r, d, false, th, v);
 
         if (show_caret and sel.empty()) {
             const cb = p.caretBox(d, sel.head);
@@ -674,7 +773,8 @@ pub const Page = struct {
         const indent: f32 = @as(f32, @floatFromInt(b.attrs.indent)) * 22 * s;
         var fg = th.fg;
         if (b.attrs.kind == .check and b.attrs.checked) fg = th.dim;
-        if (b.attrs.kind == .quote) fg = th.subtext;
+        const call = if (b.attrs.kind == .quote) calloutAt(d, bi) else null;
+        if (b.attrs.kind == .quote) fg = if (call) |cl| (if (cl.head) th.ink(cl.ink) else th.fg) else th.subtext;
 
         // block decorations
         switch (b.attrs.kind) {
@@ -703,26 +803,43 @@ pub const Page = struct {
                     p.checkMark(r, cx, cy, dia, th.bg);
                 } else r.border(.{ .x = cx, .y = cy, .w = dia, .h = dia }, th.bg.alpha(0), th.dim, 1.3 * p.scale, dia / 2);
             },
-            .quote => r.rect(x + indent + 2 * s, y + first.y + 2, 3 * p.scale, l.height - t.before - t.after - 4, th.ink(.accent).alpha(0.7), 1.5 * p.scale),
+            .quote => if (call) |cl| {
+                // a tinted card; the lines of one callout join up
+                r.rect(x + indent, y, p.width - indent, l.height, th.ink(cl.ink).alpha(if (th.paper) 0.09 else 0.12), 0);
+                r.rect(x + indent, y, 3 * p.scale, l.height, th.ink(cl.ink), 0);
+            } else r.rect(x + indent + 2 * s, y + first.y + 2, 3 * p.scale, l.height - t.before - t.after - 4, th.ink(.accent).alpha(0.7), 1.5 * p.scale),
             .code => r.rect(x + indent, y + t.before - 4 * s, p.width - indent, l.height - t.before - t.after + 8 * s, th.surface.alpha(0.85), 6 * s),
             .image => {
                 const rc = p.imageRect(d, bi);
                 const sr: gl.Rect = .{ .x = x + rc.x, .y = v.oy + rc.y, .w = rc.w, .h = rc.h };
                 if (b.attrs.page > 0) {
                     r.shadow(sr, th.crust.alpha(0.25), 3 * s, 8 * s);
-                    const pimg: ?*const images.Img = if (p.images) |ims| ims.getPage(p.dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(rc.w)), @intFromFloat(@ceil(rc.h))) else null;
+                    var pimg: ?*const images.Img = if (p.images) |ims| ims.getPage(p.dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(rc.w)), @intFromFloat(@ceil(rc.h))) else null;
+                    if (pimg != null and pimg.?.tex == 0) if (p.images.?.standIn(b.attrs.media, b.attrs.page)) |old| {
+                        pimg = old;
+                    };
                     if (r.vec) |vv| {
                         if (p.pdf_overlay) return;
                         var pb: [4096]u8 = undefined;
                         const pw: u32 = @intFromFloat(@min(2400, @ceil(rc.w * 3)));
                         const ph: u32 = @intFromFloat(@ceil(@as(f32, @floatFromInt(pw)) * rc.h / @max(rc.w, 1)));
                         if (images.pdfName(&pb, p.dir, b.attrs.media)) |path| {
-                            if (pdf_mod.render(path, b.attrs.page - 1, pw, ph)) |px| {
+                            if (pdf_mod.render(path, b.attrs.page - 1, pw, ph, .{})) |px| {
                                 defer pdf_mod.freePixels(px);
                                 vv.image(sr.x, sr.y, sr.w, sr.h, px, pw, ph, 2 * s, 1);
                             } else |_| r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
                         } else |_| {}
-                    } else if (pimg != null and pimg.?.tex != 0) r.imageQuad(sr, pimg.?.tex, 2 * s, 1) else r.rect(sr.x, sr.y, sr.w, sr.h, theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
+                    } else if (pimg != null and pimg.?.tex != 0) {
+                        // drawn for this size: one texel on one pixel, or the text blurs
+                        var at = sr;
+                        const iw: f32 = @floatFromInt(pimg.?.w);
+                        const ih: f32 = @floatFromInt(pimg.?.h);
+                        if (@abs(iw - sr.w) < 1.5 and @abs(ih - sr.h) < 1.5) at = .{ .x = @round(sr.x), .y = @round(sr.y), .w = iw, .h = ih };
+                        r.imageQuad(at, pimg.?.tex, 2 * s, 1);
+                    } else {
+                        p.blank_pages += 1;
+                        r.rect(sr.x, sr.y, sr.w, sr.h, if (p.images != null and p.images.?.look.tint != null) th.bg else theme.Color{ .r = 1, .g = 1, .b = 1 }, 2 * s);
+                    }
                     fg = th.subtext;
                     return;
                 }

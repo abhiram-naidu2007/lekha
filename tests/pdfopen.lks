@@ -1,0 +1,14 @@
+# Files handed over by a second start: a PDF opens once, then its note comes back
+type Elsewhere\n
+type words
+save
+handover tests/two-pages.pdf
+expecttoast Reading
+expectnotes 2
+handover
+type Third\n
+save
+expectnotes 3
+handover tests/two-pages.pdf
+expecttoast Back where you left it
+expectnotes 3

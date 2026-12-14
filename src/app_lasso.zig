@@ -92,7 +92,7 @@ pub fn inkGrid(a: *App) *InkGrid {
     // wide enough for the eraser's reach around a marker stroke
     const pad = a.u(8) + 12;
     for (a.d.strokes.items, 0..) |*s, i| {
-        if (!a.d.layerVisible(s.layer)) continue;
+        if (!a.d.layerEditable(s.layer)) continue;
         const o = a.pg().strokeOrigin(&a.d, s);
         const extra = pad + ink.reach(s.tool, s.width);
         const cx0 = InkGrid.cellOf(o[0] + s.bounds.x - extra);
@@ -121,6 +121,7 @@ pub fn inkGrid(a: *App) *InkGrid {
 pub fn strokeAtPage(a: *App, px: f32, py: f32) ?usize {
     const rad = a.u(5);
     const near = a.inkGrid().near(px, py);
+    var best: ?usize = null;
     var k: usize = near.len;
     while (k > 0) {
         k -= 1;
@@ -131,9 +132,10 @@ pub fn strokeAtPage(a: *App, px: f32, py: f32) ?usize {
         const ly = py - o[1];
         if (lx < s.bounds.x - rad or ly < s.bounds.y - rad or lx > s.bounds.x + s.bounds.w + rad or ly > s.bounds.y + s.bounds.h + rad) continue;
         const reach = ink.reach(s.tool, s.width);
-        if (ink.hits(s.points, reach, lx, ly, rad)) return i;
+        if (best) |b| if (a.d.strokes.items[b].layer >= s.layer) continue;
+        if (ink.hits(s.points, reach, lx, ly, rad)) best = i;
     }
-    return null;
+    return best;
 }
 
 /// Press with the lasso: grab the chosen ink, grab a stroke, or start a loop.
@@ -301,7 +303,7 @@ pub fn finishLasso(a: *App) void {
     const poly = a.lasso_pts.items;
     if (poly.len < 3) return;
     for (a.d.strokes.items, 0..) |*s, i| {
-        if (!a.d.layerVisible(s.layer)) continue;
+        if (!a.d.layerEditable(s.layer)) continue;
         const o = a.pg().strokeOrigin(&a.d, s);
         const step = @max(1, s.points.len / 64);
         var n: usize = 0;
@@ -393,7 +395,7 @@ pub fn chipRect(a: *App) ?Rect {
         x0 = @min(x0, o[0] + s.bounds.x);
         y0 = @min(y0, o[1] + s.bounds.y);
     }
-    const po = a.pageOrigin();
+    const po = a.originAt(y0);
     const f = a.fonts.fileForWeight(.sans, .medium);
     const w = @min(a.textW(a.chip_text.items, f, a.u(11.5)), a.u(320)) + a.u(56);
     return .{ .x = po[0] + x0, .y = po[1] + y0 - a.u(34), .w = w, .h = a.u(26) };
@@ -759,7 +761,7 @@ pub fn pasteInk(a: *App) bool {
 pub fn lassoKey(a: *App, sym: u32, m: Mods) bool {
     if (m.ctrl and !m.shift and (sym == c.XKB_KEY_a or sym == c.XKB_KEY_A)) {
         a.ink_sel.clearRetainingCapacity();
-        for (a.d.strokes.items) |s| a.ink_sel.append(a.gpa, s.id) catch {};
+        for (a.d.strokes.items) |s| if (a.d.layerEditable(s.layer)) a.ink_sel.append(a.gpa, s.id) catch {};
         return true;
     }
     if (m.ctrl and (sym == c.XKB_KEY_v or sym == c.XKB_KEY_V)) return a.pasteInk();
@@ -815,6 +817,37 @@ pub fn lassoKey(a: *App, sym: u32, m: Mods) bool {
     return true;
 }
 
+const lasso_btns = [_][]const u8{ "Duplicate", "Line up…", "Front", "Back", "Text", "Diagram", "Delete" };
+
+pub fn lassoBarRect(a: *App) ?Rect {
+    if (a.tool != .lasso or a.ink_sel.items.len == 0 or a.drag != .none) return null;
+    const b = a.inkSelBox() orelse return null;
+    const o = a.originAt(b.y);
+    const cv = a.canvasRect();
+    const bw = a.u(400);
+    const bh = a.u(24);
+    const bx = std.math.clamp(o[0] + b.x + (b.w - bw) / 2, cv.x + a.u(8), cv.x + cv.w - bw - a.u(8));
+    const by = @max(cv.y + a.headerH() + a.u(4), o[1] + b.y - a.u(56));
+    return .{ .x = bx, .y = by, .w = bw, .h = bh };
+}
+
+pub fn lassoBarClick(a: *App, x: f32) void {
+    const bar = a.lassoBarRect() orelse return;
+    const cw = bar.w / @as(f32, @floatFromInt(lasso_btns.len));
+    const idx: usize = @intFromFloat(std.math.clamp((x - bar.x) / cw, 0, @as(f32, @floatFromInt(lasso_btns.len - 1))));
+    switch (idx) {
+        0 => a.duplicateInk(),
+        1 => a.openAlignMenu(bar.x + cw, bar.y + bar.h + a.u(4)),
+        2 => a.restackInk(true),
+        3 => a.restackInk(false),
+        4 => a.run(.ink_to_text),
+        5 => a.diagramFromInk(),
+        6 => a.deleteInkSel(),
+        else => {},
+    }
+    a.needs_frame = true;
+}
+
 pub fn drawLasso(a: *App, o: [2]f32) void {
     if (a.tool != .lasso) return;
     const r = a.r;
@@ -853,6 +886,18 @@ pub fn drawLasso(a: *App, o: [2]f32) void {
         const rx = sb.x + sb.w / 2;
         const ry = sb.y - a.u(22);
         r.rect(rx - 0.6, ry + k / 2, 1.2, sb.y - ry - k / 2, acc.alpha(0.6), 0);
-        r.border(.{ .x = rx - k * 0.7, .y = ry - k * 0.7, .w = k * 1.4, .h = k * 1.4 }, acc, acc, 1.2, k * 0.7);
+        r.border(.{ .x = rx - k / 2, .y = ry - k / 2, .w = k, .h = k }, th.bg, acc, 1.2, k / 2);
+    }
+    if (a.lassoBarRect()) |bar| {
+        r.border(bar, th.surface.alpha(0.95), th.surface1, 1.0, a.u(6));
+        const cw = bar.w / @as(f32, @floatFromInt(lasso_btns.len));
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const sz = a.u(10);
+        for (lasso_btns, 0..) |lbl, bi| {
+            const cell: Rect = .{ .x = bar.x + @as(f32, @floatFromInt(bi)) * cw, .y = bar.y, .w = cw, .h = bar.h };
+            if (a.hover(cell)) r.rectR(cell, th.surface1.alpha(0.9), a.u(5));
+            const tw = a.textW(lbl, f_reg, sz);
+            _ = a.text(lbl, cell.x + (cell.w - tw) / 2, cell.y + cell.h / 2 + sz * 0.36, f_reg, sz, if (bi + 1 == lasso_btns.len) th.ink(.red) else th.fg, null);
+        }
     }
 }

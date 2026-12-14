@@ -314,6 +314,15 @@ pub fn meshStyled(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32,
 pub fn mesh(gpa: std.mem.Allocator, pts_in: []const doc.Point, width: f32, tool: doc.Tool, out: *std.ArrayList([2]f32)) !void {
     out.clearRetainingCapacity();
     if (pts_in.len == 0) return;
+    if (tool == .marker and pts_in.len == 2 and pts_in[0].y == pts_in[1].y) {
+        // over a line of text: a box as long as the text, no round ends
+        const h = radiusOf(tool, width, pts_in[0].p);
+        const x0 = @min(pts_in[0].x, pts_in[1].x) - h * 0.12;
+        const x1 = @max(pts_in[0].x, pts_in[1].x) + h * 0.12;
+        const y = pts_in[0].y;
+        try out.appendSlice(gpa, &.{ .{ x0, y - h }, .{ x1, y - h }, .{ x1, y + h }, .{ x0, y - h }, .{ x1, y + h }, .{ x0, y + h } });
+        return;
+    }
     var refined: std.ArrayList(doc.Point) = .empty;
     defer refined.deinit(gpa);
     try refine(gpa, pts_in, &refined);

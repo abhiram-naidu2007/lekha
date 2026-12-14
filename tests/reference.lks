@@ -1,0 +1,29 @@
+# The reference window: opens on a PDF page, turns pages, moves, sizes, stays in another note
+handover tests/reading.pdf
+key q
+key ctrl+p
+type reference window
+key Return
+expectref 1 1
+# the two page buttons and the wheel
+click 1138 69
+expectref 1 2
+move 1000 200
+scroll 2000
+expectref 1 3
+# a press inside draws nothing, whatever the tool
+key alt+p
+pen 1000 200 1040 240 1060 200
+expectstrokes 0
+# the bar moves it, then its old place is page again
+drag 900 69 600 300
+pen 1000 120 1040 130 1080 120
+expectstrokes 1
+# another note: the window stays
+key ctrl+n
+type Other note
+expectref 1 3
+key ctrl+p
+type reference window
+key Return
+expectref 0

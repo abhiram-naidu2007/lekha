@@ -1,0 +1,16 @@
+# Chosen ink: line up, duplicate; one undo step
+type Line up\n
+key alt+p
+pen 400 200 450 200 500 200
+pen 460 300 510 300 560 300
+key alt+l
+key ctrl+a
+expectinksel 2
+key ctrl+p
+type line up left
+key Return
+expectselsize 119 119
+key ctrl+z
+key ctrl+d
+expectstrokes 4
+expectinksel 2

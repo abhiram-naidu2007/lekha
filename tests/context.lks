@@ -2,7 +2,7 @@
 type Context\n
 type Some words to work with
 rightclick 700 300
-expectctx 6
+expectctx 11
 key Escape
 expectctx 0
 key shift+Home

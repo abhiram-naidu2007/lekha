@@ -1,0 +1,18 @@
+# A book becomes a note to read; opening it again finds that note, at the place it was left
+handover tests/book.epub
+expectread 1
+expectkind 2 h1
+expectkind 4 image
+expectkind 5 quote
+expectkind 7 number
+expectkind 9 bullet
+expectkind 10 code
+expectkind 11 table
+save
+key ctrl+n
+type Other\n
+save
+expectnotes 2
+handover tests/book.epub
+expectnotes 2
+expectread 1

@@ -1,0 +1,12 @@
+# Callout: a quote that starts with [!note], as in Obsidian; again changes its kind
+type Notes\n
+type Mind the gap
+key ctrl+p
+type callout
+key Return
+expectkind 1 quote
+expect 1 [!note] Mind the gap
+key ctrl+p
+type callout
+key Return
+expect 1 [!tip] Mind the gap

@@ -97,6 +97,10 @@ const moveBlocks = App.moveBlocks;
 
 pub fn openQuick(a: *App, mode: Quick.Mode) void {
     a.closeQuick();
+    if (mode == .highlights) {
+        a.gatherHighlights();
+        if (a.read.highlights.items.len == 0) return a.say("Nothing is highlighted in this note");
+    }
     a.quick = .{ .mode = mode };
     a.search_focus = false;
     a.refreshQuick();
@@ -136,6 +140,13 @@ pub fn refreshQuick(a: *App) void {
                 var mm = fm;
                 mm.score = mm.score * 64 - @as(i32, @intCast(@min(i, 63)));
                 q.items.append(a.gpa, .{ .what = .{ .block = i }, .m = mm, .text = b.text.items }) catch {};
+            }
+        },
+        .highlights => for (a.read.highlights.items, 0..) |h, i| {
+            if (fuzzy.match(query, h.text)) |fm| {
+                var mm = fm;
+                mm.score = mm.score * 64 - @as(i32, @intCast(@min(i, 63)));
+                q.items.append(a.gpa, .{ .what = .{ .mark = i }, .m = mm, .text = h.text }) catch {};
             }
         },
         .trash => for (a.trashed.items, 0..) |t, i| {
@@ -291,6 +302,10 @@ pub fn runQuick(a: *App, create: bool) void {
             defer a.gpa.free(t);
             a.closeQuick();
             a.newNoteTitled(t);
+        },
+        .mark => |mi| {
+            a.closeQuick();
+            a.jumpHighlight(mi);
         },
         .gone => |gi| {
             a.closeQuick();
@@ -560,6 +575,16 @@ pub fn run(a: *App, cmd: Cmd) void {
         .export_chart => a.exportChart(),
         .tablet => a.toggleTablet(),
         .import_pdf => a.pickPdf(),
+        .read_mode => a.toggleRead(),
+        .highlights => a.openQuick(.highlights),
+        .copy_highlights => a.copyHighlights(),
+        .pdf_underline => a.underlinePdfSel(),
+        .pdf_theme => {
+            a.cfg.pdf_theme = !a.cfg.pdf_theme;
+            a.cfg.save();
+            a.say(if (a.cfg.pdf_theme) "PDF pages follow the theme" else "PDF pages in their own colours");
+            a.needs_frame = true;
+        },
         .ink_to_text => a.inkToText(),
         .edit_keys => a.editKeys(),
         .zoom_in => a.setZoom(a.zoom * 1.1, a.width / 2, a.height / 2),
@@ -568,6 +593,19 @@ pub fn run(a: *App, cmd: Cmd) void {
             a.scroll_x_target = 0;
             a.scroll_x = 0;
             a.setZoom(1, a.width / 2, a.height / 2);
+        },
+        .fit_width => {
+            a.scroll_x_target = 0;
+            a.scroll_x = 0;
+            const target = std.math.clamp((a.canvasRect().w - a.u(48)) / @max(a.page.width, 1), 0.5, 3.0);
+            a.setZoom(target, a.width / 2, a.height / 2);
+        },
+        .toggle_lock => if (a.note) |ni| a.toggleNoteLock(ni),
+        .fit_page => {
+            a.scroll_x_target = 0;
+            a.scroll_x = 0;
+            const target = std.math.clamp((a.viewH() - a.u(40)) / (@max(a.page.width, 1) * 1.414), 0.5, 3.0);
+            a.setZoom(target, a.width / 2, a.height / 2);
         },
         .color_red => a.setTextColor(1),
         .color_orange => a.setTextColor(2),
@@ -578,6 +616,13 @@ pub fn run(a: *App, cmd: Cmd) void {
         .color_grey => a.setTextColor(7),
         .color_none => a.setTextColor(0),
         .export_pdf => a.exportPdf(),
+        .export_note => a.openExport(),
+        .properties => app.app_props.openProps(a),
+        .copy_path => app.app_props.copyPath(a),
+        .show_in_files => app.app_props.showInFiles(a),
+        .next_tab => a.stepTab(1),
+        .prev_tab => a.stepTab(-1),
+        .swap_side => a.swapSide(),
         .sort_edited => a.setSort(.edited),
         .sort_created => a.setSort(.created),
         .sort_title => a.setSort(.title),
@@ -616,6 +661,8 @@ pub fn run(a: *App, cmd: Cmd) void {
             a.applySettings(true);
             a.say("Canvas: separate A4 pages");
         },
+        .two_page => a.toggleTwoPage(),
+        .reference => a.toggleRef(),
         .canvas_infinite => {
             a.cfg.canvas = .infinite;
             a.applySettings(true);
@@ -636,9 +683,24 @@ pub fn run(a: *App, cmd: Cmd) void {
         .ink_front => a.restackInk(true),
         .ink_back => a.restackInk(false),
         .layers => a.openPanel(.layers),
+        .color_wheel => a.openWheel(),
         .layer_add => a.layerAdd(),
         .layer_next => a.layerNext(),
         .layer_merge => a.layerMergeDown(),
+        .layer_lock => a.layerToggleLock(a.d.active_layer),
+        .layer_up => a.layerMove(a.d.active_layer, true),
+        .layer_down => a.layerMove(a.d.active_layer, false),
+        .ink_duplicate => a.duplicateInk(),
+        .ink_align_left => a.alignInk(.left),
+        .ink_align_center => a.alignInk(.center),
+        .ink_align_right => a.alignInk(.right),
+        .ink_align_top => a.alignInk(.top),
+        .ink_align_middle => a.alignInk(.middle),
+        .ink_align_bottom => a.alignInk(.bottom),
+        .ink_spread_h => a.alignInk(.spread_h),
+        .ink_spread_v => a.alignInk(.spread_v),
+        .callout => a.makeCallout(),
+        .play_speed => a.cycleSpeed(),
         .pages_panel => {
             a.refreshBookmarks();
             a.openPanel(.pages);
@@ -795,7 +857,10 @@ pub fn markdown(a: *App) ![]u8 {
                 in_code = true;
             },
             .chart => if (mathSource(b.text.items) == null) try out.appendSlice(a.gpa, "```chart\n"),
-            .image => try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
+            .image => if (b.attrs.page > 0)
+                try out.print(a.gpa, "[{s}{s}page {d}]({x:0>16}.pdf#page={d})", .{ b.text.items, if (b.len() > 0) ", " else "", b.attrs.page, b.attrs.media, b.attrs.page })
+            else
+                try out.print(a.gpa, "![{s}]({x:0>16}.png)", .{ b.text.items, b.attrs.media }),
             .table => try a.markdownTable(&out, b.text.items),
             .page_break => try out.appendSlice(a.gpa, "---"),
         }
@@ -885,7 +950,7 @@ pub fn drawQuick(a: *App) void {
         .notes => .search,
         .link, .template => .notes,
         .trash => .trash,
-        .headings => .notes,
+        .headings, .highlights => .notes,
     }, pr.x + a.u(12), pr.y + a.u(11), a.u(24), th.dim, false);
     if (q.query.text.items.len == 0) {
         const hint = switch (q.mode) {
@@ -895,6 +960,7 @@ pub fn drawQuick(a: *App) void {
             .template => "Choose a template…",
             .trash => "Recently deleted: pick one to bring it back…",
             .headings => "Go to a heading…",
+            .highlights => "Go to a highlight…",
         };
         _ = a.text(hint, qx, qb, f_reg, qs, th.dim, pr.w - a.u(60));
     } else _ = a.text(q.query.text.items, qx, qb, f_reg, qs, th.fg, pr.w - a.u(60));
@@ -935,6 +1001,16 @@ pub fn drawQuick(a: *App) void {
                     else => 0,
                 };
                 a.textHits(it.text, it.m.pos[0..it.m.n], tx + ind, base, f_med, sz, th.fg, th.ink(.accent), row.w - ind - a.u(20));
+            },
+            .mark => |mi| {
+                const h = a.read.highlights.items[mi];
+                const d = a.u(9);
+                r.rectR(.{ .x = tx, .y = y + (rh - d) / 2, .w = d, .h = d }, th.ink(h.ink), d / 2);
+                var pb: [24]u8 = undefined;
+                const pg = if (h.page > 0) std.fmt.bufPrint(&pb, "p. {d}", .{h.page}) catch "" else "";
+                const pw = a.textW(pg, f_reg, a.u(11));
+                a.textHits(it.text, it.m.pos[0..it.m.n], tx + a.u(18), base, f_med, sz, th.fg, th.ink(.accent), row.w - pw - a.u(50));
+                if (pg.len > 0) _ = a.text(pg, row.x + row.w - pw - a.u(10), base, f_reg, a.u(11), th.dim, null);
             },
             .gone => |gi| {
                 const t = a.trashed.items[gi];
@@ -981,7 +1057,7 @@ pub const pal_block_w = 26;
 
 pub fn colorsInset(a: *const App) f32 {
     const blocks_w = @as(f32, pal_blocks.len) * a.u(pal_block_w);
-    const colors_w = @as(f32, pal_colors.len) * a.u(22);
+    const colors_w = @as(f32, pal_colors.len + 1) * a.u(22);
     return @max(0, (blocks_w - colors_w) / 2);
 }
 
@@ -992,7 +1068,7 @@ pub fn paletteText(a: *const App) bool {
 pub fn paletteRect(a: *const App) Rect {
     const cv = a.canvasRect();
     const n_tools: f32 = pal_tools.len;
-    const n_cols: f32 = pal_colors.len;
+    const n_cols: f32 = pal_colors.len + 1;
     const tail = @max(@as(f32, pal_blocks.len) * a.u(pal_block_w), n_cols * a.u(22));
     const w = a.u(8) + n_tools * a.u(30) + a.u(13) + tail + a.u(13) + 2 * a.u(30) + a.u(4);
     const h = a.u(38);
@@ -1067,4 +1143,5 @@ pub fn drawPalette(a: *App) void {
         r.rect(rc.x, rc.y, d, d, th.ink(ic), d / 2);
         x += a.u(22);
     }
+    a.drawWheelBtn();
 }

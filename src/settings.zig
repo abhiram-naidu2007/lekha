@@ -3,7 +3,7 @@
 const std = @import("std");
 const sys = @import("sys.zig");
 
-pub const Theme = enum { desktop, light, dark };
+pub const Theme = enum { desktop, light, dark, oled };
 pub const Level = enum { light, normal, strong };
 pub const Feel = enum { soft, normal, firm };
 pub const Width = enum { narrow, wide };
@@ -21,6 +21,8 @@ pub const Settings = struct {
     /// the page under the writing: plain, ruled lines, a dot grid or squares
     paper: Paper = .plain,
     canvas: Canvas = .continuous,
+    /// separate pages in rows of two
+    two_page: bool = false,
     /// how much the pen's line is smoothed (light keeps every wobble, strong irons them out)
     smoothing: Level = .normal,
     /// how hard you press for a thick line: soft gives width early, firm needs a hard press
@@ -35,12 +37,18 @@ pub const Settings = struct {
     hover: bool = true,
     /// swap the pen's two barrel buttons
     swap_buttons: bool = false,
+    /// on a touch screen a finger draws with the pen tool (off: it scrolls, only the pen draws)
+    finger_draws: bool = false,
     /// keep every change on the note's tape (replay, restore any moment)
     tape: bool = true,
     spell: bool = true,
     /// after a pause in writing, offer the handwriting as text in a chip above it
     ink_chip: bool = true,
     sort: Sort = .edited,
+    /// PDF pages in the theme's colours (pictures keep theirs), or as the file has them
+    pdf_theme: bool = false,
+    /// text uses the red, green and blue subpixels of an LCD panel: three times the detail across
+    sharp_text: bool = true,
 
     pub fn path(buf: []u8) []const u8 {
         if (sys.getenv("LEKHA_CONFIG")) |p| return std.fmt.bufPrint(buf, "{s}", .{p}) catch "";

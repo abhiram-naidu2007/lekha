@@ -134,7 +134,7 @@ pub fn pickInk(a: *App, i: usize) void {
     a.widths[@backingInt(s.tool)] = s.width / @max(a.zoom, 0.01);
     a.needs_frame = true;
     var mb: [80]u8 = undefined;
-    a.say(std.fmt.bufPrint(&mb, "Picked {s} {s}", .{ @tagName(s.color), if (s.tool == .marker) "highlighter" else @tagName(s.tool) }) catch "Picked");
+    a.say(std.fmt.bufPrint(&mb, "Picked {s} {s}", .{ s.color.name(), if (s.tool == .marker) "highlighter" else @tagName(s.tool) }) catch "Picked");
 }
 
 pub fn inkTool(a: *const App) doc.Tool {
@@ -156,8 +156,15 @@ pub fn chooseBrush(a: *App, t: doc.Tool) void {
 pub fn brushCardRect(a: *const App) Rect {
     const pr = a.paletteRect();
     const w = a.u(12) + @as(f32, card_brushes.len) * a.u(76) + a.u(4);
-    const h = a.u(124);
+    const h = a.u(156);
     return .{ .x = @round(pr.x + (pr.w - w) / 2), .y = @round(pr.y - h - a.u(10)), .w = @round(w), .h = h };
+}
+
+pub fn brushOptRect(a: *const App, i: usize) Rect {
+    const cr = a.brushCardRect();
+    const gap = a.u(6);
+    const bw = (cr.w - a.u(20) - gap * 2) / 3;
+    return .{ .x = cr.x + a.u(10) + @as(f32, @floatFromInt(i)) * (bw + gap), .y = cr.y + a.u(122), .w = bw, .h = a.u(24) };
 }
 
 pub fn brushTile(a: *const App, i: usize) Rect {
@@ -170,6 +177,61 @@ pub fn sizeDot(a: *const App, i: usize) Rect {
     const step = a.u(34);
     const x0 = cr.x + (cr.w - step * @as(f32, card_sizes.len)) / 2;
     return .{ .x = x0 + @as(f32, @floatFromInt(i)) * step, .y = cr.y + a.u(86), .w = step, .h = a.u(30) };
+}
+
+pub fn sizeSliderRect(a: *const App) Rect {
+    const cv = a.canvasRect();
+    const h = a.u(140);
+    return .{ .x = cv.x + a.u(10), .y = cv.y + (cv.h - h) / 2, .w = a.u(20), .h = h };
+}
+
+pub fn drawSizeSlider(a: *App) void {
+    if (a.graph_on or a.rewind != null or (a.tool != .pen and a.tool != .marker and a.tool != .eraser)) return;
+    const sr = a.sizeSliderRect();
+    const r = a.r;
+    const th = &a.th;
+    const wi = @backingInt(a.brush);
+    const def = default_widths[wi];
+    const min_w = def * 0.3;
+    const max_w = def * 3.5;
+    const t = std.math.clamp((a.widths[wi] - min_w) / (max_w - min_w), 0, 1);
+
+    r.rectR(sr, th.surface.alpha(0.85), sr.w * 0.5);
+    const pad = a.u(6);
+    const track_h = sr.h - pad * 2;
+    const fill_h = track_h * t;
+    const tx = sr.x + sr.w / 2;
+    const bot = sr.y + sr.h - pad;
+    r.rectR(.{ .x = tx - a.u(2), .y = sr.y + pad, .w = a.u(4), .h = track_h }, th.surface1, a.u(2));
+    r.rectR(.{ .x = tx - a.u(2), .y = bot - fill_h, .w = a.u(4), .h = fill_h }, th.ink(.accent), a.u(2));
+    const ky = bot - fill_h;
+    const r1 = a.u(6);
+    const r2 = a.u(4);
+    r.rectR(.{ .x = tx - r1, .y = ky - r1, .w = r1 * 2, .h = r1 * 2 }, th.fg, r1);
+    r.rectR(.{ .x = tx - r2, .y = ky - r2, .w = r2 * 2, .h = r2 * 2 }, th.ink(.accent), r2);
+
+    if (a.hover(sr)) {
+        var buf: [16]u8 = undefined;
+        const lbl = std.fmt.bufPrint(&buf, "{d:.1}pt", .{a.widths[wi]}) catch "";
+        const f_reg = a.fonts.fileForWeight(.sans, .regular);
+        const sz = a.u(10);
+        const lw = a.textW(lbl, f_reg, sz);
+        const pill: Rect = .{ .x = sr.x + sr.w + a.u(6), .y = ky - a.u(10), .w = lw + a.u(10), .h = a.u(20) };
+        r.rectR(pill, th.surface1.alpha(0.95), a.u(4));
+        _ = a.text(lbl, pill.x + a.u(5), pill.y + pill.h / 2 + sz * 0.36, f_reg, sz, th.fg, null);
+    }
+}
+
+pub fn sizeSliderClick(a: *App, y: f32) void {
+    const sr = a.sizeSliderRect();
+    const pad = a.u(6);
+    const track_h = sr.h - pad * 2;
+    const bot = sr.y + sr.h - pad;
+    const t = std.math.clamp((bot - y) / track_h, 0, 1);
+    const wi = @backingInt(a.brush);
+    const def = default_widths[wi];
+    a.widths[wi] = def * (0.3 + t * 3.2);
+    a.needs_frame = true;
 }
 
 /// A sample of brush `t` at width `w`, as page points centred on (0, 0) within a tile.
@@ -209,6 +271,24 @@ pub fn drawBrushCard(a: *App) void {
         if (on) r.rectR(rc.inset(a.u(2)), th.surface2.alpha(0.9), a.u(8)) else if (a.hover(rc)) r.rectR(rc.inset(a.u(2)), th.surface1.alpha(0.9), a.u(8));
         r.rect(rc.x + (rc.w - d) / 2, rc.y + (rc.h - d) / 2, d, d, th.ink(a.color), d / 2);
     }
+    const sm_lbl = switch (a.cfg.smoothing) {
+        .light => "Smooth: Light",
+        .normal => "Smooth: Normal",
+        .strong => "Smooth: Strong",
+    };
+    const sn_lbl = if (a.cfg.snap) "Snap: On" else "Snap: Off";
+    const pr_lbl = switch (a.cfg.pressure) {
+        .soft => "Feel: Soft",
+        .normal => "Feel: Normal",
+        .firm => "Feel: Firm",
+    };
+    const opts = [_][]const u8{ sm_lbl, sn_lbl, pr_lbl };
+    for (opts, 0..) |lbl, oi| {
+        const rc = brushOptRect(a, oi);
+        r.rectR(rc, if (a.hover(rc)) th.surface2.alpha(0.95) else th.surface1.alpha(0.85), a.u(6));
+        const lw = a.textW(lbl, f_med, a.u(9.5));
+        _ = a.text(lbl, rc.x + (rc.w - lw) / 2, rc.y + rc.h / 2 + a.u(9.5) * 0.36, f_med, a.u(9.5), if (oi == 1 and a.cfg.snap) th.ink(.accent) else th.subtext, null);
+    }
 }
 
 pub fn brushCardClick(a: *App, x: f32, y: f32) void {
@@ -217,6 +297,24 @@ pub fn brushCardClick(a: *App, x: f32, y: f32) void {
     for (card_sizes, 0..) |k, i| if (a.sizeDot(i).contains(x, y)) {
         a.widths[wi] = default_widths[wi] * k;
         a.needs_frame = true;
+        return;
+    };
+    for (0..3) |oi| if (brushOptRect(a, oi).contains(x, y)) {
+        switch (oi) {
+            0 => a.cfg.smoothing = switch (a.cfg.smoothing) {
+                .light => .normal,
+                .normal => .strong,
+                .strong => .light,
+            },
+            1 => a.cfg.snap = !a.cfg.snap,
+            2 => a.cfg.pressure = switch (a.cfg.pressure) {
+                .soft => .normal,
+                .normal => .firm,
+                .firm => .soft,
+            },
+            else => {},
+        }
+        a.applySettings(true);
         return;
     };
 }

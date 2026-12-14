@@ -284,6 +284,94 @@ pub fn loadTrack(gpa: std.mem.Allocator, path: []const u8) !Track {
     return t;
 }
 
+/// Plays faster without raising the voice (WSOLA): pieces of the sound are laid over each
+/// other where they match best, and the input moves on faster than the output.
+pub const Stretch = struct {
+    const piece = 2880; // 60 ms
+    const over = 480; // 10 ms of crossfade
+    const reach = 720; // 15 ms to look for the best match
+    const step = piece - over; // what one piece adds to the output
+
+    in: [12288]i16 = undefined,
+    n: usize = 0,
+    tail: [over]i16 = undefined,
+    joined: bool = false,
+
+    pub fn reset(s: *Stretch) void {
+        s.n = 0;
+        s.joined = false;
+    }
+
+    /// Takes `pcm` (5760 samples at most) and returns what is ready, in `out`.
+    pub fn push(s: *Stretch, pcm: []const i16, percent: u32, out: *[16384]i16) []const i16 {
+        @memcpy(s.in[s.n..][0..pcm.len], pcm);
+        s.n += pcm.len;
+        const used = step * percent / 100;
+        var o: usize = 0;
+        while (s.n >= @max(piece + reach, used) and o + step <= out.len) {
+            const at = if (s.joined) s.match() else 0;
+            const p = s.in[at..][0..piece];
+            for (0..over) |i| {
+                const w: i32 = @intCast(i);
+                out[o + i] = if (s.joined) @intCast(@divTrunc(@as(i32, s.tail[i]) * (over - w) + @as(i32, p[i]) * w, over)) else p[i];
+            }
+            @memcpy(out[o + over ..][0 .. step - over], p[over..step]);
+            @memcpy(&s.tail, p[step..]);
+            s.joined = true;
+            o += step;
+            std.mem.copyForwards(i16, s.in[0 .. s.n - used], s.in[used..s.n]);
+            s.n -= used;
+        }
+        return out[0..o];
+    }
+
+    fn match(s: *const Stretch) usize {
+        var best: usize = 0;
+        var top: f32 = -std.math.inf(f32);
+        var k: usize = 0;
+        while (k < reach) : (k += 4) {
+            var dot: f32 = 0;
+            var energy: f32 = 1;
+            var i: usize = 0;
+            while (i < over) : (i += 2) {
+                const x: f32 = @floatFromInt(s.in[k + i]);
+                dot += x * @as(f32, @floatFromInt(s.tail[i]));
+                energy += x * x;
+            }
+            const score = dot / @sqrt(energy);
+            if (score > top) {
+                top = score;
+                best = k;
+            }
+        }
+        return best;
+    }
+};
+
+test "faster playback is shorter and keeps its pitch" {
+    var s: Stretch = .{};
+    var out: [16384]i16 = undefined;
+    var total: usize = 0;
+    var ups: usize = 0;
+    var last: i16 = 0;
+    var t: usize = 0;
+    for (0..100) |_| {
+        var pcm: [960]i16 = undefined;
+        for (&pcm) |*x| {
+            x.* = @intFromFloat(8000 * @sin(@as(f32, @floatFromInt(t % 48000)) / 48000 * 440 * std.math.tau));
+            t += 1;
+        }
+        for (s.push(&pcm, 200, &out)) |x| {
+            if (last < 0 and x >= 0) ups += 1;
+            last = x;
+            total += 1;
+        }
+    }
+    const secs = @as(f32, @floatFromInt(total)) / 48000;
+    try std.testing.expect(@abs(secs - 1) < 0.1);
+    try std.testing.expect(@abs(@as(f32, @floatFromInt(ups)) / secs - 440) < 12);
+}
+
 pub const Player = struct {
     gpa: std.mem.Allocator,
     track: *const Track,
@@ -292,6 +380,8 @@ pub const Player = struct {
     seek_to: std.atomic.Value(i64) = .init(-1),
     pos: std.atomic.Value(u64) = .init(0),
     paused: std.atomic.Value(bool) = .init(false),
+    /// percent: 100 as recorded, 200 twice as fast
+    speed: std.atomic.Value(u32) = .init(100),
     done: std.atomic.Value(bool) = .init(false),
 
     pub fn start(gpa: std.mem.Allocator, track: *const Track, from_ms: u64) !*Player {
@@ -343,6 +433,8 @@ pub const Player = struct {
         const pk = p.track.packets.items;
         var i: usize = 0;
         var pcm: [5760]i16 = undefined;
+        var fast: Stretch = .{};
+        var fast_out: [16384]i16 = undefined;
         while (!p.stop_flag.load(.acquire)) {
             const want = p.seek_to.swap(-1, .acq_rel);
             if (want >= 0) {
@@ -355,6 +447,7 @@ pub const Player = struct {
                 while (k < i) : (k += 1) _ = a.decode(dec, p.track.data.ptr + pk[k].off, pk[k].len, &pcm, pcm.len, 0);
                 p.pos.store(if (i > 0) pk[i - 1].end -| pre_skip else 0, .release);
                 if (pa) |s| _ = pulse.?.flush(s, &err);
+                fast.reset();
             }
             if (p.paused.load(.acquire)) {
                 _ = c.usleep(10_000);
@@ -375,9 +468,14 @@ pub const Player = struct {
             const got = a.decode(dec, p.track.data.ptr + pk[i].off, pk[i].len, &pcm, pcm.len, 0);
             i += 1;
             if (got <= 0) continue;
+            const speed = p.speed.load(.acquire);
+            const heard = pcm[0..@intCast(got)];
+            if (speed <= 100) fast.reset();
+            const play_now = if (speed <= 100) heard else fast.push(heard, speed, &fast_out);
             if (pa) |s| {
-                if (pulse.?.write(s, &pcm, @as(usize, @intCast(got)) * 2, &err) < 0) return error.Write;
-                const lat = pulse.?.latency(s, &err) * rate / 1_000_000;
+                if (play_now.len > 0 and pulse.?.write(s, play_now.ptr, play_now.len * 2, &err) < 0) return error.Write;
+                // what waits in the sound server covers more of the recording when played faster
+                const lat = pulse.?.latency(s, &err) * rate / 1_000_000 * @max(speed, 100) / 100;
                 p.pos.store((pk[i - 1].end -| pre_skip) -| lat, .release);
             } else {
                 _ = c.usleep(1000);

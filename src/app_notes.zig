@@ -1,5 +1,6 @@
 const std = @import("std");
 const app = @import("app.zig");
+const sys = app.sys;
 const App = app.App;
 const doc = app.doc;
 const store = app.store;
@@ -21,10 +22,23 @@ const sweepPictures = App.sweepPictures;
 
 // ------------------------------------------------------------ notes
 
+/// A note in `folder` shows under `f`: the folder itself or one nested in it.
+pub fn inFolder(folder: []const u8, f: []const u8) bool {
+    if (!std.mem.startsWith(u8, folder, f)) return false;
+    return folder.len == f.len or folder[f.len] == '/';
+}
+
+/// The open note is read only; says so.
+pub fn isLocked(a: *App) bool {
+    if (!a.d.locked or a.rewind != null) return false;
+    a.say("Note is locked. Unlock it with a right click or Ctrl+P");
+    return true;
+}
+
 pub fn refilter(a: *App) void {
     a.visible.clearRetainingCapacity();
     for (a.st.notes.items, 0..) |*m, i| {
-        if (a.folder) |f| if (!std.mem.eql(u8, m.folder, a.st.folders.items[f])) continue;
+        if (a.folder) |f| if (!inFolder(m.folder, a.st.folders.items[f])) continue;
         if (a.search.text.items.len > 0 and !store.Store.matches(m, a.search.text.items)) continue;
         a.visible.append(a.gpa, i) catch {};
     }
@@ -186,6 +200,100 @@ pub fn pushHistory(a: *App) void {
     a.hist_i = a.hist.items.len - 1;
 }
 
+pub fn pushTab(a: *App) void {
+    const i = a.note orelse return;
+    if (a.capture) return;
+    const dir = a.st.notes.items[i].dir;
+    for (a.tabs.items) |t| if (std.mem.eql(u8, t, dir)) return;
+    const d = a.gpa.dupe(u8, dir) catch return;
+    a.tabs.append(a.gpa, d) catch return a.gpa.free(d);
+    if (a.tabs.items.len > 8) a.gpa.free(a.tabs.orderedRemove(0));
+    keepTabs(a);
+}
+
+/// The open tabs, kept for the next start as folders under the notes folder, one a line.
+fn keepTabs(a: *App) void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a.gpa);
+    for (a.tabs.items) |t| if (std.mem.startsWith(u8, t, a.st.root)) out.print(a.gpa, "{s}\n", .{std.mem.trimStart(u8, t[a.st.root.len..], "/")}) catch return;
+    var pb: [1200]u8 = undefined;
+    sys.writeAtomic(std.fmt.bufPrint(&pb, "{s}/.tabs", .{a.st.root}) catch return, out.items) catch {};
+}
+
+pub fn loadTabs(a: *App) void {
+    var pb: [1200]u8 = undefined;
+    const data = sys.readFile(a.gpa, std.fmt.bufPrint(&pb, "{s}/.tabs", .{a.st.root}) catch return, 1 << 16) catch return;
+    defer a.gpa.free(data);
+    var it = std.mem.tokenizeScalar(u8, data, '\n');
+    while (it.next()) |l| {
+        if (a.tabs.items.len == 8) break;
+        const d = std.fmt.allocPrint(a.gpa, "{s}/{s}", .{ a.st.root, l }) catch return;
+        // notes deleted or moved since are left out
+        if (a.noteByDir(d) == null) {
+            a.gpa.free(d);
+            continue;
+        }
+        a.tabs.append(a.gpa, d) catch return a.gpa.free(d);
+    }
+}
+
+pub fn dropTab(a: *App, dir: []const u8) void {
+    for (a.tabs.items, 0..) |t, i| if (std.mem.eql(u8, t, dir)) {
+        a.gpa.free(a.tabs.orderedRemove(i));
+        return keepTabs(a);
+    };
+}
+
+/// A folder moved from `old` to `new` (a note, or a folder with notes in it): tabs follow.
+pub fn retab(a: *App, old: []const u8, new: []const u8) void {
+    for (a.tabs.items) |*t| if (inFolder(t.*, old)) {
+        const nd = std.fmt.allocPrint(a.gpa, "{s}{s}", .{ new, t.*[old.len..] }) catch continue;
+        a.gpa.free(t.*);
+        t.* = nd;
+    };
+    keepTabs(a);
+}
+
+/// The next (+1) or previous (-1) tab.
+pub fn stepTab(a: *App, dir: i32) void {
+    const n: i32 = @intCast(a.tabs.items.len);
+    if (n < 2) return;
+    var at: i32 = if (dir > 0) -1 else 0;
+    if (a.note) |i| for (a.tabs.items, 0..) |t, k| if (std.mem.eql(u8, t, a.st.notes.items[i].dir)) {
+        at = @intCast(k);
+    };
+    const want = a.tabs.items[@intCast(@mod(at + dir, n))];
+    if (a.graph_on) a.closeGraph();
+    if (a.noteByDir(want)) |ni| a.open(ni) else a.dropTab(want);
+}
+
+/// The note beside this one becomes the one being written, and the other way round.
+pub fn swapSide(a: *App) void {
+    const s = a.side orelse return a.say("No note is open beside this one");
+    const cur = a.note orelse return;
+    a.saveNow();
+    const was = a.gpa.dupe(u8, a.st.notes.items[cur].dir) catch return;
+    defer a.gpa.free(was);
+    const ni = a.noteByDir(s.dir) orelse return a.closeSide();
+    a.closeSide();
+    a.open(ni);
+    if (a.noteByDir(was)) |wi| if (a.note != wi) a.openSideNote(wi);
+}
+
+pub fn closeTab(a: *App, ti: usize) void {
+    if (ti >= a.tabs.items.len) return;
+    const was_cur = if (a.note) |ci| std.mem.eql(u8, a.tabs.items[ti], a.st.notes.items[ci].dir) else false;
+    a.gpa.free(a.tabs.orderedRemove(ti));
+    keepTabs(a);
+    if (was_cur and a.tabs.items.len > 0) {
+        const next_ti = @min(ti, a.tabs.items.len - 1);
+        if (a.noteByDir(a.tabs.items[next_ti])) |ni| {
+            a.open(ni);
+        }
+    }
+    a.needs_frame = true;
+}
+
 /// Back (-1) or forward (+1) through the visited notes.
 pub fn goHistory(a: *App, dir: i32) void {
     // the open note may have been renamed since it was recorded
@@ -218,7 +326,7 @@ pub fn saveNow(a: *App) void {
     const i = a.note orelse return;
     // the page shows a moment of the tape, not the note
     if (a.rewind != null) return;
-    if (!a.d.dirty()) return;
+    if (!a.d.dirty() or a.d.locked) return;
     a.d.breakTyping();
     const old_dir = a.gpa.dupe(u8, a.st.notes.items[i].dir) catch return;
     defer a.gpa.free(old_dir);
@@ -229,10 +337,22 @@ pub fn saveNow(a: *App) void {
     // the first save with a title renames the note's directory: keep the history pointing at it
     const new_dir = a.st.notes.items[i].dir;
     if (!std.mem.eql(u8, old_dir, new_dir)) {
+        retab(a, old_dir, new_dir);
         for (a.hist.items) |*h| if (std.mem.eql(u8, h.*, old_dir)) {
             const nd = a.gpa.dupe(u8, new_dir) catch continue;
             a.gpa.free(h.*);
             h.* = nd;
+        };
+        if (a.ref) |rf| if (std.mem.eql(u8, rf.dir, old_dir)) {
+            if (a.gpa.dupe(u8, new_dir)) |nd| {
+                a.gpa.free(rf.dir);
+                rf.dir = nd;
+            } else |_| {}
+        };
+        for (a.tabs.items) |*t| if (std.mem.eql(u8, t.*, old_dir)) {
+            const nd = a.gpa.dupe(u8, new_dir) catch continue;
+            a.gpa.free(t.*);
+            t.* = nd;
         };
     }
     a.tw.flush(new_dir, a.st.saved_hash);
@@ -248,12 +368,18 @@ pub fn open(a: *App, index_in: usize) void {
     if (a.note) |cur| if (cur != index and !a.capture and a.noteIsEmpty()) {
         const want = a.gpa.dupe(u8, a.st.notes.items[index].dir) catch return;
         defer a.gpa.free(want);
+        const drop_dir = a.st.notes.items[cur].dir;
+        var ti: usize = 0;
+        while (ti < a.tabs.items.len) {
+            if (std.mem.eql(u8, a.tabs.items[ti], drop_dir)) a.gpa.free(a.tabs.orderedRemove(ti)) else ti += 1;
+        }
         a.st.trash(cur) catch {};
         a.note = null;
         a.refilter();
         index = a.noteByDir(want) orelse return;
     };
     a.saveNow();
+    a.keepView();
     const m = &a.st.notes.items[index];
     if (a.side) |s| if (std.mem.eql(u8, s.dir, m.dir)) a.closeSide();
     const d = a.st.load(m.dir) catch |e| {
@@ -262,9 +388,15 @@ pub fn open(a: *App, index_in: usize) void {
     };
     a.d.deinit();
     a.d = d;
+    a.d.locked = a.noteLocked(index);
     a.tw.attach(m.dir, a.st.loaded_hash);
     a.d.tape = if (a.cfg.tape) &a.tw else null;
     a.note = index;
+    {
+        var lbuf: [512]u8 = undefined;
+        const lp = std.fmt.bufPrint(&lbuf, "{s}/.locked", .{m.dir}) catch "";
+        a.cur_locked = lp.len > 0 and sys.exists(lp);
+    }
     a.sweepPictures();
     a.page.reset();
     a.imgs.clear();
@@ -283,7 +415,9 @@ pub fn open(a: *App, index_in: usize) void {
     a.goal_x = null;
     a.pending_style = null;
     a.needs_frame = true;
+    a.loadView();
     if (!a.navigating) a.pushHistory();
+    a.pushTab();
     a.ink_dirty = a.d.strokes.items.len > 0;
     a.refreshLinks();
     if (a.graph_on) if (a.gv) |*g| {
@@ -303,6 +437,17 @@ pub fn noteIsEmpty(a: *const App) bool {
 
 pub fn newNote(a: *App) void {
     if (a.noteIsEmpty() and a.rewind == null and !a.graph_on) {
+        // an empty note left elsewhere comes along to the folder that is open now
+        if (a.note) |i| {
+            const f = a.currentFolder();
+            if (!std.mem.eql(u8, a.st.notes.items[i].folder, f)) {
+                var fb: [1024]u8 = undefined;
+                if (f.len <= fb.len) {
+                    @memcpy(fb[0..f.len], f);
+                    a.moveNote(i, fb[0..f.len]);
+                }
+            }
+        }
         a.sel = .{};
         a.tool = .text;
         a.needs_frame = true;
@@ -317,6 +462,7 @@ pub fn newNote(a: *App) void {
 pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
     a.stopAudio();
     a.exitReplay(false);
+    a.keepView();
     var d = d_in;
     const idx = a.st.create(folder, &d) catch |e| {
         std.log.err("cannot create a note: {s}", .{@errorName(e)});
@@ -340,6 +486,7 @@ pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
     a.pdf_form_focus = false;
     _ = app.pdf_mod.commitForm();
     a.refreshBookmarks();
+    a.loadView();
     a.sel = .{};
     a.tool = .text;
     a.search.clear();
@@ -347,5 +494,6 @@ pub fn adoptNew(a: *App, d_in: doc.Doc, folder: []const u8) bool {
     a.refilter();
     a.needs_frame = true;
     a.pushHistory();
+    a.pushTab();
     return true;
 }

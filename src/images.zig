@@ -14,6 +14,9 @@ pub const Img = struct {
     pending: bool = false,
     pdf: bool = false,
     last: u32 = 0,
+    /// which page of which PDF, for pages
+    id: u64 = 0,
+    page: u16 = 0,
 };
 
 pub const png_magic = "\x89PNG\r\n\x1a\n";
@@ -35,6 +38,8 @@ pub const Images = struct {
     pdf_bytes: usize = 0,
     wanted: std.ArrayList(u64) = .empty,
     done: std.ArrayList(pdf.Done) = .empty,
+    /// PDF pages in the theme's colours; null: as the file has them
+    look: pdf.Look = .{},
     /// set false in tests without a GL context
     gpu: bool = true,
 
@@ -45,23 +50,28 @@ pub const Images = struct {
         im.done.deinit(std.heap.c_allocator);
     }
 
-    fn pageKey(id: u64, page: u16, w: u32) u64 {
+    fn pageKey(id: u64, page: u16, w: u32, look: pdf.Look) u64 {
         var h = std.hash.Wyhash.init(0x6c656b6861);
         h.update(std.mem.asBytes(&id));
         h.update(std.mem.asBytes(&page));
         h.update(std.mem.asBytes(&w));
+        h.update(&.{@intFromBool(look.lcd)});
+        if (look.tint) |t| {
+            h.update(&t.paper);
+            h.update(&t.text);
+        }
         return h.final() | 1;
     }
 
     pub fn getPage(im: *Images, dir: []const u8, id: u64, page: u16, w: u32, h: u32) *const Img {
-        const key = pageKey(id, page, w);
+        const key = pageKey(id, page, w, im.look);
         im.wanted.append(im.gpa, key) catch {};
         const gop = im.map.getOrPut(im.gpa, key) catch return &failed_img;
         if (gop.found_existing) {
             gop.value_ptr.last = im.frame;
             return gop.value_ptr;
         }
-        gop.value_ptr.* = .{ .w = w, .h = h, .pending = true, .pdf = true, .last = im.frame };
+        gop.value_ptr.* = .{ .w = w, .h = h, .pending = true, .pdf = true, .last = im.frame, .id = id, .page = page };
         var pb: [4096]u8 = undefined;
         const path = pdfName(&pb, dir, id) catch {
             gop.value_ptr.failed = true;
@@ -71,8 +81,21 @@ pub const Images = struct {
             gop.value_ptr.failed = true;
             return gop.value_ptr;
         }
-        pdf.worker.request(key, path, page - 1, w, h);
+        pdf.worker.request(key, path, page - 1, w, h, im.look);
         return gop.value_ptr;
+    }
+
+    /// The same page as it was last drawn, at another zoom or in other colours: shown until the
+    /// right one is ready, so a page never blinks to blank.
+    pub fn standIn(im: *Images, id: u64, page: u16) ?*const Img {
+        var best: ?*Img = null;
+        var it = im.map.valueIterator();
+        while (it.next()) |v| {
+            if (!v.pdf or v.tex == 0 or v.id != id or v.page != page) continue;
+            if (best == null or v.last > best.?.last) best = v;
+        }
+        if (best) |b| b.last = im.frame;
+        return best;
     }
 
     pub fn poll(im: *Images) bool {

@@ -1,7 +1,7 @@
 # Finding features: the "/" Insert menu, the + button menu, Help (F1), Settings (Ctrl ,)
 type Menus\n
 type /
-expectmenu 29
+expectmenu 30
 type ta
 expectmenu 10
 key Escape
@@ -19,7 +19,7 @@ expect 1
 key ctrl+p
 type insert: heading
 key Return
-expectmenu 29
+expectmenu 30
 type quote
 expectmenu 1
 key Return
@@ -33,7 +33,7 @@ expectpanel none
 # Settings: a click changes a setting at once and saves it
 key ctrl+comma
 expectpanel settings
-click 870 161
+click 832 161
 expectsetting theme light
 click 920 218
 expectsetting page wide

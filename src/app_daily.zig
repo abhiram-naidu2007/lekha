@@ -186,7 +186,9 @@ pub fn chooseTemplate(a: *App) void {
 pub fn deleteNote(a: *App) void {
     a.stopAudio();
     const i = a.note orelse return;
+    if (a.isLocked()) return;
     a.saveNow();
+    a.dropTab(a.st.notes.items[i].dir);
     a.st.trash(i) catch |e| {
         std.log.err("cannot move to trash: {s}", .{@errorName(e)});
         return;
@@ -197,6 +199,11 @@ pub fn deleteNote(a: *App) void {
 }
 
 pub fn changed(a: *App) void {
+    if (a.d.refused) {
+        a.d.refused = false;
+        a.sel = a.clampSel(a.sel);
+        _ = a.isLocked();
+    }
     a.ink_dirty = true;
     a.save_at = sys.nowMs() + 700;
     a.needs_frame = true;

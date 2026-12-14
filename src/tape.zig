@@ -367,7 +367,10 @@ pub const Writer = struct {
                 const inv = 1 / d.ink_scale;
                 try putF32(g, b, s.stroke.x * inv);
                 try putF32(g, b, s.stroke.y * inv);
-                try b.appendSlice(g, &.{ @backingInt(s.stroke.tool), @backingInt(s.stroke.color) });
+                // a colour of its own: the tool's top bit, then red, green and blue
+                if (s.stroke.color.rgb()) |v| {
+                    try b.appendSlice(g, &.{ @backingInt(s.stroke.tool) | 0x80, v[0], v[1], v[2] });
+                } else try b.appendSlice(g, &.{ @backingInt(s.stroke.tool), @intCast(@backingInt(s.stroke.color)) });
                 try putF32(g, b, s.stroke.width * inv);
                 try putVar(g, b, w.stroke_ms);
                 w.stroke_ms = 0;
@@ -704,8 +707,13 @@ pub const Replay = struct {
         const blk = try rp.id(e, try r.varint());
         const x = try r.f32v();
         const y = try r.f32v();
-        const tool = std.enums.fromInt(doc.Tool, try r.byte()) orelse .pen;
-        const color = std.enums.fromInt(@FieldType(doc.SavedStroke, "color"), try r.byte()) orelse .ink;
+        const tb = try r.byte();
+        const tool = std.enums.fromInt(doc.Tool, tb & 0x7f) orelse .pen;
+        const Ink = @FieldType(doc.SavedStroke, "color");
+        const color: Ink = if (tb & 0x80 != 0) .custom(.{ try r.byte(), try r.byte(), try r.byte() }) else blk: {
+            const v = try r.byte();
+            break :blk if (v <= @backingInt(Ink.yellow)) @fromBackingInt(@as(u32, v)) else .ink;
+        };
         const width = try r.f32v();
         const ms = try r.u32v();
         try decodePoints(rp.gpa, &r, &rp.pts);

@@ -1,0 +1,22 @@
+# Right click a note: Duplicate copies it, with a file of its own; sorting keeps edits in the right note
+type Alpha\n
+type first
+save
+key ctrl+n
+type Beta\n
+type second
+save
+rightclick 100 @note0
+expectctx 10
+key Down
+key Down
+key Down
+key Down
+key Return
+expecttoast Copied the note
+expectfile Beta copy.lekha/note.json|second
+click 200 @sort
+type  more
+save
+expectfile Beta copy.lekha/note.json|more
+expectfile Alpha.lekha/note.json|first

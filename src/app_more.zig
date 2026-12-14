@@ -100,6 +100,10 @@ pub fn addPage(a: *App) void {
 }
 
 pub fn exportXopp(a: *App) void {
+    a.exportXoppTo(null);
+}
+
+pub fn exportXoppTo(a: *App, dest: ?[]const u8) void {
     var db: [1024]u8 = undefined;
     const dir = App.pdfDir(&db);
     sys.makePath(dir) catch return a.say("Cannot make the export folder");
@@ -173,7 +177,7 @@ pub fn exportXopp(a: *App) void {
         }
     }
     var pb: [1200]u8 = undefined;
-    const p = std.fmt.bufPrint(&pb, "{s}/{s}.xopp", .{ dir, if (n > 0) name_b[0..n] else "note" }) catch return;
+    const p = dest orelse (std.fmt.bufPrint(&pb, "{s}/{s}.xopp", .{ dir, if (n > 0) name_b[0..n] else "note" }) catch return);
     sys.writeAtomic(p, out[0..zs.total_out]) catch |e| return a.ioFail("write the Xournal++ file", e);
     var mb: [1300]u8 = undefined;
     a.say(std.fmt.bufPrint(&mb, "Saved {s}", .{p}) catch "Saved");

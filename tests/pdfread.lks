@@ -1,0 +1,48 @@
+# Reading a PDF with single keys: pages, marks, links, highlights, and the place kept
+type Other\n
+type words
+save
+handover tests/reading.pdf
+expectread 1 1 0
+key J
+expectread 1 2
+key j 3
+key 4
+key G
+expectread 1 4
+key g 2
+expectread 1 1
+key m
+key a
+# the first link in view goes to page 3
+key f
+key a
+expectread 1 3
+key apostrophe
+key a
+expectread 1 1
+# a word, highlighted with 2 (green)
+dblclick 500 300
+expectpdfsel 1
+key 2
+expectpdfsel 0
+expectread 1 1 1
+key 2
+key G
+expectread 1 2
+# letters do not type into the note
+key x
+key q
+expectread 0 2
+expect 0 reading
+key F9
+expectread 1 2
+save
+key ctrl+n
+expectread 0
+type Third\n
+save
+handover tests/reading.pdf
+expectread 1 2 1
+key Escape
+expectread 0

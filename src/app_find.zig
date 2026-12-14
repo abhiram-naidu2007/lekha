@@ -144,7 +144,7 @@ pub fn findSelect(a: *App) void {
     } else {
         const ph = f.pdf_hits.items[f.cur - f.hits.items.len];
         const rc = a.pg().imageRect(&a.d, ph.block);
-        const y = rc.y + ph.box.y0 * rc.h;
+        const y = a.viewY(rc.y + ph.box.y0 * rc.h);
         const vh = a.viewH();
         if (y - a.scroll_target < a.u(20) or y - a.scroll_target > vh - a.u(70)) {
             a.scroll_target = std.math.clamp(y - vh * 0.35, a.minScroll(), a.maxScroll());
@@ -209,6 +209,8 @@ pub fn findKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
             if (f.in_repl) {
                 if (m.ctrl or m.alt) a.replaceAll() else a.replaceOne();
             } else a.findStep(if (m.shift) -1 else 1);
+            // reading: n and N go on from here
+            if (a.read.on) f.focus = false;
             return;
         },
         c.XKB_KEY_Up => return a.findStep(-1),

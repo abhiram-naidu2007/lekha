@@ -1,0 +1,10 @@
+# A PDF opened over an empty note is read at once; its highlights are in the exported file
+handover tests/reading.pdf
+expectread 1 1 0
+dblclick 500 300
+key 1
+drag 330 330 600 360 700 392
+key 2
+expectread 1 1 2
+exportpdf
+expectfile .exports/reading.pdf %PDF-1.

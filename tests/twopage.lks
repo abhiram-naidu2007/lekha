@@ -1,0 +1,40 @@
+# Two pages side by side: typing, ink and scrolling on both sheets of a row
+type Two pages\nFirst sheet text
+key ctrl+shift+Return
+type Second sheet, right side
+key ctrl+shift+Return
+type Third sheet, next row
+key ctrl+p
+type two pages
+key Return
+expecttoast Two pages
+expectsetting two_page true
+expectsetting canvas pages
+expectsheets 3
+key ctrl+Home
+move 600 600
+# a click on the right sheet is on the second page
+click 1000 125
+type  HIT
+expect 3 Second sheet, right side HIT
+click 500 150
+type  LEFT
+expect 1 First sheet text LEFT
+# ink on each sheet; a line that leaves its sheet stays one stroke of it
+key alt+p
+pen 800 300 900 330 1000 300
+expectstrokes 1
+pen 400 300 500 330 560 300
+pen 400 350 500 380 900 350
+expectstrokes 3
+key alt+e
+click 900 327
+expectstrokes 2
+click 500 327
+expectstrokes 1
+# one page across again
+key ctrl+p
+type two pages
+key Return
+expectsetting two_page false
+expectsetting canvas pages

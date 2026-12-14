@@ -1,0 +1,37 @@
+# Note properties, and a locked note: nothing changes it until it is unlocked
+type Locked one\n
+type some words #tag
+key alt+p
+pen 600 400 700 420 800 400
+expectstrokes 1
+key alt+t
+save
+key ctrl+p
+type note properties
+key Return
+expectpanel properties
+key Escape
+key ctrl+p
+type lock or unlock
+key Return
+expecttoast Note locked
+type extra
+expect 1 some words #tag
+key alt+p
+pen 600 500 700 520 800 500
+expectstrokes 1
+key ctrl+z
+expectstrokes 1
+key alt+t
+key ctrl+p
+type checklist
+key Return
+expectkind 1 p
+expectfile Locked one.lekha/note.json|some words
+key ctrl+p
+type lock or unlock
+key Return
+expecttoast Note unlocked
+key ctrl+End
+type more
+expect 1 some words #tagmore

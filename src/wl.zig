@@ -85,6 +85,7 @@ pub const Win = struct {
     frac: ?*c.struct_wp_fractional_scale_v1 = null,
 
     pointer: ?*c.struct_wl_pointer = null,
+    touch: ?*c.struct_wl_touch = null,
     keyboard: ?*c.struct_wl_keyboard = null,
     cursor_dev: ?*c.struct_wp_cursor_shape_device_v1 = null,
     gestures: ?*c.struct_zwp_pointer_gestures_v1 = null,
@@ -301,6 +302,15 @@ const Seat = struct {
             c.wl_pointer_release(w.pointer);
             w.pointer = null;
         }
+        const has_touch = caps & c.WL_SEAT_CAPABILITY_TOUCH != 0;
+        if (has_touch and w.touch == null) {
+            w.touch = c.wl_seat_get_touch(seat);
+            _ = c.wl_touch_add_listener(w.touch, &touch_listener, w);
+        } else if (!has_touch and w.touch != null) {
+            w.a.touchCancel();
+            c.wl_touch_release(w.touch);
+            w.touch = null;
+        }
         if (has_kb and w.keyboard == null) {
             w.keyboard = c.wl_seat_get_keyboard(seat);
             _ = c.wl_keyboard_add_listener(w.keyboard, &keyboard_listener, w);
@@ -390,6 +400,27 @@ const Pointer = struct {
     }
 };
 const pointer_listener = listener(c.struct_wl_pointer_listener, Pointer);
+
+const Touch = struct {
+    pub fn down(data: ?*anyopaque, _: ?*c.struct_wl_touch, serial: u32, _: u32, _: ?*c.struct_wl_surface, id: i32, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
+        const w = win(data);
+        w.pointer_serial = serial;
+        w.a.touchDown(id, fixed(x) * w.scale, fixed(y) * w.scale);
+    }
+    pub fn motion(data: ?*anyopaque, _: ?*c.struct_wl_touch, _: u32, id: i32, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
+        const w = win(data);
+        w.a.touchMove(id, fixed(x) * w.scale, fixed(y) * w.scale);
+    }
+    pub fn up(data: ?*anyopaque, _: ?*c.struct_wl_touch, _: u32, _: u32, id: i32) callconv(.c) void {
+        const w = win(data);
+        w.a.touchUp(id);
+        if (w.a.takeClipboard()) |t| offerText(w, t);
+    }
+    pub fn cancel(data: ?*anyopaque, _: ?*c.struct_wl_touch) callconv(.c) void {
+        win(data).a.touchCancel();
+    }
+};
+const touch_listener = listener(c.struct_wl_touch_listener, Touch);
 
 fn makePinch(w: *Win) void {
     if (w.pinch != null) return;
@@ -525,7 +556,8 @@ fn press(w: *Win, code: u32, fresh: bool) void {
         paste(w, m.ctrl and m.shift);
         return;
     }
-    if (m.ctrl and (sym == c.XKB_KEY_q or sym == c.XKB_KEY_w)) {
+    // Ctrl+W closes the tab; the last one closes the window
+    if (m.ctrl and (sym == c.XKB_KEY_q or (sym == c.XKB_KEY_w and w.a.tabs.items.len < 2))) {
         w.running = false;
         return;
     }
@@ -878,6 +910,8 @@ pub fn run(gpa: std.mem.Allocator) !void {
         const dir = std.fmt.bufPrintSentinel(&ib, "{s}/.inbox", .{w.a.st.root}, 0) catch "";
         sys.makePath(dir) catch {};
         if (dir.len > 0) inbox_wd = c.inotify_add_watch(ino, dir.ptr, c.IN_MOVED_TO | c.IN_CREATE);
+        // what came in between the first look and the watch
+        w.a.importInbox();
     }
 
     _ = c.wl_display_roundtrip(display);

@@ -1,0 +1,20 @@
+# Tabs: each opened note has one; keys step and close; swapping with the note beside
+type Alpha\n
+save
+key ctrl+n
+type Beta\n
+save
+key ctrl+n
+type Gamma\n
+save
+expectfile .tabs|Gamma.lekha
+key ctrl+Tab
+expect 0 Alpha
+key ctrl+Tab
+expect 0 Beta
+key ctrl+shift+Tab
+expect 0 Alpha
+key ctrl+w
+expect 0 Beta
+key ctrl+shift+Tab
+expect 0 Gamma

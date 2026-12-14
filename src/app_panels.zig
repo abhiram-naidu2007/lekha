@@ -71,6 +71,47 @@ pub const pal_tips = [_][]const u8{
 
 pub const tip_delay = 450;
 
+pub fn zoomPillRect(a: *const App) Rect {
+    // left of the microphone, which grows while recording
+    const r0 = @constCast(a).recButtonRect();
+    return .{ .x = r0.x - a.u(52), .y = r0.y + a.u(2), .w = a.u(44), .h = r0.h - a.u(4) };
+}
+
+pub fn paperPillRect(a: *const App) Rect {
+    const zr = a.zoomPillRect();
+    return .{ .x = zr.x - a.u(68), .y = zr.y, .w = a.u(62), .h = zr.h };
+}
+
+pub fn outlinePillRect(a: *const App) Rect {
+    const pr = a.paperPillRect();
+    return .{ .x = pr.x - a.u(60), .y = pr.y, .w = a.u(54), .h = pr.h };
+}
+
+pub fn exportPillRect(a: *const App) Rect {
+    const or_ = a.outlinePillRect();
+    return .{ .x = or_.x - a.u(58), .y = or_.y, .w = a.u(52), .h = or_.h };
+}
+
+pub fn layersPillRect(a: *const App) Rect {
+    const er = a.exportPillRect();
+    return .{ .x = er.x - a.u(58), .y = er.y, .w = a.u(52), .h = er.h };
+}
+
+pub fn stickersPillRect(a: *const App) Rect {
+    const lr = a.layersPillRect();
+    return .{ .x = lr.x - a.u(64), .y = lr.y, .w = a.u(58), .h = lr.h };
+}
+
+pub fn pagesPillRect(a: *const App) Rect {
+    const sr = a.stickersPillRect();
+    return .{ .x = sr.x - a.u(54), .y = sr.y, .w = a.u(48), .h = sr.h };
+}
+
+pub fn dailyPillRect(a: *const App) Rect {
+    const pr = a.pagesPillRect();
+    return .{ .x = pr.x - a.u(50), .y = pr.y, .w = a.u(44), .h = pr.h };
+}
+
 pub fn headBtnRect(a: *const App, i: usize) Rect {
     const nr = a.newRect();
     const k: f32 = @floatFromInt(head_btns.len - i);
@@ -94,6 +135,78 @@ pub fn headPress(a: *App, cmd: Cmd) void {
 
 pub fn drawHeadButtons(a: *App) void {
     if (a.rewind != null) return;
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    const sz = a.u(10.5);
+    // Zoom pill
+    {
+        const zr = a.zoomPillRect();
+        var zb: [16]u8 = undefined;
+        const pct: u32 = @intFromFloat(@round(a.zoom * 100.0));
+        const zs = std.fmt.bufPrint(&zb, "{d}%", .{pct}) catch "100%";
+        a.r.rectR(zr, if (a.hover(zr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const zw = a.textW(zs, f_reg, sz);
+        _ = a.text(zs, zr.x + (zr.w - zw) / 2, zr.y + zr.h / 2 + sz * 0.36, f_reg, sz, if (a.hover(zr)) a.th.fg else a.th.subtext, null);
+    }
+    // Paper pill
+    {
+        const pr = a.paperPillRect();
+        const plbl = switch (a.cfg.paper) {
+            .plain => "Plain",
+            .lines => "Lines",
+            .grid => "Grid",
+            .dots => "Dots",
+            .iso_dots => "Iso Dots",
+            .iso_grid => "Iso Grid",
+        };
+        a.r.rectR(pr, if (a.hover(pr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const pw = a.textW(plbl, f_reg, sz);
+        _ = a.text(plbl, pr.x + (pr.w - pw) / 2, pr.y + pr.h / 2 + sz * 0.36, f_reg, sz, if (a.hover(pr)) a.th.fg else a.th.subtext, null);
+    }
+    // Daily pill
+    {
+        const dr = a.dailyPillRect();
+        a.r.rectR(dr, if (a.hover(dr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const dw = a.textW("Daily", f_reg, sz);
+        _ = a.text("Daily", dr.x + (dr.w - dw) / 2, dr.y + dr.h / 2 + sz * 0.36, f_reg, sz, if (a.hover(dr)) a.th.fg else a.th.subtext, null);
+    }
+    // Pages pill
+    {
+        const pgr = a.pagesPillRect();
+        const on = a.panel == .pages;
+        a.r.rectR(pgr, if (on or a.hover(pgr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const pgw = a.textW("Pages", f_reg, sz);
+        _ = a.text("Pages", pgr.x + (pgr.w - pgw) / 2, pgr.y + pgr.h / 2 + sz * 0.36, f_reg, sz, if (on or a.hover(pgr)) a.th.fg else a.th.subtext, null);
+    }
+    // Stickers pill
+    {
+        const sr = a.stickersPillRect();
+        const on = a.panel == .stickers;
+        a.r.rectR(sr, if (on or a.hover(sr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const sw = a.textW("Stickers", f_reg, sz);
+        _ = a.text("Stickers", sr.x + (sr.w - sw) / 2, sr.y + sr.h / 2 + sz * 0.36, f_reg, sz, if (on or a.hover(sr)) a.th.fg else a.th.subtext, null);
+    }
+    // Layers pill
+    {
+        const lr = a.layersPillRect();
+        const on = a.panel == .layers;
+        a.r.rectR(lr, if (on or a.hover(lr)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const lw = a.textW("Layers", f_reg, sz);
+        _ = a.text("Layers", lr.x + (lr.w - lw) / 2, lr.y + lr.h / 2 + sz * 0.36, f_reg, sz, if (on or a.hover(lr)) a.th.fg else a.th.subtext, null);
+    }
+    // Export pill
+    {
+        const er = a.exportPillRect();
+        a.r.rectR(er, if (a.hover(er)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const ew = a.textW("Export", f_reg, sz);
+        _ = a.text("Export", er.x + (er.w - ew) / 2, er.y + er.h / 2 + sz * 0.36, f_reg, sz, if (a.hover(er)) a.th.fg else a.th.subtext, null);
+    }
+    // Outline pill
+    {
+        const or_ = a.outlinePillRect();
+        a.r.rectR(or_, if (a.hover(or_)) a.th.surface1.alpha(0.95) else a.th.surface.alpha(0.85), a.u(5));
+        const ow = a.textW("Outline", f_reg, sz);
+        _ = a.text("Outline", or_.x + (or_.w - ow) / 2, or_.y + or_.h / 2 + sz * 0.36, f_reg, sz, if (a.hover(or_)) a.th.fg else a.th.subtext, null);
+    }
     for (head_btns, 0..) |hb, i| {
         const rc = a.headBtnRect(i);
         const on = switch (hb.cmd) {
@@ -199,6 +312,7 @@ pub const insert_items = [_]InsertItem{
     .{ .cmd = .bullet, .name = "Bulleted list", .hint = "- " },
     .{ .cmd = .number, .name = "Numbered list", .hint = "1. " },
     .{ .cmd = .quote, .name = "Quote", .hint = "> " },
+    .{ .cmd = .callout, .name = "Callout", .hint = "> [!note]" },
     .{ .cmd = .code_block, .name = "Code block", .hint = "``` " },
     .{ .cmd = .table, .name = "Table", .hint = "Ctrl Alt T" },
     .{ .cmd = .chart, .name = "Chart from data", .hint = "```chart " },
@@ -245,7 +359,7 @@ pub fn openMenu(a: *App, slash: ?doc.Pos) void {
     const w = a.u(280);
     if (slash) |sp| {
         const cb = a.pg().caretBox(&a.d, sp);
-        const o = a.pageOrigin();
+        const o = a.originAt(cb.y);
         m.x = o[0] + cb.x - a.u(10);
         m.y = o[1] + cb.y + cb.h + a.u(4);
     } else {
@@ -431,7 +545,7 @@ pub fn drawMenu(a: *App) void {
 pub fn drawEmptyHint(a: *App) void {
     if (a.rewind != null or a.tool != .text or a.menu != null or a.panel != .none) return;
     const f = a.fonts.fileForWeight(.sans, .regular);
-    const o = a.pageOrigin();
+    const o = a.originAt(a.pg().caretBox(&a.d, a.sel.head).y);
     const empty_note = a.d.blocks.items.len == 1 and a.d.blocks.items[0].len() == 0 and a.d.strokes.items.len == 0;
     if (empty_note) {
         const cb = a.pg().caretBox(&a.d, .{ .block = 0, .off = 0 });
@@ -450,7 +564,7 @@ pub fn drawEmptyHint(a: *App) void {
 
 // ---- Help and Settings
 
-pub const Panel = enum { none, help, settings, layers, pages, stickers };
+pub const Panel = enum { none, help, settings, layers, pages, stickers, attachments, export_note, properties };
 
 pub const PanelAct = union(enum) {
     cmd: Cmd,
@@ -460,6 +574,11 @@ pub const PanelAct = union(enum) {
     layer_sel: u8,
     layer_vis: u8,
     layer_del: u8,
+    layer_lock: u8,
+    layer_up: u8,
+    layer_dn: u8,
+    layer_op: u8,
+    layer_blend: u8,
     layer_add_btn,
     layer_merge_btn,
     sheet_jump: usize,
@@ -473,6 +592,11 @@ pub const PanelAct = union(enum) {
     sticker_add: usize,
     sticker_del: usize,
     save_sticker_btn,
+    att_open: usize,
+    /// the export sheet: a row and its value; a text box; the button
+    xp: [2]u8,
+    xp_field: u8,
+    xp_go,
 };
 
 pub const PanelHit = struct { rc: Rect, act: PanelAct };
@@ -480,10 +604,13 @@ pub const PanelHit = struct { rc: Rect, act: PanelAct };
 pub const SetRow = struct { name: []const u8, title: []const u8, note: []const u8, section: []const u8 = "" };
 
 pub const set_rows = [_]SetRow{
-    .{ .section = "Appearance", .name = "theme", .title = "Colours", .note = "Desktop follows your wallpaper palette" },
+    .{ .section = "Appearance", .name = "theme", .title = "Colours", .note = "Desktop follows your wallpaper palette; OLED is true black" },
     .{ .name = "page", .title = "Page width", .note = "How wide the text column may grow" },
     .{ .name = "paper", .title = "Paper", .note = "Lines, dots, squares or isometric guides under the writing" },
     .{ .name = "canvas", .title = "Canvas", .note = "Continuous scroll, separate A4 pages, or infinite 2D canvas" },
+    .{ .name = "two_page", .title = "Two pages side by side", .note = "Like an open book, when the canvas is separate pages (D while reading)" },
+    .{ .name = "sharp_text", .title = "Sharp text", .note = "Uses the panel's red, green and blue subpixels; off for a rotated screen" },
+    .{ .name = "pdf_theme", .title = "PDF pages follow the theme", .note = "Dark paper in a dark theme; pictures keep their colours (Ctrl R)" },
     .{ .section = "Pen and tablet", .name = "smoothing", .title = "Smoothing", .note = "Strong irons out a shaky hand; light keeps every detail" },
     .{ .name = "pressure", .title = "Pressure feel", .note = "Soft: thick lines come easily · firm: press hard for them" },
     .{ .name = "erase_whole", .title = "Eraser takes whole strokes", .note = "Off: it removes only what it touches" },
@@ -491,6 +618,7 @@ pub const set_rows = [_]SetRow{
     .{ .name = "snap", .title = "Snap to shapes", .note = "Hold the pen still at the end of a stroke" },
     .{ .name = "hover", .title = "Hover preview", .note = "A ring under the pen shows its size and colour" },
     .{ .name = "swap_buttons", .title = "Swap barrel buttons", .note = "Normally lower: erase · upper: tool ring, drag to scroll" },
+    .{ .name = "finger_draws", .title = "Finger draws", .note = "On a touch screen; off: one finger scrolls and only the pen draws" },
     .{ .section = "Notes list", .name = "sidebar", .title = "Show it at start", .note = "Ctrl \\ shows or hides it any time" },
     .{ .name = "sort", .title = "Order", .note = "Pinned notes always come first" },
     .{ .section = "Writing", .name = "spell", .title = "Check spelling", .note = "Red underline for unknown words; right-click to fix" },
@@ -507,12 +635,14 @@ pub fn openPanel(a: *App, p: Panel) void {
     a.panel_scroll = 0;
     a.help_q.clear();
     a.panel_mem = residentBytes(a.gpa);
+    if (p == .attachments) scanAttachments(a);
     a.needs_frame = true;
 }
 
 pub fn closePanel(a: *App) void {
     a.panel = .none;
     a.panel_hits.clearRetainingCapacity();
+    a.clearAttCache();
     a.needs_frame = true;
 }
 
@@ -533,6 +663,7 @@ pub fn panelRect(a: *const App) Rect {
 
 pub fn panelKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     a.needs_frame = true;
+    if (a.panel == .export_note and sym != c.XKB_KEY_Escape) return app.app_export.exportKey(a, sym, utf8, m);
     switch (sym) {
         c.XKB_KEY_Escape => return a.closePanel(),
         c.XKB_KEY_Up => a.panel_scroll = @max(0, a.panel_scroll - a.u(60)),
@@ -567,9 +698,20 @@ pub fn panelPress(a: *App, x: f32, y: f32) void {
         .close => return a.closePanel(),
         .search => return,
         .set => |sv| return a.setSetting(sv[0], sv[1]),
+        .xp => |v| return app.app_export.exportSet(a, v[0], v[1]),
+        .xp_field => |i| return app.app_export.exportFocus(a, i),
+        .xp_go => return app.app_export.runExport(a),
         .layer_sel => |idx| return a.layerSelect(idx),
         .layer_vis => |idx| return a.layerToggleVisible(idx),
         .layer_del => |idx| return a.layerDelete(idx),
+        .layer_lock => |idx| return a.layerToggleLock(idx),
+        .layer_up => |idx| return a.layerMove(idx, true),
+        .layer_dn => |idx| return a.layerMove(idx, false),
+        .layer_op => |idx| {
+            a.layer_drag = .{ .idx = idx, .rc = h.rc };
+            return a.layerSlide(idx, h.rc, x);
+        },
+        .layer_blend => |idx| return a.layerNextBlend(idx),
         .layer_add_btn => return a.layerAdd(),
         .layer_merge_btn => return a.layerMergeDown(),
         .sheet_jump => |si| {
@@ -606,6 +748,11 @@ pub fn panelPress(a: *App, x: f32, y: f32) void {
         },
         .sticker_del => |si| return a.deleteSticker(si),
         .save_sticker_btn => return a.saveSelectionSticker(),
+        .att_open => |ni| {
+            a.closePanel();
+            a.open(ni);
+            return;
+        },
     };
 }
 
@@ -638,7 +785,9 @@ pub fn applySettings(a: *App, save: bool) void {
         .desktop => theme.load(a.gpa),
         .light => theme.Theme.light,
         .dark => theme.Theme.fallback,
+        .oled => theme.Theme.oled,
     };
+    a.fonts.setLcd(a.cfg.sharp_text and a.r.dual);
     a.erase_whole = a.cfg.erase_whole;
     const want_order: store.Order = switch (a.cfg.sort) {
         .edited => .edited,
@@ -678,6 +827,9 @@ pub fn drawPanel(a: *App) void {
         .layers => "Layers",
         .pages => "Pages & PDF Outline",
         .stickers => "Stickers & Elements",
+        .attachments => "Attachments",
+        .export_note => "Export",
+        .properties => "Note properties",
         .none => "",
     };
     _ = a.text(heading, pr.x + a.u(22), pr.y + a.u(36), f_semi, a.u(17), th.fg, null);
@@ -715,6 +867,9 @@ pub fn drawPanel(a: *App) void {
         .layers => drawLayersBody(a, body),
         .pages => drawPagesBody(a, body),
         .stickers => drawStickersBody(a, body),
+        .attachments => drawAttachmentsBody(a, body),
+        .export_note => app.app_export.drawExportBody(a, body),
+        .properties => app.app_props.drawPropsBody(a, body),
         .none => 0,
     };
     r.clip(null);
@@ -731,6 +886,15 @@ pub fn drawPanel(a: *App) void {
             .{ .name = "+ New page", .act = .add_page_btn },
             .{ .name = if (a.cfg.canvas == .pages) "Continuous mode" else "Separate A4 pages", .act = .toggle_paged_btn },
         });
+    } else if (a.panel == .properties) {
+        drawFooterBtns(a, pr, fy, foot_h, &.{
+            .{ .name = if (a.d.locked) "Unlock" else "Lock", .act = .{ .cmd = .toggle_lock } },
+            .{ .name = "Copy path", .act = .{ .cmd = .copy_path } },
+            .{ .name = "Show in files", .act = .{ .cmd = .show_in_files } },
+            .{ .name = "Export", .act = .{ .cmd = .export_note } },
+        });
+    } else if (a.panel == .export_note) {
+        drawFooterBtns(a, pr, fy, foot_h, &.{.{ .name = "Export   Enter", .act = .xp_go }});
     } else if (a.panel == .stickers) {
         drawFooterBtns(a, pr, fy, foot_h, &.{
             .{ .name = "Save lassoed ink as sticker", .act = .save_sticker_btn },
@@ -756,7 +920,7 @@ pub fn drawPanel(a: *App) void {
         var lb: [1400]u8 = undefined;
         const line1 = std.fmt.bufPrint(&lb, "Saved as you change them, in {s}", .{settings_mod.Settings.path(&pb)}) catch "";
         const sz = a.u(10.5);
-        _ = a.text(line1, pr.x + a.u(22), fy + a.u(22), f_reg, sz, th.dim, pr.w - a.u(44));
+        _ = a.text(line1, pr.x + a.u(22), fy + a.u(22), f_reg, sz, th.dim, pr.w - a.u(190));
         const kl = "Keyboard shortcuts…";
         const kw = a.textW(kl, f_reg, sz);
         const krc: Rect = .{ .x = pr.x + pr.w - a.u(22) - kw - a.u(8), .y = fy + a.u(8), .w = kw + a.u(16), .h = a.u(22) };
@@ -892,6 +1056,65 @@ pub fn drawSettingsBody(a: *App, body: Rect) f32 {
 }
 
 /// The Welcome note: opens it if it is there, else writes it as a new note.
+fn scanAttachments(a: *App) void {
+    a.clearAttCache();
+    for (a.st.notes.items, 0..) |m, ni| {
+        const entries = sys.listDir(a.gpa, m.dir) catch continue;
+        defer sys.freeEntries(a.gpa, entries);
+        for (entries) |e| {
+            if (e.dir) continue;
+            const kind: ?u8 = if (std.ascii.endsWithIgnoreCase(e.name, ".pdf"))
+                0
+            else if (std.ascii.endsWithIgnoreCase(e.name, ".opus"))
+                1
+            else if (std.ascii.endsWithIgnoreCase(e.name, ".png") or std.ascii.endsWithIgnoreCase(e.name, ".jpg") or std.ascii.endsWithIgnoreCase(e.name, ".jpeg") or std.ascii.endsWithIgnoreCase(e.name, ".webp"))
+                2
+            else
+                null;
+            const k = kind orelse continue;
+            const dup = a.gpa.dupe(u8, e.name) catch continue;
+            a.att_cache.append(a.gpa, .{ .ni = ni, .kind = k, .name = dup }) catch a.gpa.free(dup);
+        }
+    }
+}
+
+fn drawAttachmentsBody(a: *App, body: Rect) f32 {
+    const r = a.r;
+    const th = &a.th;
+    const f_med = a.fonts.fileForWeight(.sans, .medium);
+    const f_reg = a.fonts.fileForWeight(.sans, .regular);
+    var y = body.y + a.u(10) - a.panel_scroll;
+    for (a.att_cache.items) |it| {
+        if (it.ni >= a.st.notes.items.len) continue;
+        const m = &a.st.notes.items[it.ni];
+        const k = switch (it.kind) {
+            0 => "PDF",
+            1 => "Audio",
+            else => "Image",
+        };
+        const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(40) };
+        if (row.y + row.h > body.y and row.y < body.y + body.h) {
+            r.border(row, if (a.hover(row)) th.surface1.alpha(0.9) else th.surface.alpha(0.5), th.surface1, 1, a.u(8));
+            const badge: Rect = .{ .x = row.x + a.u(10), .y = row.y + a.u(10), .w = a.u(44), .h = a.u(20) };
+            const bcol = if (it.kind == 0) th.ink(.red) else if (it.kind == 1) th.ink(.purple) else th.ink(.accent);
+            r.rectR(badge, bcol.alpha(0.2), a.u(5));
+            const kw = a.textW(k, f_med, a.u(10));
+            _ = a.text(k, badge.x + (badge.w - kw) / 2, badge.y + badge.h / 2 + a.u(10) * 0.36, f_med, a.u(10), bcol, null);
+            _ = a.text(it.name, row.x + a.u(64), row.y + a.u(17), f_med, a.u(12), th.fg, row.w - a.u(80));
+            const note_lbl = if (m.title.len > 0) m.title else "New Note";
+            _ = a.text(note_lbl, row.x + a.u(64), row.y + a.u(32), f_reg, a.u(10), th.dim, row.w - a.u(80));
+            a.panelHit(row, .{ .att_open = it.ni });
+        }
+        y += a.u(46);
+    }
+    if (a.att_cache.items.len == 0) {
+        const msg = "No images, PDFs, or audio recordings in your notes yet";
+        const mw = a.textW(msg, f_reg, a.u(12.5));
+        _ = a.text(msg, body.x + (body.w - mw) / 2, body.y + body.h * 0.45, f_reg, a.u(12.5), th.dim, null);
+    }
+    return y - (body.y + a.u(10) - a.panel_scroll) + a.u(16);
+}
+
 pub fn openWelcome(a: *App) void {
     const welcome_title = help.welcome[0][3..];
     if (a.noteTitled(welcome_title)) |i| {
@@ -955,17 +1178,26 @@ fn drawLayersBody(a: *App, body: Rect) f32 {
         const row: Rect = .{ .x = body.x + a.u(14), .y = y, .w = body.w - a.u(28), .h = a.u(44) };
         if (row.y + row.h > body.y and row.y < body.y + body.h) {
             r.border(row, if (act) th.surface1.alpha(0.95) else th.surface.alpha(0.5), if (act) th.ink(.accent).alpha(0.8) else th.surface1, 1, a.u(8));
-            const dot: Rect = .{ .x = row.x + a.u(14), .y = row.y + (row.h - a.u(10)) / 2, .w = a.u(10), .h = a.u(10) };
-            r.rect(dot.x, dot.y, dot.w, dot.h, if (act) th.ink(.accent) else th.surface2, dot.w / 2);
+            a.drawLayerThumb(idx, .{ .x = row.x + a.u(6), .y = row.y + a.u(5), .w = a.u(46), .h = row.h - a.u(10) });
             var cnt: usize = 0;
             for (a.d.strokes.items) |s| if (s.layer == idx or (idx == 0 and s.layer >= lc)) {
                 cnt += 1;
             };
             var cb: [32]u8 = undefined;
             const cs = std.fmt.bufPrint(&cb, "{d} stroke{s}", .{ cnt, if (cnt == 1) "" else "s" }) catch "";
-            _ = a.text(a.d.layerName(idx), row.x + a.u(34), row.y + row.h / 2 + a.u(12.5) * 0.36, f_med, a.u(12.5), if (vis) th.fg else th.dim, row.w * 0.45);
-            const csz = a.u(10.5);
-            const cw = a.textW(cs, f_reg, csz);
+            _ = a.text(a.d.layerName(idx), row.x + a.u(60), row.y + a.u(19), f_med, a.u(12.5), if (vis) th.fg else th.dim, row.w * 0.2);
+            const cw = a.text(cs, row.x + a.u(60), row.y + a.u(35), f_reg, a.u(10), th.dim, null);
+            // how it mixes with what is below; a click picks the next way
+            const bn = switch (a.d.layerBlend(idx)) {
+                .normal => "Normal",
+                .multiply => "Multiply",
+                .screen => "Screen",
+                .add => "Add",
+            };
+            const bl: Rect = .{ .x = row.x + a.u(60) + cw + a.u(8), .y = row.y + a.u(25), .w = a.textW(bn, f_reg, a.u(10)) + a.u(12), .h = a.u(15) };
+            r.rectR(bl, if (a.hover(bl)) th.surface2 else th.surface1, bl.h / 2);
+            _ = a.text(bn, bl.x + a.u(6), row.y + a.u(35), f_reg, a.u(10), if (a.d.layerBlend(idx) == .normal) th.subtext else th.ink(.accent), null);
+            a.panelHit(bl, .{ .layer_blend = idx });
             var rx = row.x + row.w - a.u(12);
             if (lc > 1) {
                 const del_rc: Rect = .{ .x = rx - a.u(52), .y = row.y + a.u(9), .w = a.u(52), .h = a.u(26) };
@@ -982,8 +1214,39 @@ fn drawLayersBody(a: *App, body: Rect) f32 {
             const vw = a.textW(vs, f_reg, a.u(11));
             _ = a.text(vs, vis_rc.x + (vis_rc.w - vw) / 2, vis_rc.y + vis_rc.h / 2 + a.u(11) * 0.36, f_reg, a.u(11), if (vis) th.ink(.accent) else th.dim, null);
             a.panelHit(vis_rc, .{ .layer_vis = idx });
-            _ = a.text(cs, vis_rc.x - cw - a.u(12), row.y + row.h / 2 + csz * 0.36, f_reg, csz, th.dim, null);
-            a.panelHit(.{ .x = row.x, .y = row.y, .w = vis_rc.x - row.x - a.u(4), .h = row.h }, .{ .layer_sel = idx });
+            const locked = a.d.layerLocked(idx);
+            const lock_rc: Rect = .{ .x = vis_rc.x - a.u(66), .y = vis_rc.y, .w = a.u(58), .h = vis_rc.h };
+            r.rectR(lock_rc, if (locked) th.ink(.orange).alpha(0.22) else th.surface1, a.u(6));
+            const ls = if (locked) "Locked" else "Lock";
+            const lw = a.textW(ls, f_reg, a.u(11));
+            _ = a.text(ls, lock_rc.x + (lock_rc.w - lw) / 2, lock_rc.y + lock_rc.h / 2 + a.u(11) * 0.36, f_reg, a.u(11), if (locked) th.ink(.orange) else th.dim, null);
+            a.panelHit(lock_rc, .{ .layer_lock = idx });
+            // opacity: press or drag along the line
+            const op_rc: Rect = .{ .x = lock_rc.x - a.u(142), .y = vis_rc.y, .w = a.u(90), .h = vis_rc.h };
+            const op = a.d.layerOpacity(idx);
+            const mid = op_rc.y + op_rc.h / 2;
+            r.rect(op_rc.x, mid - a.u(2), op_rc.w, a.u(4), th.surface2, a.u(2));
+            r.rect(op_rc.x, mid - a.u(2), op_rc.w * op, a.u(4), th.ink(.accent), a.u(2));
+            const kd = a.u(12);
+            r.border(.{ .x = op_rc.x + op_rc.w * op - kd / 2, .y = mid - kd / 2, .w = kd, .h = kd }, th.bg, th.ink(.accent), 1.5, kd / 2);
+            var ob: [8]u8 = undefined;
+            const os = std.fmt.bufPrint(&ob, "{d}%", .{@as(u32, @intFromFloat(@round(op * 100)))}) catch "";
+            _ = a.text(os, op_rc.x + op_rc.w + a.u(10), mid + a.u(10.5) * 0.36, f_reg, a.u(10.5), th.subtext, null);
+            a.panelHit(op_rc, .{ .layer_op = idx });
+            var left = op_rc.x;
+            if (lc > 1) for ([_]bool{ true, false }, 0..) |up, k| {
+                const mv: Rect = .{ .x = op_rc.x - a.u(60) + @as(f32, @floatFromInt(k)) * a.u(24), .y = vis_rc.y, .w = a.u(22), .h = vis_rc.h };
+                const can = if (up) li + 1 < lc else li > 0;
+                if (can and a.hover(mv)) r.rectR(mv, th.surface2, a.u(6));
+                const cx = mv.x + mv.w / 2;
+                const s: f32 = if (up) -a.u(3) else a.u(3);
+                const col = if (can) th.subtext else th.dim.alpha(0.35);
+                a.thinLine(.{ .{ cx - a.u(5), mid - s / 2 }, .{ cx, mid + s } }, col);
+                a.thinLine(.{ .{ cx, mid + s }, .{ cx + a.u(5), mid - s / 2 } }, col);
+                if (can) a.panelHit(mv, if (up) .{ .layer_up = idx } else .{ .layer_dn = idx });
+                left = op_rc.x - a.u(60);
+            };
+            a.panelHit(.{ .x = row.x, .y = row.y, .w = left - row.x - a.u(4), .h = row.h }, .{ .layer_sel = idx });
         }
         y += a.u(52);
     }
@@ -1022,7 +1285,7 @@ fn drawPagesBody(a: *App, body: Rect) f32 {
     _ = a.text(if (a.cfg.canvas == .pages) "Pages" else "Note Content", body.x + a.u(20), y + a.u(18), f_semi, a.u(11.5), th.ink(.accent), null);
     y += a.u(28);
     if (a.cfg.canvas == .pages and a.page.sheets.items.len > 0) {
-        const probe = a.scroll + a.viewH() * 0.35;
+        const probe = a.pageY(a.scroll + a.viewH() * 0.35);
         for (a.page.sheets.items, 0..) |sh, si| {
             const next_y = if (si + 1 < a.page.sheets.items.len) a.page.sheets.items[si + 1].y else std.math.inf(f32);
             const cur = probe >= sh.y and probe < next_y;

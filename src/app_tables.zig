@@ -341,6 +341,31 @@ pub fn setKind(a: *App, kind: doc.Kind) void {
     a.changed();
 }
 
+const callout_kinds = [_][]const u8{ "[!note]", "[!tip]", "[!warning]", "[!danger]" };
+
+/// Turns the paragraph into a callout (a quote that starts with "[!note]", as in Obsidian);
+/// on a callout already, goes to the next kind.
+pub fn makeCallout(a: *App) void {
+    const bi = a.sel.head.block;
+    const t = a.blk(bi).text.items;
+    var old: usize = 0;
+    var next: []const u8 = callout_kinds[0];
+    if (a.blk(bi).attrs.kind == .quote) for (callout_kinds, 0..) |k, i| if (std.ascii.startsWithIgnoreCase(t, k)) {
+        old = k.len;
+        next = callout_kinds[(i + 1) % callout_kinds.len];
+    };
+    a.d.begin(a.sel, .other);
+    var at = a.blk(bi).attrs;
+    at.kind = .quote;
+    at.checked = false;
+    a.d.setAttrs(bi, at);
+    a.d.replace(bi, 0, @intCast(old), next, 0) catch {};
+    if (old == 0) a.d.replace(bi, @intCast(next.len), 0, " ", 0) catch {};
+    a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
+    a.d.commit(a.sel);
+    a.changed();
+}
+
 pub fn indent(a: *App, by: i32) void {
     a.d.begin(a.sel, .other);
     defer a.d.commit(a.sel);
@@ -437,8 +462,9 @@ pub fn moveTo(a: *App, p: doc.Pos, extend: bool) void {
 pub fn revealCaret(a: *App) void {
     const cb = a.pg().caretBox(&a.d, a.sel.head);
     const vh = a.viewH();
-    if (cb.y - a.scroll_target < a.u(20)) a.scroll_target = cb.y - a.u(20);
-    if (cb.y + cb.h - a.scroll_target > vh - a.u(70)) a.scroll_target = cb.y + cb.h - vh + a.u(70);
+    const y = a.viewY(cb.y);
+    if (y - a.scroll_target < a.u(20)) a.scroll_target = y - a.u(20);
+    if (y + cb.h - a.scroll_target > vh - a.u(70)) a.scroll_target = y + cb.h - vh + a.u(70);
     a.scroll_target = std.math.clamp(a.scroll_target, a.minScroll(), a.maxScroll());
 }
 
@@ -506,6 +532,16 @@ pub fn horizontal(a: *App, dir: i32, word: bool, extend: bool) void {
 
 pub fn editKey(a: *App, sym: u32, utf8: []const u8, m: Mods) void {
     const ext = m.shift;
+    const locked = if (a.note) |ni| a.noteLocked(ni) else false;
+    if (locked) {
+        const nav = (m.ctrl and (sym == c.XKB_KEY_a or sym == c.XKB_KEY_c or sym == c.XKB_KEY_C)) or
+            sym == c.XKB_KEY_Left or sym == c.XKB_KEY_Right or sym == c.XKB_KEY_Up or sym == c.XKB_KEY_Down or
+            sym == c.XKB_KEY_Home or sym == c.XKB_KEY_End or sym == c.XKB_KEY_Page_Up or sym == c.XKB_KEY_Page_Down;
+        if (!nav) {
+            a.say("Note is locked — unlock from sidebar or Ctrl+P");
+            return;
+        }
+    }
     if (m.ctrl) {
         switch (sym) {
             c.XKB_KEY_a => {

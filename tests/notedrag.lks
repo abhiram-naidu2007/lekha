@@ -2,9 +2,9 @@
 type Recipes\n
 type flour
 save
-click 70 92
-click 70 65
+click 70 @folder1
+click 70 @folder0
 expectorder - Recipes
-drag 100 229 100 200 90 92
+drag 100 @note1 100 227 90 @folder1
 expectfile New Folder/Recipes.lekha/note.json|flour
 expecttoast Moved to New Folder

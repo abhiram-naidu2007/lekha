@@ -6,6 +6,12 @@ pub const app_notes = @import("app_notes.zig");
 pub const app_daily = @import("app_daily.zig");
 pub const app_draw = @import("app_draw.zig");
 pub const app_brushes = @import("app_brushes.zig");
+pub const app_color = @import("app_color.zig");
+pub const app_touch = @import("app_touch.zig");
+pub const app_spread = @import("app_spread.zig");
+pub const app_ref = @import("app_ref.zig");
+pub const app_export = @import("app_export.zig");
+pub const app_props = @import("app_props.zig");
 pub const app_ring = @import("app_ring.zig");
 pub const app_pointer = @import("app_pointer.zig");
 pub const app_keys = @import("app_keys.zig");
@@ -42,6 +48,9 @@ pub const diagram = @import("diagram.zig");
 pub const pdf_mod = @import("pdf.zig");
 pub const stickers_mod = @import("stickers.zig");
 const app_extras = @import("app_extras.zig");
+pub const app_ink = @import("app_ink.zig");
+const instance_mod = @import("instance.zig");
+pub const app_read = @import("app_read.zig");
 pub const htr = @import("htr.zig");
 pub const spell_mod = @import("spell.zig");
 pub const calc = @import("calc.zig");
@@ -163,11 +172,19 @@ pub const Cmd = enum {
     export_chart,
     tablet,
     import_pdf,
+    pdf_theme,
+    read_mode,
+    highlights,
+    copy_highlights,
+    pdf_underline,
     ink_to_text,
     edit_keys,
     zoom_in,
     zoom_out,
     zoom_reset,
+    toggle_lock,
+    fit_width,
+    fit_page,
     color_red,
     color_orange,
     color_yellow,
@@ -206,6 +223,20 @@ pub const Cmd = enum {
     layer_add,
     layer_next,
     layer_merge,
+    layer_lock,
+    layer_up,
+    layer_down,
+    ink_duplicate,
+    ink_align_left,
+    ink_align_center,
+    ink_align_right,
+    ink_align_top,
+    ink_align_middle,
+    ink_align_bottom,
+    ink_spread_h,
+    ink_spread_v,
+    callout,
+    play_speed,
     pages_panel,
     stickers,
     save_sticker,
@@ -237,6 +268,16 @@ pub const Cmd = enum {
     welcome,
     brushes,
     link_note,
+    color_wheel,
+    export_note,
+    properties,
+    copy_path,
+    show_in_files,
+    next_tab,
+    prev_tab,
+    swap_side,
+    reference,
+    two_page,
 };
 
 pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
@@ -247,6 +288,16 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .welcome, .name = "Open the Welcome note (a short tour)", .keys = "" },
     .{ .cmd = .brushes, .name = "Pen: brushes and sizes", .keys = "click the pen twice" },
     .{ .cmd = .link_note, .name = "Link to a note", .keys = "[[" },
+    .{ .cmd = .properties, .name = "Note properties", .keys = "" },
+    .{ .cmd = .copy_path, .name = "Copy the path of this note", .keys = "" },
+    .{ .cmd = .show_in_files, .name = "Show this note in files", .keys = "" },
+    .{ .cmd = .next_tab, .name = "Next tab", .keys = "Ctrl Tab" },
+    .{ .cmd = .prev_tab, .name = "Previous tab", .keys = "Ctrl Shift Tab" },
+    .{ .cmd = .swap_side, .name = "Swap with the note beside", .keys = "" },
+    .{ .cmd = .export_note, .name = "Export: choose format, paper, margins, pages", .keys = "" },
+    .{ .cmd = .reference, .name = "Reference window: keep a picture or PDF page in view", .keys = "" },
+    .{ .cmd = .two_page, .name = "Two pages side by side", .keys = "D while reading" },
+    .{ .cmd = .color_wheel, .name = "Ink: any colour (colour wheel)", .keys = "" },
     .{ .cmd = .find_note, .name = "Find in this note", .keys = "Ctrl F" },
     .{ .cmd = .replace, .name = "Find and replace", .keys = "Ctrl H" },
     .{ .cmd = .find, .name = "Search all notes", .keys = "Ctrl Shift F" },
@@ -314,12 +365,20 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .diagram_class, .name = "Diagram: classes (UML)", .keys = "" },
     .{ .cmd = .export_chart, .name = "Export this chart or diagram as PNG and SVG", .keys = "" },
     .{ .cmd = .tablet, .name = "Tablet mode: only the page, full screen", .keys = "F11" },
+    .{ .cmd = .read_mode, .name = "Read: single keys, no caret", .keys = "F9" },
+    .{ .cmd = .highlights, .name = "Go to a highlight", .keys = "" },
+    .{ .cmd = .copy_highlights, .name = "Copy all highlights", .keys = "" },
+    .{ .cmd = .pdf_underline, .name = "Underline chosen PDF text", .keys = "" },
+    .{ .cmd = .pdf_theme, .name = "PDF pages: theme colours or their own", .keys = "Ctrl R" },
     .{ .cmd = .import_pdf, .name = "Import a PDF to write on, or a Xournal++ file", .keys = "" },
     .{ .cmd = .ink_to_text, .name = "Turn the lassoed handwriting into text", .keys = "Ctrl Shift T" },
     .{ .cmd = .edit_keys, .name = "Edit keyboard shortcuts", .keys = "" },
     .{ .cmd = .zoom_in, .name = "Zoom in", .keys = "Ctrl +" },
     .{ .cmd = .zoom_out, .name = "Zoom out", .keys = "Ctrl -" },
     .{ .cmd = .zoom_reset, .name = "Actual size", .keys = "Ctrl 0" },
+    .{ .cmd = .toggle_lock, .name = "Lock or unlock this note", .keys = "" },
+    .{ .cmd = .fit_width, .name = "Zoom: fit page width", .keys = "" },
+    .{ .cmd = .fit_page, .name = "Zoom: fit whole page", .keys = "" },
     .{ .cmd = .color_red, .name = "Text colour: red", .keys = "" },
     .{ .cmd = .color_orange, .name = "Text colour: orange", .keys = "" },
     .{ .cmd = .color_yellow, .name = "Text colour: yellow", .keys = "" },
@@ -358,6 +417,20 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
     .{ .cmd = .layer_add, .name = "Layer: add a new layer", .keys = "" },
     .{ .cmd = .layer_next, .name = "Layer: switch to next layer", .keys = "" },
     .{ .cmd = .layer_merge, .name = "Layer: merge active layer down", .keys = "" },
+    .{ .cmd = .layer_lock, .name = "Layer: lock or unlock the active layer", .keys = "" },
+    .{ .cmd = .layer_up, .name = "Layer: move the active layer up", .keys = "" },
+    .{ .cmd = .layer_down, .name = "Layer: move the active layer down", .keys = "" },
+    .{ .cmd = .ink_duplicate, .name = "Chosen ink: duplicate", .keys = "Ctrl D" },
+    .{ .cmd = .ink_align_left, .name = "Chosen ink: line up left edges", .keys = "" },
+    .{ .cmd = .ink_align_center, .name = "Chosen ink: line up centres", .keys = "" },
+    .{ .cmd = .ink_align_right, .name = "Chosen ink: line up right edges", .keys = "" },
+    .{ .cmd = .ink_align_top, .name = "Chosen ink: line up tops", .keys = "" },
+    .{ .cmd = .ink_align_middle, .name = "Chosen ink: line up middles", .keys = "" },
+    .{ .cmd = .ink_align_bottom, .name = "Chosen ink: line up bottoms", .keys = "" },
+    .{ .cmd = .ink_spread_h, .name = "Chosen ink: space out across", .keys = "" },
+    .{ .cmd = .ink_spread_v, .name = "Chosen ink: space out down", .keys = "" },
+    .{ .cmd = .callout, .name = "Callout: add one, or change its kind", .keys = "" },
+    .{ .cmd = .play_speed, .name = "Playback speed: 1, 1.25, 1.5 or 2 times", .keys = "" },
     .{ .cmd = .pages_panel, .name = "Pages & PDF Outline: thumbnails, reorder, bookmarks", .keys = "" },
     .{ .cmd = .stickers, .name = "Stickers & Elements: insert reusable ink stamps", .keys = "" },
     .{ .cmd = .save_sticker, .name = "Save lassoed ink as a sticker", .keys = "" },
@@ -380,10 +453,10 @@ pub const commands = [_]struct { cmd: Cmd, name: []const u8, keys: []const u8 }{
 
 /// The quick switcher (Ctrl+O: notes) and command palette (Ctrl+P, or ">" in the switcher).
 pub const Quick = struct {
-    pub const Mode = enum { notes, commands, link, template, trash, headings };
+    pub const Mode = enum { notes, commands, link, template, trash, headings, highlights };
     pub const Item = struct {
         /// note index, command index, or create (notes mode, a note titled like the query)
-        what: union(enum) { note: usize, cmd: usize, create, gone: usize, block: usize },
+        what: union(enum) { note: usize, cmd: usize, create, gone: usize, block: usize, mark: usize },
         m: fuzzy.Match,
         /// the matched string (title or command name)
         text: []const u8,
@@ -396,6 +469,7 @@ pub const Quick = struct {
 };
 
 pub const Back = struct { note: usize, ctx: []u8 };
+pub const AttItem = struct { ni: usize, kind: u8, name: []u8 };
 
 /// Strokes by page cell, so the eraser and the lasso look at the few strokes near the pen
 /// instead of all of them. Rebuilt when the ink or the text (which carries the ink) changes.
@@ -510,6 +584,7 @@ pub const Bind = struct { mods: Mods, sym: u32, cmd: Cmd, label: [40]u8 = undefi
 pub var gtrace_step: i64 = 0;
 pub var gtrace_draw: i64 = 0;
 pub var open_path: ?[]const u8 = null;
+pub var open_new: bool = false;
 
 pub var pick_buf: [4096]u8 = undefined;
 pub var pick_len: usize = 0;
@@ -517,7 +592,7 @@ pub var pick_state = std.atomic.Value(u8).init(0);
 
 pub fn pickThread(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     var n: usize = 0;
-    if (c.popen("zenity --file-selection --title='Import a PDF or Xournal++ file' --file-filter='PDF and Xournal++ | *.pdf *.PDF *.xopp *.xoj' 2>/dev/null", "r")) |fp| {
+    if (c.popen("zenity --file-selection --title='Import a PDF, a book or a Xournal++ file' --file-filter='PDF, EPUB and Xournal++ | *.pdf *.PDF *.epub *.xopp *.xoj' 2>/dev/null", "r")) |fp| {
         n = c.fread(&pick_buf, 1, pick_buf.len, fp);
         _ = c.pclose(fp);
     }
@@ -556,6 +631,7 @@ pub const App = struct {
     pan_sy0: f32 = 0,
     list_scroll: f32 = 0,
     pdf_sel: ?PdfSel = null,
+    read: app_read.State = .{},
 
     tool: Tool = .text,
     color: theme.Ink = .ink,
@@ -565,6 +641,15 @@ pub const App = struct {
     widths: [brush_count]f32 = default_widths,
     /// the brush card above the palette
     brush_card: bool = false,
+    /// the colour wheel above the palette
+    wheel: app_color.State = .{},
+    touch: app_touch.State = .{},
+    xp: app_export.State = .{},
+    props_size: u64 = 0,
+    /// a picture or PDF page kept in view
+    ref: ?*app_ref.Ref = null,
+    /// two pages side by side: the sheet a press began on, until it ends
+    sheet_lock: ?usize = null,
     /// the eraser takes whole strokes (false: it cuts them like a real eraser)
     erase_whole: bool = true,
     /// a tablet pen hovers over the window (shows the nib preview)
@@ -635,10 +720,22 @@ pub const App = struct {
     trash_purged: bool = false,
     started_ms: i64 = 0,
     laser: bool = false,
+    pdf_recolor: bool = false,
+    show_all_tags: bool = false,
+    compact_list: bool = false,
+    wc_ver: u64 = std.math.maxInt(u64),
+    wc_note: ?usize = null,
+    wc_cached: usize = 0,
+    cur_locked: bool = false,
+    att_cache: std.ArrayList(AttItem) = .empty,
     laser_pts: std.ArrayList(doc.Point) = .empty,
     laser_cuts: std.ArrayList(usize) = .empty,
     laser_last: i64 = 0,
     note_press: ?struct { ni: usize, x: f32, y: f32 } = null,
+    /// the layer whose opacity slider is being dragged, and that slider
+    layer_drag: ?struct { idx: u8, rc: Rect } = null,
+    /// playback speed of recordings, in percent
+    play_speed: u32 = 100,
     folder_edit: ?struct { fi: usize, field: Field, fresh: bool = true } = null,
     space_y0: f32 = 0,
     space_dy: f32 = 0,
@@ -721,6 +818,7 @@ pub const App = struct {
     /// notes visited, for Alt+Left / Alt+Right (note directories)
     hist: std.ArrayList([]u8) = .empty,
     hist_i: usize = 0,
+    tabs: std.ArrayList([]u8) = .empty,
     navigating: bool = false,
     /// notes linking here, and notes naming this one without a link
     backlinks: std.ArrayList(Back) = .empty,
@@ -781,11 +879,18 @@ pub const App = struct {
             if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
             return a;
         }
+        app_notes.loadTabs(a);
         a.importInbox();
         if (open_path) |p| {
-            a.importFile(p);
+            a.openFile(p);
             return a;
         }
+        if (open_new) {
+            a.newNote();
+            return a;
+        }
+        // a file handed over while the last window was closing
+        if (a.note != null) return a;
         // the very first start (a real notes folder, still empty): the Welcome note
         if (a.visible.items.len > 0) a.open(a.visible.items[0]) else if (sys.getenv("LEKHA_DIR") == null and a.st.notes.items.len == 0) a.openWelcome() else a.newNote();
         return a;
@@ -795,6 +900,8 @@ pub const App = struct {
         a.stopAudio();
         a.exitReplay(false);
         a.saveNow();
+        a.keepView();
+        a.read.deinit(a.gpa);
         a.closeSide();
         a.tw.deinit();
         if (a.htr_model) |m| m.deinit();
@@ -839,6 +946,13 @@ pub const App = struct {
         }
         for (a.hist.items) |h| a.gpa.free(h);
         a.hist.deinit(a.gpa);
+        for (a.tabs.items) |t| a.gpa.free(t);
+        a.tabs.deinit(a.gpa);
+        a.clearAttCache();
+        a.att_cache.deinit(a.gpa);
+        app_color.deinitWheel(a);
+        app_export.deinitExport(a);
+        a.closeRef();
         a.clearBacks();
         a.backlinks.deinit(a.gpa);
         a.mentions.deinit(a.gpa);
@@ -882,6 +996,13 @@ pub const App = struct {
     pub const toggleFill = app_more.toggleFill;
     pub const addAxes = app_more.addAxes;
     pub const exportXopp = app_more.exportXopp;
+    pub const exportXoppTo = app_more.exportXoppTo;
+    pub const openExport = app_export.openExport;
+    pub const isLocked = app_notes.isLocked;
+    pub const dropTab = app_notes.dropTab;
+    pub const retab = app_notes.retab;
+    pub const stepTab = app_notes.stepTab;
+    pub const swapSide = app_notes.swapSide;
     pub const tickedToBottom = app_more.tickedToBottom;
     pub const addPage = app_more.addPage;
 
@@ -911,6 +1032,11 @@ pub const App = struct {
         if (!(s > 0.05)) return;
         if (a.graph_on) {
             a.graphZoom(a.mx, a.my, s / a.pinch_last);
+            a.pinch_last = s;
+            return;
+        }
+        if (a.overRef(a.mx, a.my)) {
+            a.refZoom(s / a.pinch_last, a.mx, a.my);
             a.pinch_last = s;
             return;
         }
@@ -984,7 +1110,10 @@ pub const App = struct {
     pub fn openSide(a: *App, target: []const u8) void {
         const t = std.mem.trim(u8, target, " ");
         if (t.len == 0) return;
-        const i = a.noteByTitle(t) orelse return a.followLink(t);
+        a.openSideNote(a.noteByTitle(t) orelse return a.followLink(t));
+    }
+
+    pub fn openSideNote(a: *App, i: usize) void {
         if (a.note == i) return;
         const dir = a.st.notes.items[i].dir;
         if (a.side) |s| if (std.mem.eql(u8, s.dir, dir)) return a.closeSide();
@@ -1008,6 +1137,45 @@ pub const App = struct {
         s.* = .{ .d = d, .page = .{ .gpa = a.gpa }, .dir = owned };
         a.side = s;
         a.needs_frame = true;
+    }
+
+    /// A copy of note `ni` in `folder`, with its pictures, PDFs and recordings, opened.
+    pub fn duplicateNote(a: *App, ni: usize, folder: []const u8) void {
+        const src = a.gpa.dupe(u8, a.st.notes.items[ni].dir) catch return;
+        defer a.gpa.free(src);
+        if (a.st.saver) |sv| sv.flush();
+        var d = a.st.load(src) catch return a.say("Could not read that note");
+        if (d.title().len > 0) {
+            d.begin(.{}, .other);
+            d.replace(0, d.blocks.items[0].len(), 0, " copy", 0) catch {};
+            d.commit(.{});
+            d.forgetHistory();
+        }
+        // written as soon as it opens (and its directory named after its title)
+        d.saved_version = d.version +% 1;
+        if (!a.adoptNew(d, folder)) return;
+        const dst = a.st.notes.items[a.note.?].dir;
+        const es = sys.listDir(a.gpa, src) catch return;
+        defer sys.freeEntries(a.gpa, es);
+        for (es) |e| {
+            // the copy has its own note.json and starts its own tape
+            if (e.dir or std.mem.eql(u8, e.name, "note.json") or std.mem.eql(u8, e.name, tape.file_name)) continue;
+            var pa: [4096]u8 = undefined;
+            var pb: [4096]u8 = undefined;
+            const from = std.fmt.bufPrint(&pa, "{s}/{s}", .{ src, e.name }) catch continue;
+            const to = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dst, e.name }) catch continue;
+            const data = sys.readFile(a.gpa, from, 1 << 30) catch |err| {
+                a.ioFail("copy a file of the note", err);
+                continue;
+            };
+            defer a.gpa.free(data);
+            sys.writeAtomic(to, data) catch |err| a.ioFail("copy a file of the note", err);
+        }
+        const last: u32 = @intCast(a.d.blocks.items.len - 1);
+        a.sel = doc.Sel.caret(.{ .block = last, .off = a.blk(last).len() });
+        a.saveNow();
+        a.refreshLinks();
+        a.say("Copied the note");
     }
 
     pub fn closeSide(a: *App) void {
@@ -1139,12 +1307,53 @@ pub const App = struct {
         if (ni != null and ni != a.note) _ = a.text("Ctrl click: open beside", rc.x + a.u(12), rc.y + a.u(56), f_reg, a.u(9.5), th.dim, cw - a.u(24));
     }
 
+    pub fn clearAttCache(a: *App) void {
+        for (a.att_cache.items) |it| a.gpa.free(it.name);
+        a.att_cache.clearRetainingCapacity();
+    }
+
+    pub fn noteLocked(a: *const App, ni: usize) bool {
+        if (a.note != null and a.note.? == ni) return a.cur_locked;
+        if (ni >= a.st.notes.items.len) return false;
+        var buf: [512]u8 = undefined;
+        const p = std.fmt.bufPrint(&buf, "{s}/.locked", .{a.st.notes.items[ni].dir}) catch return false;
+        return sys.exists(p);
+    }
+
+    pub fn toggleNoteLock(a: *App, ni: usize) void {
+        if (ni >= a.st.notes.items.len) return;
+        if (a.note == ni) a.saveNow();
+        var buf: [512]u8 = undefined;
+        const p = std.fmt.bufPrint(&buf, "{s}/.locked", .{a.st.notes.items[ni].dir}) catch return;
+        const now_locked = if (sys.exists(p)) blk: {
+            sys.removeFile(p) catch return a.say("Could not unlock the note");
+            a.say("Note unlocked");
+            break :blk false;
+        } else blk: {
+            sys.writeAtomic(p, "1") catch return a.say("Could not lock the note");
+            a.say("Note locked: read only until you unlock it");
+            break :blk true;
+        };
+        if (a.note == ni) {
+            a.cur_locked = now_locked;
+            a.d.locked = now_locked;
+        }
+        a.needs_frame = true;
+    }
+
     pub fn headerH(a: *const App) f32 {
         return @round(a.u(34));
     }
 
+    pub fn tabBarRect(a: *const App) ?Rect {
+        if (!a.sidebar or a.tablet or a.capture or a.tabs.items.len <= 1) return null;
+        return .{ .x = 0, .y = a.height - @round(a.u(28)), .w = a.sidebarW(), .h = @round(a.u(28)) };
+    }
+
     pub fn columnW(a: *const App) f32 {
         const cv = a.canvasRect();
+        // two sheets, their margins, and the gap between them
+        if (a.twoUp()) return @min((cv.w - a.u(2 * 72 + 28 + 32)) / 2, a.u(640)) * a.zoom;
         return @min(cv.w - 2 * a.u(34), a.u(if (a.cfg.page == .wide) 860 else 640)) * a.zoom;
     }
 
@@ -1167,8 +1376,34 @@ pub const App = struct {
         return std.fmt.bufPrint(buf, "{s}/.inbox", .{a.st.root}) catch "";
     }
 
+    /// Files (or "new note") that a second start of lekha left for this window.
+    fn openRequests(a: *App) void {
+        var pb: [1100]u8 = undefined;
+        const dir = a.inboxPath(&pb);
+        const entries = sys.listDir(a.gpa, dir) catch return;
+        defer sys.freeEntries(a.gpa, entries);
+        for (entries) |e| {
+            if (e.dir or !std.mem.endsWith(u8, e.name, instance_mod.suffix)) continue;
+            var fb: [1400]u8 = undefined;
+            const full = std.fmt.bufPrint(&fb, "{s}/{s}", .{ dir, e.name }) catch continue;
+            const ask = sys.readFile(a.gpa, full, 8192) catch continue;
+            defer a.gpa.free(ask);
+            // gone first: a file that cannot be opened must not come back at every start
+            sys.removeFile(full) catch continue;
+            a.closeQuick();
+            a.closePanel();
+            if (std.mem.eql(u8, ask, instance_mod.new_note)) {
+                if (a.graph_on) a.closeGraph();
+                a.exitReplay(false);
+                a.newNote();
+            } else a.openFile(ask);
+        }
+    }
+
     pub fn importInbox(a: *App) void {
-        if (a.capture or a.graph_on or a.rewind != null) return;
+        if (a.capture) return;
+        a.openRequests();
+        if (a.graph_on or a.rewind != null) return;
         var pb: [1100]u8 = undefined;
         const dir = a.inboxPath(&pb);
         const entries = sys.listDir(a.gpa, dir) catch return;
@@ -1232,8 +1467,15 @@ pub const App = struct {
             c.XKB_KEY_Escape, c.XKB_KEY_F5 => a.togglePresent(),
             c.XKB_KEY_Page_Down, c.XKB_KEY_space, c.XKB_KEY_Right, c.XKB_KEY_Down => a.scroll_target = std.math.clamp(a.scroll_target + step, 0, a.maxScroll()),
             c.XKB_KEY_Page_Up, c.XKB_KEY_BackSpace, c.XKB_KEY_Left, c.XKB_KEY_Up => a.scroll_target = std.math.clamp(a.scroll_target - step, 0, a.maxScroll()),
-            c.XKB_KEY_Home => a.scroll_target = 0,
-            c.XKB_KEY_End => a.scroll_target = a.maxScroll(),
+            c.XKB_KEY_j => a.scroll_target = std.math.clamp(a.scroll_target + a.u(120), 0, a.maxScroll()),
+            c.XKB_KEY_k => a.scroll_target = std.math.clamp(a.scroll_target - a.u(120), 0, a.maxScroll()),
+            c.XKB_KEY_d => a.scroll_target = std.math.clamp(a.scroll_target + a.viewH() * 0.5, 0, a.maxScroll()),
+            c.XKB_KEY_u => a.scroll_target = std.math.clamp(a.scroll_target - a.viewH() * 0.5, 0, a.maxScroll()),
+            c.XKB_KEY_g, c.XKB_KEY_Home => a.scroll_target = 0,
+            c.XKB_KEY_G, c.XKB_KEY_End => a.scroll_target = a.maxScroll(),
+            c.XKB_KEY_w => a.zoom = std.math.clamp((a.canvasRect().w - a.u(48)) / @max(a.page.width, 1), 0.5, 3.0),
+            c.XKB_KEY_s => a.zoom = std.math.clamp((a.viewH() - a.u(40)) / (@max(a.page.width, 1) * 1.414), 0.5, 3.0),
+            c.XKB_KEY_r => a.run(.pdf_theme),
             else => return false,
         }
         a.needs_frame = true;
@@ -1461,9 +1703,9 @@ pub const App = struct {
         a.say(std.fmt.bufPrint(&mb, "Read {d} line{s} in {d:.1} ms. The ink is still selected: Delete removes it", .{ texts.items.len, if (texts.items.len == 1) "" else "s", ms }) catch "Done");
     }
 
-    pub const CtxAct = union(enum) { cmd: Cmd, style: doc.St, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside, fix: u8, learn, none };
+    pub const CtxAct = union(enum) { cmd: Cmd, style: doc.St, cut, copy, paste, copy_ink, delete_ink, open_link, open_beside, fix: u8, learn, folder_new_note, folder_new_sub, folder_rename, folder_delete, note_open_beside, note_rename, note_pin, note_lock, note_props, note_duplicate, note_copy_md, note_export_pdf, note_move_root, note_move_folder: usize, note_delete, none };
     pub const CtxItem = struct { label: []const u8, keys: []const u8 = "", act: CtxAct, gap: bool = false };
-    pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0, sugg: [5][48]u8 = undefined, sugg_n: [5]u8 = .{ 0, 0, 0, 0, 0 }, word_block: u32 = 0, word: [2]u32 = .{ 0, 0 } };
+    pub const Ctx = struct { x: f32, y: f32, items: [14]CtxItem = undefined, n: usize = 0, sel: ?usize = null, link: [160]u8 = undefined, link_len: usize = 0, sugg: [5][48]u8 = undefined, sugg_n: [5]u8 = .{ 0, 0, 0, 0, 0 }, word_block: u32 = 0, word: [2]u32 = .{ 0, 0 }, ctx_target: usize = 0 };
 
     pub fn ctxAdd(m: *Ctx, it: CtxItem) void {
         if (m.n < m.items.len) {
@@ -1479,7 +1721,47 @@ pub const App = struct {
         var m: Ctx = .{ .x = x, .y = y };
         const S = font.Style;
         const on_page = x > a.sidebarW() and y > a.headerH() and (a.side == null or x < a.sideRect().x);
-        if (a.tool == .lasso and a.ink_sel.items.len > 0) {
+        if (x < a.sidebarW()) {
+            const ft = a.foldersTop();
+            const nt = a.notesTop();
+            const rh = a.folderRowH();
+            if (y >= ft and y < a.tagsTop()) {
+                const row: usize = @intFromFloat((y - ft) / rh);
+                if (row > 0 and row - 1 < a.st.folders.items.len) {
+                    m.ctx_target = row - 1;
+                    ctxAdd(&m, .{ .label = "New note", .act = .folder_new_note });
+                    ctxAdd(&m, .{ .label = "New subfolder", .act = .folder_new_sub });
+                    ctxAdd(&m, .{ .label = "Rename", .act = .folder_rename });
+                    ctxAdd(&m, .{ .label = "Delete folder", .act = .folder_delete, .gap = true });
+                }
+            } else if (y >= nt) {
+                const row: usize = @intFromFloat((y - nt + a.list_scroll) / a.noteRowH());
+                if (row < a.visible.items.len) {
+                    const ni = a.visible.items[row];
+                    m.ctx_target = ni;
+                    const pinned = a.st.notes.items[ni].pinned;
+                    ctxAdd(&m, .{ .label = "Open beside", .act = .note_open_beside });
+                    ctxAdd(&m, .{ .label = "Rename", .act = .note_rename });
+                    ctxAdd(&m, .{ .label = if (pinned) "Unpin" else "Pin", .act = .note_pin });
+                    ctxAdd(&m, .{ .label = "Duplicate", .act = .note_duplicate });
+                    ctxAdd(&m, .{ .label = "Copy as Markdown", .act = .note_copy_md });
+                    ctxAdd(&m, .{ .label = "Export…", .act = .note_export_pdf });
+                    ctxAdd(&m, .{ .label = if (a.noteLocked(ni)) "Unlock" else "Lock", .act = .note_lock });
+                    ctxAdd(&m, .{ .label = "Properties", .act = .note_props });
+                    if (a.st.notes.items[ni].folder.len > 0) {
+                        ctxAdd(&m, .{ .label = "Move to All Notes", .act = .note_move_root, .gap = true });
+                    }
+                    var mf_n: usize = 0;
+                    for (a.st.folders.items, 0..) |fname, fi| {
+                        if (std.mem.eql(u8, fname, a.st.notes.items[ni].folder)) continue;
+                        if (mf_n >= 4) break;
+                        ctxAdd(&m, .{ .label = fname, .keys = "Move to", .act = .{ .note_move_folder = fi }, .gap = mf_n == 0 and a.st.notes.items[ni].folder.len == 0 });
+                        mf_n += 1;
+                    }
+                    ctxAdd(&m, .{ .label = "Delete", .act = .note_delete, .gap = true });
+                }
+            }
+        } else if (a.tool == .lasso and a.ink_sel.items.len > 0) {
             ctxAdd(&m, .{ .label = "Turn into text", .keys = "Ctrl Shift T", .act = .{ .cmd = .ink_to_text } });
             ctxAdd(&m, .{ .label = "Turn into a diagram", .keys = "Ctrl Shift D", .act = .{ .cmd = .ink_to_diagram } });
             ctxAdd(&m, .{ .label = "Copy", .keys = "Ctrl C", .act = .copy_ink });
@@ -1498,6 +1780,9 @@ pub const App = struct {
             if (a.pg().chartAt(&a.d, p[0], p[1])) |bi| {
                 a.sel = doc.Sel.caret(.{ .block = bi, .off = a.blk(bi).len() });
                 ctxAdd(&m, .{ .label = "Export as PNG and SVG", .act = .{ .cmd = .export_chart } });
+            } else if (a.sel.empty() and a.blk(pos.block).attrs.kind == .image) {
+                a.sel = doc.Sel.caret(.{ .block = pos.block, .off = 0 });
+                ctxAdd(&m, .{ .label = "Keep in a reference window", .act = .{ .cmd = .reference } });
             } else if (a.sel.empty() and a.spellReady() != null and a.misspeltAt(&m, pos)) {
                 for (0..5) |si| {
                     if (m.sugg_n[si] == 0) break;
@@ -1528,6 +1813,11 @@ pub const App = struct {
                 ctxAdd(&m, .{ .label = if (a.tool == .pen) "Type" else "Write with the pen", .keys = if (a.tool == .pen) "Alt T" else "Alt P", .act = .{ .cmd = if (a.tool == .pen) .tool_text else .tool_pen }, .gap = true });
                 ctxAdd(&m, .{ .label = "Select ink", .keys = "Alt L", .act = .{ .cmd = .tool_lasso } });
                 ctxAdd(&m, .{ .label = "Import a PDF", .act = .{ .cmd = .import_pdf }, .gap = true });
+                ctxAdd(&m, .{ .label = "Read mode", .keys = "F9", .act = .{ .cmd = .read_mode } });
+                ctxAdd(&m, .{ .label = "Focus mode", .keys = "F11", .act = .{ .cmd = .tablet } });
+                ctxAdd(&m, .{ .label = if (a.note != null and a.noteLocked(a.note.?)) "Unlock note" else "Lock note", .act = .{ .cmd = .toggle_lock } });
+                ctxAdd(&m, .{ .label = "Go to a highlight", .act = .{ .cmd = .highlights } });
+                ctxAdd(&m, .{ .label = "PDF dark theme", .keys = "Ctrl R", .act = .{ .cmd = .pdf_theme } });
             }
             }
         } else return;
@@ -1649,6 +1939,119 @@ pub const App = struct {
             .learn => if (m.word_block < a.d.blocks.items.len) {
                 const t = a.blk(m.word_block).text.items;
                 if (m.word[1] <= t.len) a.speller.learn(t[m.word[0]..m.word[1]]);
+            },
+            .folder_new_note => if (m.ctx_target < a.st.folders.items.len) {
+                a.folder = m.ctx_target;
+                a.refilter();
+                a.newNote();
+            },
+            .folder_new_sub => if (m.ctx_target < a.st.folders.items.len) {
+                const parent = a.st.folders.items[m.ctx_target];
+                var sub_buf: [256]u8 = undefined;
+                var n: usize = 0;
+                const cand = while (true) : (n += 1) {
+                    const s = if (n == 0)
+                        std.fmt.bufPrint(&sub_buf, "{s}/New Folder", .{parent}) catch break null
+                    else
+                        std.fmt.bufPrint(&sub_buf, "{s}/New Folder {d}", .{ parent, n + 1 }) catch break null;
+                    var taken = false;
+                    for (a.st.folders.items) |f| if (std.ascii.eqlIgnoreCase(f, s)) {
+                        taken = true;
+                        break;
+                    };
+                    if (!taken) break s;
+                };
+                if (cand) |c_name| {
+                    const cname_dup = a.gpa.dupe(u8, c_name) catch return;
+                    defer a.gpa.free(cname_dup);
+                    a.st.createFolder(cname_dup) catch {};
+                    for (a.st.folders.items, 0..) |f, fi| if (std.mem.eql(u8, f, cname_dup)) {
+                        a.folder = fi;
+                        a.refilter();
+                        a.startFolderEdit(fi);
+                        break;
+                    };
+                }
+            },
+            .folder_rename => a.startFolderEdit(m.ctx_target),
+            .folder_delete => if (m.ctx_target < a.st.folders.items.len) {
+                if (a.note != null) a.saveNow();
+                const fname = a.gpa.dupe(u8, a.st.folders.items[m.ctx_target]) catch return;
+                defer a.gpa.free(fname);
+                // moveNote also keeps the open note's history and back list pointing at it
+                for (0..a.st.notes.items.len) |ni| {
+                    if (app_notes.inFolder(a.st.notes.items[ni].folder, fname)) a.moveNote(ni, "");
+                }
+                a.folder = null;
+                // the folders nested in it first, the deepest (the longest name) before the rest
+                while (true) {
+                    var pick: ?usize = null;
+                    for (a.st.folders.items, 0..) |f, k| {
+                        if (app_notes.inFolder(f, fname) and (pick == null or f.len > a.st.folders.items[pick.?].len)) pick = k;
+                    }
+                    a.st.deleteFolder(pick orelse break) catch {
+                        a.refilter();
+                        return a.say("Could not delete the folder: something else is in it");
+                    };
+                }
+                a.refilter();
+                a.refreshTags();
+                a.say("Folder deleted. Its notes are in All Notes");
+            },
+            .note_open_beside => if (m.ctx_target < a.st.notes.items.len) {
+                a.openSideNote(m.ctx_target);
+            },
+            .note_rename => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note != m.ctx_target) a.open(m.ctx_target);
+                a.tool = .text;
+                if (a.d.blocks.items.len > 0) {
+                    a.sel = .{ .anchor = .{ .block = 0, .off = 0 }, .head = .{ .block = 0, .off = a.blk(0).len() } };
+                    a.scroll_target = 0;
+                }
+            },
+            .note_pin => a.pinAt(m.ctx_target),
+            .note_lock => a.toggleNoteLock(m.ctx_target),
+            .note_props => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note != m.ctx_target) a.open(m.ctx_target);
+                a.run(.properties);
+            },
+            .note_duplicate => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note == m.ctx_target) a.saveNow();
+                const folder_dup = a.gpa.dupe(u8, a.st.notes.items[m.ctx_target].folder) catch return;
+                defer a.gpa.free(folder_dup);
+                a.duplicateNote(m.ctx_target, folder_dup);
+            },
+            .note_copy_md => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note != m.ctx_target) a.open(m.ctx_target);
+                a.run(.copy_markdown);
+            },
+            .note_export_pdf => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note != m.ctx_target) a.open(m.ctx_target);
+                a.run(.export_note);
+            },
+            .note_move_root => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note == m.ctx_target) a.saveNow();
+                a.st.moveToFolder(m.ctx_target, "") catch {};
+                a.refilter();
+                a.refreshTags();
+            },
+            .note_move_folder => |fi| if (m.ctx_target < a.st.notes.items.len and fi < a.st.folders.items.len) {
+                if (a.note == m.ctx_target) a.saveNow();
+                a.st.moveToFolder(m.ctx_target, a.st.folders.items[fi]) catch {};
+                a.refilter();
+                a.refreshTags();
+            },
+            .note_delete => if (m.ctx_target < a.st.notes.items.len) {
+                if (a.note != null and a.note.? == m.ctx_target) {
+                    a.deleteNote();
+                } else {
+                    a.st.trash(m.ctx_target) catch {};
+                    if (a.note) |cur| if (cur > m.ctx_target) {
+                        a.note = cur - 1;
+                    };
+                    a.refilter();
+                    a.refreshTags();
+                }
             },
         }
     }
@@ -1783,22 +2186,73 @@ pub const App = struct {
         const i = a.note orelse return;
         const vh = a.viewH();
         const top = a.scroll - vh;
-        const bot = a.scroll + 2 * vh;
+        const bot = a.scroll + 4 * vh;
         const p = &a.page;
         if (p.tops.items.len != a.d.blocks.items.len + 1) return;
         for (a.d.blocks.items, 0..) |*b, bi| {
             if (b.attrs.kind != .image or b.attrs.page == 0) continue;
-            const y = p.tops.items[bi];
+            const y = a.viewY(p.tops.items[bi]);
+            // side by side, the next page may be higher up again
             if (y > bot) break;
-            if (p.tops.items[bi + 1] < top) continue;
+            if (y + p.tops.items[bi + 1] - p.tops.items[bi] < top) continue;
             if (y + 0 >= a.scroll and y <= a.scroll + vh) continue;
             const sz = p.imageSize(b);
             _ = a.imgs.getPage(a.st.notes.items[i].dir, b.attrs.media, b.attrs.page, @intFromFloat(@ceil(sz[0])), @intFromFloat(@ceil(sz[1])));
         }
     }
 
+    /// A file opened from outside (file manager, terminal, zathura). A PDF that is already in a
+    /// note opens that note, with the writing on it, instead of a second empty copy.
+    pub fn openFile(a: *App, path: []const u8) void {
+        if (std.ascii.endsWithIgnoreCase(path, ".pdf")) if (a.noteWithPdf(path)) |i| {
+            if (a.graph_on) a.closeGraph();
+            a.exitReplay(false);
+            a.open(i);
+            a.startRead();
+            return a.say("Back where you left it. ? shows the keys, i edits");
+        };
+        if (std.ascii.endsWithIgnoreCase(path, ".epub")) if (a.noteWithBook(path)) |i| {
+            a.open(i);
+            a.startRead();
+            return a.say("Back where you left it. ? shows the keys, i edits");
+        };
+        const had = a.st.notes.items.len;
+        const had_pdf = a.note != null and app_read.hasPdf(a);
+        a.importFile(path);
+        // an empty note is used again, so the number of notes can stay the same
+        if (a.st.notes.items.len != had or !had_pdf) if (a.note != null and app_read.hasPdf(a)) {
+            a.startRead();
+            a.say("Reading: j k d u move · f links · select to highlight · ? all keys · i to edit");
+        };
+        // nothing came of it (no such file, no PDFium): still show a note
+        if (a.note == null) if (a.visible.items.len > 0) a.open(a.visible.items[0]) else a.newNote();
+    }
+
+    /// The note that holds a copy of the PDF at `path`, byte for byte.
+    fn noteWithPdf(a: *App, path: []const u8) ?usize {
+        const want = sys.stamp(path) orelse return null;
+        var data: ?[]u8 = null;
+        defer if (data) |x| a.gpa.free(x);
+        for (a.st.notes.items, 0..) |m, i| {
+            const entries = sys.listDir(a.gpa, m.dir) catch continue;
+            defer sys.freeEntries(a.gpa, entries);
+            for (entries) |e| {
+                if (e.dir or !std.mem.endsWith(u8, e.name, ".pdf")) continue;
+                var fb: [4096]u8 = undefined;
+                const full = std.fmt.bufPrint(&fb, "{s}/{s}", .{ m.dir, e.name }) catch continue;
+                if ((sys.stamp(full) orelse continue).size != want.size) continue;
+                if (data == null) data = sys.readFile(a.gpa, path, 1 << 30) catch return null;
+                const have = sys.readFile(a.gpa, full, 1 << 30) catch continue;
+                defer a.gpa.free(have);
+                if (std.mem.eql(u8, have, data.?)) return i;
+            }
+        }
+        return null;
+    }
+
     pub fn importFile(a: *App, path: []const u8) void {
         if (std.ascii.endsWithIgnoreCase(path, ".xopp") or std.ascii.endsWithIgnoreCase(path, ".xoj")) return a.importXopp(path);
+        if (std.ascii.endsWithIgnoreCase(path, ".epub")) return a.importEpub(path);
         a.importPdf(path);
     }
 
@@ -1988,8 +2442,8 @@ pub const App = struct {
         var w: f32 = a.u(8);
         for (0..a.fmtCount()) |i| w += a.fmtItemW(i);
         const h = a.u(34);
-        const o = a.pageOrigin();
         const cb = a.pg().caretBox(&a.d, a.sel.start());
+        const o = a.originAt(cb.y);
         const ce = a.pg().caretBox(&a.d, a.sel.end());
         const cv = a.canvasRect();
         const cx = if (@abs(cb.y - ce.y) < 1) o[0] + (cb.x + ce.x) / 2 else o[0] + cb.x + a.u(60);
@@ -2126,7 +2580,7 @@ pub const App = struct {
     }
 
     pub fn exportPdf(a: *App) void {
-        a.exportPdfTo(null);
+        a.exportPdfTo(null, .{});
     }
 
     pub fn printNote(a: *App) void {
@@ -2134,7 +2588,7 @@ pub const App = struct {
         const dir = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
         const p = std.fmt.bufPrintSentinel(&pb, "{s}/lekha-print.pdf", .{dir}, 0) catch return;
         if (sys.exists(p)) sys.removeFile(p) catch {};
-        a.exportPdfTo(p);
+        a.exportPdfTo(p, .{});
         if (!sys.exists(p)) return;
         if (sys.getenv("LEKHA_DIR") != null) return a.say("Sent to the printer");
         var db: [1100]u8 = undefined;
@@ -2145,7 +2599,28 @@ pub const App = struct {
         a.say("Sent to the printer (or opened for printing)");
     }
 
-    pub fn exportPdfTo(a: *App, dest: ?[:0]const u8) void {
+    /// Where the PDF pages of the note between `top` and `next` go on page `out_page`.
+    fn placePdfPages(a: *App, list: *std.ArrayList(pdf_mod.ComposePlacement), out_page: u32, top: f32, next: f32, mx: f64, my: f64, k: f64, h_pt: f64) void {
+        for (a.d.blocks.items, 0..) |b, bi| {
+            if (b.attrs.kind != .image or b.attrs.page == 0) continue;
+            const rc = a.page.imageRect(&a.d, @intCast(bi));
+            if (rc.y + rc.h <= top or rc.y >= next) continue;
+            var spb: [4096]u8 = undefined;
+            const sp = a.pdfPathForBlock(&spb, @intCast(bi)) orelse continue;
+            const spz = a.gpa.dupeSentinel(u8, sp, 0) catch continue;
+            list.append(a.gpa, .{
+                .out_page = out_page,
+                .src_path = spz,
+                .src_page = b.attrs.page - 1,
+                .x_pt = mx + k * rc.x,
+                .y_bottom_pt = h_pt - (my + k * (rc.y - top) + k * rc.h),
+                .w_pt = k * rc.w,
+                .h_pt = k * rc.h,
+            }) catch a.gpa.free(spz);
+        }
+    }
+
+    pub fn exportPdfTo(a: *App, dest: ?[:0]const u8, opt: app_export.Paper) void {
         if (!vecout.available()) return a.say("PDF export needs cairo (libcairo2)");
         var db: [1024]u8 = undefined;
         const dir = pdfDir(&db);
@@ -2174,9 +2649,9 @@ pub const App = struct {
         var tb: [256]u8 = undefined;
         const title_z = std.fmt.bufPrintSentinel(&tb, "{s}", .{name[0..@min(name.len, 200)]}, 0) catch "note";
 
-        const w_pt: f64 = 595.28;
-        const h_pt: f64 = 841.89;
-        const margin: f64 = 54;
+        const w_pt = opt.w;
+        const h_pt = opt.h;
+        const margin = opt.margin;
         const saved_zoom = a.zoom;
         const saved_paged = a.page.paged;
         a.zoom = 1;
@@ -2228,42 +2703,33 @@ pub const App = struct {
         }
         var pages: u32 = 0;
         if (a.page.paged and a.page.sheets.items.len > 0) {
-            for (a.page.sheets.items) |sh| {
+            // a sheet has its own margins, so it fills the paper; a longer one is made to fit
+            const sheet_w: f64 = cw + a.u(72);
+            for (a.page.sheets.items, 1..) |sh, no| {
+                if (!app_export.inRange(opt.range, no)) continue;
                 const top = sh.y;
                 const next = sh.y + sh.h;
-                const pg_h_pt = @max(h_pt, margin * 2 + @as(f64, sh.h) * k);
-                out.beginPageAt(margin, margin, k, min_x, top, eff_w, next - top, light.bg.alpha(0), w_pt, pg_h_pt);
+                const ks = @min(w_pt / sheet_w, h_pt / @as(f64, sh.h));
+                const mx = (w_pt - @as(f64, cw) * ks) / 2;
+                const my = (h_pt - @as(f64, sh.h) * ks) / 2;
+                out.beginPageAt(mx, my, ks, 0, top, cw, next - top, light.bg.alpha(0), w_pt, h_pt);
                 const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
                 a.page.draw(a.r, a.fonts, &a.d, &light, view, doc.Sel.caret(.{ .block = 0, .off = 0 }), false);
                 out.endPage();
                 if (do_compose) {
-                    compose_pages.append(a.gpa, .{ .w_pt = w_pt, .h_pt = pg_h_pt }) catch {};
-                    for (a.d.blocks.items, 0..) |b, bi| {
-                        if (b.attrs.kind != .image or b.attrs.page == 0) continue;
-                        const rc = a.page.imageRect(&a.d, @intCast(bi));
-                        if (rc.y + rc.h <= top or rc.y >= next) continue;
-                        var spb: [4096]u8 = undefined;
-                        if (a.pdfPathForBlock(&spb, @intCast(bi))) |sp| {
-                            const spz = a.gpa.dupeSentinel(u8, sp, 0) catch continue;
-                            placements.append(a.gpa, .{
-                                .out_page = pages,
-                                .src_path = spz,
-                                .src_page = b.attrs.page - 1,
-                                .x_pt = margin + k * (rc.x - min_x),
-                                .y_bottom_pt = pg_h_pt - (margin + k * (rc.y - top) + k * rc.h),
-                                .w_pt = k * rc.w,
-                                .h_pt = k * rc.h,
-                            }) catch a.gpa.free(spz);
-                        }
-                    }
+                    compose_pages.append(a.gpa, .{ .w_pt = w_pt, .h_pt = h_pt }) catch {};
+                    a.placePdfPages(&placements, pages, top, next, mx, my, ks, h_pt);
                 }
                 pages += 1;
             }
         } else {
             var top: f32 = 0;
-            while (top < bottom - 1 and pages < 2000) : (pages += 1) {
+            var no: usize = 0;
+            while (top < bottom - 1 and no < 2000) {
+                no += 1;
                 var next = top + ch;
-                if (next < bottom) {
+                {
+                    const more = next < bottom;
                     var best: f32 = 0;
                     for (tops, 0..) |t, bi| {
                         if (bi < a.d.blocks.items.len and a.d.blocks.items[bi].attrs.kind == .page_break and t > top + 4 and t <= next) {
@@ -2274,9 +2740,13 @@ pub const App = struct {
                             best = t;
                             break;
                         }
-                        if (t > top + ch * 0.55 and t <= next) best = t;
+                        if (more and t > top + ch * 0.55 and t <= next) best = t;
                     }
                     if (best > 0) next = best;
+                }
+                if (!app_export.inRange(opt.range, no)) {
+                    top = next;
+                    continue;
                 }
                 out.beginPageAt(margin, margin, k, min_x, top, eff_w, next - top, light.bg.alpha(0), w_pt, h_pt);
                 const view: page_mod.Page.View = .{ .ox = 0, .oy = 0, .y0 = top, .y1 = next, .clip = .{ .x = -1e6, .y = -1e6, .w = 2e6, .h = 2e6 } };
@@ -2284,25 +2754,9 @@ pub const App = struct {
                 out.endPage();
                 if (do_compose) {
                     compose_pages.append(a.gpa, .{ .w_pt = w_pt, .h_pt = h_pt }) catch {};
-                    for (a.d.blocks.items, 0..) |b, bi| {
-                        if (b.attrs.kind != .image or b.attrs.page == 0) continue;
-                        const rc = a.page.imageRect(&a.d, @intCast(bi));
-                        if (rc.y + rc.h <= top or rc.y >= next) continue;
-                        var spb: [4096]u8 = undefined;
-                        if (a.pdfPathForBlock(&spb, @intCast(bi))) |sp| {
-                            const spz = a.gpa.dupeSentinel(u8, sp, 0) catch continue;
-                            placements.append(a.gpa, .{
-                                .out_page = pages,
-                                .src_path = spz,
-                                .src_page = b.attrs.page - 1,
-                                .x_pt = margin + k * (rc.x - min_x),
-                                .y_bottom_pt = h_pt - (margin + k * (rc.y - top) + k * rc.h),
-                                .w_pt = k * rc.w,
-                                .h_pt = k * rc.h,
-                            }) catch a.gpa.free(spz);
-                        }
-                    }
+                    a.placePdfPages(&placements, pages, top, next, margin - k * min_x, margin, k, h_pt);
                 }
+                pages += 1;
                 top = next;
             }
         }
@@ -2470,7 +2924,7 @@ pub const App = struct {
         const k = diagram.scaleOf(dg, da.plot, da.s);
         const ox = da.plot.x + (da.plot.w - dg.w * k) / 2;
         const oy = da.plot.y + 4 * da.s;
-        const o = a.pageOrigin();
+        const o = a.originAt(oy);
         for (dg.nodes) |nd| if (std.mem.eql(u8, nd.id, id)) return .{ o[0] + ox + nd.x * k, o[1] + oy + nd.y * k };
         return null;
     }
@@ -2553,9 +3007,21 @@ pub const App = struct {
         return &a.page;
     }
 
-    pub fn toPage(a: *const App, x: f32, y: f32) [2]f32 {
-        const o = a.pageOrigin();
-        return .{ x - o[0], y - o[1] };
+    /// Two pages side by side on or off. It needs separate pages, so it turns those on, and
+    /// the place being read stays in view.
+    pub fn toggleTwoPage(a: *App) void {
+        const at = a.pg().blockAt(a.pageY(a.scroll + a.viewH() * 0.35));
+        const on = !(a.cfg.two_page and a.cfg.canvas == .pages);
+        a.cfg.two_page = on;
+        if (on) a.cfg.canvas = .pages;
+        a.scroll_x = 0;
+        a.scroll_x_target = 0;
+        a.applySettings(true);
+        if (at < a.d.blocks.items.len) {
+            a.scroll_target = std.math.clamp(a.viewY(a.pg().tops.items[at]) - a.u(48), a.minScroll(), a.maxScroll());
+            a.scroll = a.scroll_target;
+        }
+        a.say(if (!on) "One page across" else if (a.twoUp()) "Two pages side by side" else "Two pages side by side: needs a wider window");
     }
 
     pub fn thumbRect(a: *const App) ?Rect {
@@ -2654,7 +3120,8 @@ pub const App = struct {
             const y_mid = rc.y - top + (bx.y0 + bx.y1) * 0.5 * rc.h;
             const x0 = rc.x + bx.x0 * rc.w;
             const x1 = rc.x + bx.x1 * rc.w;
-            const h = @max((bx.y1 - bx.y0) * rc.h * 0.72, 8);
+            // the brush reaches 3.2 times its nominal width to each side
+            const h = @max((bx.y1 - bx.y0) * rc.h * 1.1, 6) / 6.4;
             var pts = [_]doc.Point{
                 .{ .x = 0, .y = 0, .p = 0.7 },
                 .{ .x = @max(x1 - x0, 2), .y = 0, .p = 0.7 },
@@ -2697,7 +3164,7 @@ pub const App = struct {
     }
 
     pub fn maxScroll(a: *const App) f32 {
-        const base = @max(0, a.page.height(a.viewH()) - a.viewH());
+        const base = @max(0, a.contentH() - a.viewH());
         if (a.cfg.canvas == .infinite) return @max(base, a.scroll_target);
         return base;
     }
@@ -2708,8 +3175,9 @@ pub const App = struct {
         const pad = a.u(48);
         const min_c = @min(0, a.page.ink_left);
         const max_c = @max(col, a.page.ink_right);
-        const left_ov = @max(0, (col / 2 - min_c) + pad - cv.w / 2);
-        const right_ov = @max(0, (max_c - col / 2) + pad - cv.w / 2);
+        const half = if (a.spread()) a.spreadStep() / 2 else 0;
+        const left_ov = @max(0, (col / 2 - min_c) + half + pad - cv.w / 2);
+        const right_ov = @max(0, (max_c - col / 2) + half + pad - cv.w / 2);
         if (a.cfg.canvas == .infinite) {
             const extra = cv.w * 0.85;
             return .{
@@ -2788,6 +3256,8 @@ pub const App = struct {
     pub const noteByDir = app_notes.noteByDir;
     pub const pushHistory = app_notes.pushHistory;
     pub const goHistory = app_notes.goHistory;
+    pub const pushTab = app_notes.pushTab;
+    pub const closeTab = app_notes.closeTab;
     pub const currentFolder = app_notes.currentFolder;
     pub const saveNow = app_notes.saveNow;
     pub const open = app_notes.open;
@@ -2887,7 +3357,7 @@ pub const App = struct {
     }
 
     pub fn caretOn(a: *App) bool {
-        if (!a.focused or a.tool != .text or a.search_focus) return false;
+        if (!a.focused or a.tool != .text or a.search_focus or a.read.on) return false;
         const t = sys.nowMs() - a.blink_epoch;
         if (t < 530 or t > 30_000) return true;
         return @mod(@divTrunc(t, 530), 2) == 0;
@@ -2936,9 +3406,11 @@ pub const App = struct {
     pub const textIcon = app_graph.textIcon;
     pub const searchRect = app_graph.searchRect;
     pub const folderRowH = app_graph.folderRowH;
+    pub const filterBarTop = app_graph.filterBarTop;
     pub const foldersTop = app_graph.foldersTop;
     pub const tagsShown = app_graph.tagsShown;
     pub const tagsTop = app_graph.tagsTop;
+    pub const notesHeaderTop = app_graph.notesHeaderTop;
     pub const notesTop = app_graph.notesTop;
     pub const noteRowH = app_graph.noteRowH;
     pub const drawSidebar = app_graph.drawSidebar;
@@ -2981,6 +3453,16 @@ pub const App = struct {
     pub const drawQuick = app_quick.drawQuick;
     pub const pal_tools = app_quick.pal_tools;
     pub const pal_colors = app_quick.pal_colors;
+    pub const wheelBtnRect = app_color.wheelBtnRect;
+    pub const wheelRect = app_color.wheelRect;
+    pub const openWheel = app_color.openWheel;
+    pub const closeWheel = app_color.closeWheel;
+    pub const wheelPress = app_color.wheelPress;
+    pub const wheelMove = app_color.wheelMove;
+    pub const wheelRelease = app_color.wheelRelease;
+    pub const wheelKey = app_color.wheelKey;
+    pub const drawWheelBtn = app_color.drawWheelBtn;
+    pub const drawWheel = app_color.drawWheel;
     pub const pal_blocks = app_quick.pal_blocks;
     pub const pal_block_w = app_quick.pal_block_w;
     pub const colorsInset = app_quick.colorsInset;
@@ -3015,6 +3497,19 @@ pub const App = struct {
     pub const head_btns = app_panels.head_btns;
     pub const pal_tips = app_panels.pal_tips;
     pub const tip_delay = app_panels.tip_delay;
+    pub const zoomPillRect = app_panels.zoomPillRect;
+    pub const paperPillRect = app_panels.paperPillRect;
+    pub const outlinePillRect = app_panels.outlinePillRect;
+    pub const exportPillRect = app_panels.exportPillRect;
+    pub const layersPillRect = app_panels.layersPillRect;
+    pub const stickersPillRect = app_panels.stickersPillRect;
+    pub const pagesPillRect = app_panels.pagesPillRect;
+    pub const dailyPillRect = app_panels.dailyPillRect;
+    pub const lassoBarRect = app_lasso.lassoBarRect;
+    pub const lassoBarClick = app_lasso.lassoBarClick;
+    pub const sizeSliderRect = app_brushes.sizeSliderRect;
+    pub const drawSizeSlider = app_brushes.drawSizeSlider;
+    pub const sizeSliderClick = app_brushes.sizeSliderClick;
     pub const headBtnRect = app_panels.headBtnRect;
     pub const headPress = app_panels.headPress;
     pub const drawHeadButtons = app_panels.drawHeadButtons;
@@ -3069,6 +3564,34 @@ pub const App = struct {
     pub const layerMergeDown = app_extras.layerMergeDown;
     pub const layerDelete = app_extras.layerDelete;
     pub const layerNext = app_extras.layerNext;
+    pub const layerToggleLock = app_ink.layerToggleLock;
+    pub const layerNextBlend = app_ink.layerNextBlend;
+    pub const drawLayerThumb = app_ink.drawLayerThumb;
+    pub const layerSlide = app_ink.layerSlide;
+    pub const layerMove = app_ink.layerMove;
+    pub const openAlignMenu = app_ink.openAlignMenu;
+
+    // ------------------------------------------------------------ in app_read.zig
+    pub const toggleRead = app_read.toggleRead;
+    pub const importEpub = app_read.importEpub;
+    pub const noteWithBook = app_read.noteWithBook;
+    pub const startRead = app_read.startRead;
+    pub const leaveRead = app_read.leaveRead;
+    pub const keepView = app_read.keepView;
+    pub const loadView = app_read.loadView;
+    pub const settleRead = app_read.settleRead;
+    pub const readKey = app_read.readKey;
+    pub const drawRead = app_read.drawRead;
+    pub const pdfBarRect = app_read.pdfBarRect;
+    pub const pdfBarPress = app_read.pdfBarPress;
+    pub const underlinePdfSel = app_read.underlinePdfSel;
+    pub const gatherHighlights = app_read.gatherHighlights;
+    pub const jumpHighlight = app_read.jumpHighlight;
+    pub const copyHighlights = app_read.copyHighlights;
+    pub const duplicateInk = app_ink.duplicateInk;
+    pub const alignInk = app_ink.alignInk;
+    pub const cycleSpeed = app_audio.cycleSpeed;
+    pub const makeCallout = app_tables.makeCallout;
     pub const addFloatBox = app_extras.addFloatBox;
     pub const boxAt = app_extras.boxAt;
     pub const boxPress = app_extras.boxPress;
@@ -3162,6 +3685,35 @@ pub const App = struct {
     pub const endDrag = app_pointer.endDrag;
     pub const scrollBy = app_pointer.scrollBy;
     pub const penDown = app_pointer.penDown;
+    pub const overCard = app_pointer.overCard;
+    pub const refRect = app_ref.refRect;
+    pub const openRef = app_ref.openRef;
+    pub const toggleRef = app_ref.toggleRef;
+    pub const closeRef = app_ref.closeRef;
+    pub const refPress = app_ref.refPress;
+    pub const refMove = app_ref.refMove;
+    pub const refDragging = app_ref.refDragging;
+    pub const refRelease = app_ref.refRelease;
+    pub const overRef = app_ref.overRef;
+    pub const refZoom = app_ref.refZoom;
+    pub const refScroll = app_ref.refScroll;
+    pub const drawRef = app_ref.drawRef;
+    pub const twoUp = app_spread.twoUp;
+    pub const spread = app_spread.spread;
+    pub const spreadStep = app_spread.spreadStep;
+    pub const originAt = app_spread.originAt;
+    pub const viewY = app_spread.viewY;
+    pub const pageY = app_spread.pageY;
+    pub const toPage = app_spread.toPage;
+    pub const holdSheet = app_spread.holdSheet;
+    pub const contentH = app_spread.contentH;
+    pub const drawSpread = app_spread.drawSpread;
+    pub const drawPageView = app_draw.drawPageView;
+    pub const touchDown = app_touch.touchDown;
+    pub const touchMove = app_touch.touchMove;
+    pub const touchUp = app_touch.touchUp;
+    pub const touchCancel = app_touch.touchCancel;
+    pub const touchTick = app_touch.touchTick;
     pub const penMove = app_pointer.penMove;
     pub const penUp = app_pointer.penUp;
     pub const penHover = app_pointer.penHover;

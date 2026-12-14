@@ -1,0 +1,47 @@
+# The colour wheel, layer blend modes; kept with the note
+type Colours\n
+key alt+p
+key ctrl+p
+type Ink: any colour
+key Return
+type 3c7a9f
+key Escape
+pen 440 220 620 260
+expectcolor 0 #3c7a9f
+# the swatch after the named colours opens it; the ring picks the hue, the square the rest
+click 866 740
+drag 866 405 944 420
+drag 830 540 922 446
+key Escape
+pen 440 320 620 360
+expectcolor 1 #fcb803
+# chosen ink takes the colour, as one undo step
+key alt+l
+click 530 240
+expectinksel 1
+click 866 740
+type ff8800
+key Escape
+expectcolor 1 #ff8800
+key ctrl+z
+expectcolor 1 #3c7a9f
+key Escape
+key ctrl+p
+type Layer: add
+key Return
+key alt+p
+pen 440 420 620 460
+key ctrl+p
+type Layers: manage
+key Return
+expectblend 1 normal
+click 392 135
+expectblend 1 multiply
+click 392 135
+expectblend 1 screen
+key Escape
+save
+reopen
+expectblend 1 screen
+expectcolor 0 #fcb803
+expectlayers 2

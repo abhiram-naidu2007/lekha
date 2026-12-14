@@ -9,6 +9,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MODULE_H
+#include FT_LCD_FILTER_H
 #include FT_DRIVER_H
 #include FT_OUTLINE_H
 #include <hb.h>
@@ -18,6 +19,10 @@
 #include <fontconfig/fontconfig.h>
 #include <png.h>
 #include <zlib.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <sys/inotify.h>
 #include <sys/timerfd.h>

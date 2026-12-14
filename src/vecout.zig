@@ -49,6 +49,7 @@ const Api = struct {
     flush: *const fn (*Surface) callconv(.c) void,
     source_surface: *const fn (*Cr, *Surface, f64, f64) callconv(.c) void,
     paint_alpha: *const fn (*Cr, f64) callconv(.c) void,
+    operator: *const fn (*Cr, c_int) callconv(.c) void,
 };
 
 var api: ?Api = null;
@@ -87,6 +88,7 @@ fn ensure() ?Api {
         .{ "image_data", "cairo_image_surface_get_data" }, .{ "image_stride", "cairo_image_surface_get_stride" },
         .{ "mark_dirty", "cairo_surface_mark_dirty" },     .{ "flush", "cairo_surface_flush" },
         .{ "source_surface", "cairo_set_source_surface" }, .{ "paint_alpha", "cairo_paint_with_alpha" },
+        .{ "operator", "cairo_set_operator" },
     }) |pair| {
         @field(a, pair[0]) = sym(h, @FieldType(Api, pair[0]), pair[1]) orelse return null;
     }
@@ -161,6 +163,12 @@ pub const Doc = struct {
         a.rectangle(d.cr, -mx / k, 0, cw + 2 * mx / k, ch);
         a.clip(d.cr);
         a.translate(d.cr, -left, -top);
+    }
+
+    /// How what follows mixes with what is below: a `doc.Blend` by number.
+    pub fn blend(d: *Doc, mode: u8) void {
+        const ops = [_]c_int{ 2, 14, 15, 12 }; // over, multiply, screen, add
+        d.a.operator(d.cr, ops[@min(mode, ops.len - 1)]);
     }
 
     pub fn endPage(d: *Doc) void {

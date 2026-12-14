@@ -115,6 +115,7 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
     a.scale = scale;
     a.needs_frame = false;
     a.anim = false;
+    a.touchTick();
     const r = a.r;
     r.begin(@intFromFloat(w), @intFromFloat(h));
 
@@ -126,6 +127,7 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
     a.page.paged = a.cfg.canvas == .pages;
     a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
     a.page.extra_h = a.backHeight();
+    a.settleRead();
     // smooth scrolling toward the target
     a.scroll_target = std.math.clamp(a.scroll_target, a.minScroll(), a.maxScroll());
     if (@abs(a.scroll_target - a.scroll) > 0.5) {
@@ -139,19 +141,26 @@ pub fn frame(a: *App, w: f32, h: f32, scale: f32) void {
         a.anim = true;
     } else a.scroll_x = a.scroll_x_target;
 
-    if (!a.graph_on) a.prefetchPages();
-    if (a.graph_on) a.drawGraph() else a.drawCanvas();
+    // pages in view first, then the ones around them
+    if (a.graph_on) a.drawGraph() else {
+        a.drawCanvas();
+        a.prefetchPages();
+    }
     a.drawSide();
     if (a.sidebar) a.drawSidebar();
+    a.drawRef();
     if (a.rewind != null and !a.graph_on) {
         a.drawRewindBar();
     } else if (!a.graph_on) {
         a.drawNibPreview();
-        if (!a.tablet) a.drawPalette();
+        if (!a.tablet and !(a.read.on and a.tool == .text)) a.drawPalette();
+        a.drawSizeSlider();
         if (a.brush_card and !a.tablet) a.drawBrushCard();
+        if (!a.tablet and !a.paletteText()) a.drawWheel();
         if (a.ring != null) a.drawRing();
     }
     if (a.tablet) a.drawTabletExit() else if (!a.capture) a.drawHeadButtons();
+    if (!a.graph_on and a.rewind == null) a.drawRead();
     a.drawAudio();
     if (!a.graph_on and a.find != null) a.drawFindBar();
     a.slashSync();
@@ -262,7 +271,6 @@ pub fn drawPaper(a: *App, v: page_mod.Page.View) void {
 }
 
 pub fn drawCanvas(a: *App) void {
-    const r = a.r;
     const cv = a.canvasRect();
     const th = &a.th;
     const o = a.pageOrigin();
@@ -275,6 +283,27 @@ pub fn drawCanvas(a: *App) void {
         .clip = .{ .x = cv.x, .y = top, .w = cv.w, .h = cv.h - top },
         .mouse = .{ a.mx, a.my },
     };
+    a.imgs.look = .{
+        .tint = if (a.cfg.pdf_theme) .{ .paper = th.bg.pack()[0..3].*, .text = th.fg.pack()[0..3].* } else null,
+        .lcd = a.cfg.sharp_text,
+    };
+    if (a.spread()) {
+        a.drawSpread(view);
+    } else {
+        a.drawPageView(view);
+        a.drawBacklinks(view);
+    }
+    a.drawEmptyHint();
+    a.drawScrollbar();
+    a.drawHScrollbar();
+    drawHeader(a, cv, top);
+}
+
+/// The page as `view` shows it, with the marks that lie on it.
+pub fn drawPageView(a: *App, view: page_mod.Page.View) void {
+    const r = a.r;
+    const th = &a.th;
+    const o = [2]f32{ view.ox, view.oy };
     a.drawPaper(view);
     a.drawFindHits(view);
     a.page.draw(r, a.fonts, &a.d, th, view, a.sel, a.caretOn() and a.rewind == null);
@@ -305,13 +334,13 @@ pub fn drawCanvas(a: *App) void {
     }
 
     a.drawSpelling(view);
-    a.drawBacklinks(view);
-    a.drawEmptyHint();
-    a.drawScrollbar();
-    a.drawHScrollbar();
+}
 
-    // header: the note's date, quiet
-    const hh = a.headerH();
+/// The line above the page: folder, date, tabs.
+fn drawHeader(a: *App, cv: Rect, top: f32) void {
+    const r = a.r;
+    const th = &a.th;
+    const hh = @round(a.u(34));
     if (a.scroll > 1) r.rect(cv.x, top - 1, cv.w, 1, th.surface1.alpha(0.6), 0);
     if (a.note != null and !a.tablet) {
         const i = a.note.?;
@@ -319,7 +348,7 @@ pub fn drawCanvas(a: *App) void {
         const date_base = if (a.capture) "Quick note · Ctrl Enter or Esc files it" else formatDate(&buf, a.st.notes.items[i].modified, true);
         var pbuf: [96]u8 = undefined;
         const date = if (!a.capture and a.cfg.canvas == .pages and a.page.sheets.items.len > 1) blk_pg: {
-            const probe = a.scroll + a.viewH() * 0.35;
+            const probe = a.pageY(a.scroll + a.viewH() * 0.35);
             var cur_pg: usize = 1;
             for (a.page.sheets.items, 0..) |sh, si| {
                 if (probe >= sh.y) cur_pg = si + 1;
@@ -327,16 +356,47 @@ pub fn drawCanvas(a: *App) void {
             break :blk_pg std.fmt.bufPrint(&pbuf, "{s}  ·  Page {d}/{d}", .{ date_base, cur_pg, a.page.sheets.items.len }) catch date_base;
         } else if (!a.capture and a.d.layers.items.len > 1) blk_ly: {
             break :blk_ly std.fmt.bufPrint(&pbuf, "{s}  ·  {s}", .{ date_base, a.d.layerName(a.d.active_layer) }) catch date_base;
+        } else if (!a.capture) blk_wc: {
+            if (a.wc_ver != a.d.version or a.wc_note != a.note) {
+                var wc: usize = 0;
+                for (a.d.blocks.items) |b| {
+                    var in_w = false;
+                    for (b.text.items) |ch| {
+                        const ws = ch == ' ' or ch == '\n' or ch == '\t';
+                        if (!ws and !in_w) wc += 1;
+                        in_w = !ws;
+                    }
+                }
+                a.wc_cached = wc;
+                a.wc_ver = a.d.version;
+                a.wc_note = a.note;
+            }
+            break :blk_wc std.fmt.bufPrint(&pbuf, "{s}  ·  {d}w", .{ date_base, a.wc_cached }) catch date_base;
         } else date_base;
         const f = a.fonts.fileForWeight(.sans, .regular);
         const sz = a.u(10.5);
         const tw = a.textW(date, f, sz);
         const dx = cv.x + (cv.w - tw) / 2;
-        if (a.capture or dx + tw + a.u(10) < a.headBtnRect(0).x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
+        if (a.capture or dx + tw + a.u(10) < a.dailyPillRect().x) _ = a.text(date, dx, cv.y + hh * 0.5 + sz * 0.36, f, sz, th.dim, null);
     }
     if (a.tablet or a.capture) return;
     // header buttons: sidebar toggle (left), new note (right)
     a.icon(.sidebar, cv.x + a.u(10), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.toggleRect()));
+    if (a.note) |ni| {
+        const meta = a.st.notes.items[ni];
+        const f_bc = a.fonts.fileForWeight(.sans, .regular);
+        const sz_bc = a.u(10.5);
+        var bbuf: [128]u8 = undefined;
+        const folder_lbl = if (meta.folder.len > 0) meta.folder else "All Notes";
+        const title_lbl = if (meta.title.len > 0) meta.title else "New Note";
+        const bc = if (a.noteLocked(ni))
+            std.fmt.bufPrint(&bbuf, "{s}  ›  {s}  ·  Locked", .{ folder_lbl, title_lbl }) catch ""
+        else
+            std.fmt.bufPrint(&bbuf, "{s}  ›  {s}", .{ folder_lbl, title_lbl }) catch "";
+        const bx = cv.x + a.u(40);
+        const max_bw = @max(0, a.dailyPillRect().x - bx - a.u(12));
+        if (max_bw > a.u(40)) _ = a.text(bc, bx, cv.y + hh * 0.5 + sz_bc * 0.36, f_bc, sz_bc, th.dim, max_bw);
+    }
     a.icon(.compose, cv.x + cv.w - a.u(32), cv.y + (hh - a.u(22)) / 2, a.u(22), th.subtext, a.hover(a.newRect()));
 }
 

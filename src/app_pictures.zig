@@ -90,7 +90,7 @@ pub fn dropFiles(a: *App, uris: []const u8, x: f32, y: f32) void {
             n += 1;
         }
         const path = path_buf[0..n];
-        if (std.ascii.endsWithIgnoreCase(path, ".pdf")) {
+        if (std.ascii.endsWithIgnoreCase(path, ".pdf") or std.ascii.endsWithIgnoreCase(path, ".epub") or std.ascii.endsWithIgnoreCase(path, ".xopp")) {
             a.importFile(path);
             continue;
         }

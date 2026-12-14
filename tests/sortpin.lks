@@ -14,9 +14,9 @@ type sort notes by title
 key Return
 expectorder Apple Banana Cherry
 expectsetting sort title
-click 226 252
+click 226 @pin2
 expectorder Cherry Apple Banana
-click 226 252
+click 226 @pin2
 expectorder Banana Cherry Apple
 expectfile Banana.lekha/note.json "pinned": true
 key ctrl+p

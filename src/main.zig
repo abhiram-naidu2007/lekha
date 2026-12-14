@@ -1,6 +1,8 @@
 //! lekha: notes with text, ink and (later) diagrams on one page.
 //!
-//!   lekha                         open the window
+//!   lekha [FILE | --new]          open the window, or bring the open one to the front; FILE is a
+//!                                 PDF or Xournal++ file to write on, --new starts an empty note
+//!   lekha --capture               a small quick-note window
 //!   lekha --render OUT.png [--size WxH] [--scale S] [--script FILE]
 //!                                 draw headless (EGL surfaceless) and write a PNG; the script
 //!                                 drives the app like a user would, for tests
@@ -30,9 +32,10 @@ pub const chart = @import("chart.zig");
 pub const shapes = @import("shapes.zig");
 pub const images = @import("images.zig");
 pub const table = @import("table.zig");
+pub const instance = @import("instance.zig");
 
 fn usage() noreturn {
-    std.debug.print("usage: lekha [--capture] [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
+    std.debug.print("usage: lekha [FILE | --new | --capture] [--render OUT.png [--size WxH] [--scale S] [--script FILE]]\n", .{});
     std.process.exit(2);
 }
 
@@ -60,6 +63,8 @@ pub fn main(init: std.process.Init) !void {
             h = std.fmt.parseInt(u32, s[x + 1 ..], 10) catch usage();
         } else if (std.mem.eql(u8, a, "--capture")) {
             app.capture_mode = true;
+        } else if (std.mem.eql(u8, a, "--new")) {
+            app.open_new = true;
         } else if (std.mem.eql(u8, a, "--scale")) {
             scale = std.fmt.parseFloat(f32, nextArg(args, &i)) catch usage();
         } else if (a.len > 0 and a[0] != '-') {
@@ -68,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (render_out) |out| return headless(gpa, out, script, w, h, scale);
+    if (!app.capture_mode and !instance.claim(gpa, app.open_path, app.open_new)) return;
     try wl.run(gpa);
 }
 
@@ -77,6 +83,19 @@ fn nextArg(list: []const [:0]const u8, k: *usize) []const u8 {
     k.* += 1;
     if (k.* >= list.len) usage();
     return list[k.*];
+}
+
+/// The screen y of a part of the notes list, so scripts do not depend on its layout:
+/// @note0 and @pin0 (a note's row and its pin), @folder0 (All Notes, then folders, then New Folder), @sort.
+fn rowY(a: *app.App, name: []const u8) ?f32 {
+    const digits = std.mem.trimStart(u8, name, "abcdefghijklmnopqrstuvwxyz");
+    const what = name[0 .. name.len - digits.len];
+    const i: f32 = @floatFromInt(std.fmt.parseInt(u32, if (digits.len > 0) digits else "0", 10) catch return null);
+    if (std.mem.eql(u8, what, "note")) return a.notesTop() + (i + 0.5) * a.noteRowH();
+    if (std.mem.eql(u8, what, "pin")) return a.notesTop() + i * a.noteRowH() + a.u(14);
+    if (std.mem.eql(u8, what, "folder")) return a.foldersTop() + (i + 0.5) * a.folderRowH();
+    if (std.mem.eql(u8, what, "sort")) return a.notesHeaderTop() + a.u(11);
+    return null;
 }
 
 fn settle(a: *app.App, w: u32, h: u32, s: f32) void {
@@ -132,7 +151,7 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 var it = std.mem.tokenizeAny(u8, rest, " ,");
                 while (it.next()) |t| {
                     if (nn == nums.len) break;
-                    nums[nn] = std.fmt.parseFloat(f32, t) catch break;
+                    nums[nn] = if (t[0] == '@') rowY(a, t[1..]) orelse break else std.fmt.parseFloat(f32, t) catch break;
                     nn += 1;
                 }
             }
@@ -258,6 +277,71 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: {d} layers, expected {d}", .{ ln_no, got, want });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "expectsteady")) {
+                // expectsteady: page down and back, then zoom in and out; no PDF page in view may
+                // be blank, neither when it comes into view nor while it redraws
+                for (0..40) |step| {
+                    const by = a.viewH();
+                    a.scroll = std.math.clamp(a.scroll + (if (step < 20) by else -by), a.minScroll(), a.maxScroll());
+                    a.scroll_target = a.scroll;
+                    a.page.blank_pages = 0;
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                    if (a.page.blank_pages > 0) {
+                        std.log.err("script line {d}: {d} blank pages at scroll step {d}", .{ ln_no, a.page.blank_pages, step });
+                        std.process.exit(1);
+                    }
+                    var spins: u32 = 0;
+                    while (a.imgs.busy() and spins < 50) : (spins += 1) {
+                        _ = c.usleep(5000);
+                        _ = a.tick(sys.nowMs());
+                        settle(a, w, h, scale);
+                    }
+                }
+                for ([_]f32{ 1.1, 1.25, 1.5, 1.2, 0.9, 1 }) |z| {
+                    a.setZoom(z, @floatFromInt(w / 2), @floatFromInt(h / 2));
+                    a.page.blank_pages = 0;
+                    a.frame(@floatFromInt(w), @floatFromInt(h), scale);
+                    if (a.page.blank_pages > 0) {
+                        std.log.err("script line {d}: {d} blank pages at zoom {d}", .{ ln_no, a.page.blank_pages, z });
+                        std.process.exit(1);
+                    }
+                    var spins: u32 = 0;
+                    while (a.imgs.busy() and spins < 400) : (spins += 1) {
+                        _ = c.usleep(5000);
+                        _ = a.tick(sys.nowMs());
+                        settle(a, w, h, scale);
+                    }
+                }
+            } else if (std.mem.eql(u8, cmd, "expectread") and nn >= 1) {
+                // expectread ON [PAGE [HIGHLIGHTS]]: reading or not, the page in view, how much is highlighted
+                a.page.sync(&a.eng, &a.d, a.columnW(), a.pageScale());
+                a.settleRead();
+                a.gatherHighlights();
+                const pg = app.app_read.pageNow(a)[0];
+                if (a.read.on != (nums[0] != 0) or (nn >= 2 and pg != @as(u32, @intFromFloat(nums[1]))) or (nn >= 3 and a.read.highlights.items.len != @as(usize, @intFromFloat(nums[2])))) {
+                    std.log.err("script line {d}: reading {}, page {d}, {d} highlights", .{ ln_no, a.read.on, pg, a.read.highlights.items.len });
+                    for (a.read.highlights.items) |hl| std.log.err("  p. {d}: {s}", .{ hl.page, hl.text });
+                    std.process.exit(1);
+                }
+            } else if (std.mem.eql(u8, cmd, "handover")) {
+                // handover [FILE]: what a second start of lekha does (no file: an empty note)
+                instance.post(a.st.root, if (rest.len > 0) rest else null) catch |e| {
+                    std.log.err("script line {d}: handover: {s}", .{ ln_no, @errorName(e) });
+                    std.process.exit(1);
+                };
+                a.importInbox();
+            } else if (std.mem.eql(u8, cmd, "expectlayer") and nn >= 4) {
+                // expectlayer N opacity locked strokes
+                const li: u8 = @intFromFloat(nums[0]);
+                var cnt: usize = 0;
+                for (a.d.strokes.items) |s| if (s.layer == li) {
+                    cnt += 1;
+                };
+                const op: u32 = @intFromFloat(@round(a.d.layerOpacity(li) * 100));
+                if (op != @as(u32, @intFromFloat(nums[1])) or a.d.layerLocked(li) != (nums[2] != 0) or cnt != @as(usize, @intFromFloat(nums[3]))) {
+                    std.log.err("script line {d}: layer {d} has opacity {d}, locked {}, {d} strokes", .{ ln_no, li, op, a.d.layerLocked(li), cnt });
+                    std.process.exit(1);
+                }
             } else if (std.mem.eql(u8, cmd, "expectactivelayer") and nn >= 1) {
                 const want: u8 = @intFromFloat(nums[0]);
                 if (a.d.active_layer != want) {
@@ -348,6 +432,14 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     std.log.err("script line {d}: menu has {d} rows", .{ ln_no, n });
                     std.process.exit(1);
                 }
+            } else if (std.mem.eql(u8, cmd, "set")) {
+                // set NAME = VALUE: a line of settings.conf
+                var sb: [4096]u8 = undefined;
+                const n = a.cfg.write(&sb).len;
+                @memcpy(sb[n..][0..rest.len], rest);
+                a.cfg = .parse(sb[0 .. n + rest.len]);
+                a.applySettings(false);
+                settle(a, w, h, scale);
             } else if (std.mem.eql(u8, cmd, "expectsetting")) {
                 // expectsetting NAME VALUE (as written in settings.conf)
                 var buf: [2048]u8 = undefined;
@@ -665,6 +757,12 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 a.saveNow();
             } else if (std.mem.eql(u8, cmd, "shot")) {
                 settle(a, w, h, scale);
+                var spins: u32 = 0;
+                while (a.imgs.busy() and spins < 400) : (spins += 1) {
+                    _ = c.usleep(5000);
+                    _ = a.tick(sys.nowMs());
+                    settle(a, w, h, scale);
+                }
                 try writePng(gpa, &off, rest);
             } else if (std.mem.eql(u8, cmd, "expect")) {
                 // expect <block> <text>: stop with an error when the block's text differs
@@ -826,6 +924,17 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
             } else if (std.mem.eql(u8, cmd, "pinch") and nn >= 1) {
                 a.pinchBegin();
                 a.pinchZoom(std.fmt.parseFloat(f32, rest) catch 1);
+            } else if (std.mem.eql(u8, cmd, "touch")) {
+                // touch down|move ID X Y, touch up ID, touch hold (half a second goes by)
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                const what = it.next() orelse "";
+                const id = std.fmt.parseInt(i32, it.next() orelse "0", 10) catch 0;
+                const tx = std.fmt.parseFloat(f32, it.next() orelse "0") catch 0;
+                const ty = std.fmt.parseFloat(f32, it.next() orelse "0") catch 0;
+                if (std.mem.eql(u8, what, "down")) a.touchDown(id, tx, ty) else if (std.mem.eql(u8, what, "move")) a.touchMove(id, tx, ty) else if (std.mem.eql(u8, what, "up")) a.touchUp(id) else if (std.mem.eql(u8, what, "hold")) {
+                    a.touch.since -= 600;
+                    a.touchTick();
+                } else fail(ln_no, "unknown touch", rest);
             } else if (std.mem.eql(u8, cmd, "expectzoom") and nn >= 1) {
                 const want = std.fmt.parseFloat(f32, rest) catch 1;
                 if (@abs(a.zoom - want) > 0.01) fail(ln_no, "zoom differs", rest);
@@ -883,6 +992,9 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                 if (!a.quit) fail(ln_no, "still running", rest);
             } else if (std.mem.eql(u8, cmd, "expectnotes") and nn >= 1) {
                 if (a.st.notes.items.len != @as(usize, @intFromFloat(nums[0]))) fail(ln_no, "note count differs", rest);
+            } else if (std.mem.eql(u8, cmd, "expectlisted") and nn >= 1) {
+                // how many notes the list shows (the folder and the search applied)
+                if (a.visible.items.len != @as(usize, @intFromFloat(nums[0]))) fail(ln_no, "listed notes differ", rest);
             } else if (std.mem.eql(u8, cmd, "expecttoast")) {
                 if (std.mem.indexOf(u8, a.toastText(), rest) == null) fail(ln_no, "toast says", a.toastText());
             } else if (std.mem.eql(u8, cmd, "expecthas")) {
@@ -1008,13 +1120,22 @@ fn headless(gpa: std.mem.Allocator, out: []const u8, script: ?[]const u8, w0: u3
                     if (std.mem.eql(u8, st, "playing") and !playing) fail(ln_no, "audio not playing", rest);
                     if (std.mem.eql(u8, st, "idle") and playing) fail(ln_no, "audio still playing", rest);
                 }
+            } else if (std.mem.eql(u8, cmd, "expectref") and nn >= 1) {
+                // expectref OPEN [PAGE]
+                const open: f32 = if (a.ref != null) 1 else 0;
+                if (open != nums[0] or (nn > 1 and (a.ref == null or @as(f32, @floatFromInt(a.ref.?.page)) != nums[1]))) fail(ln_no, "reference window differs", rest);
+            } else if (std.mem.eql(u8, cmd, "expectblend") and nn >= 1) {
+                // expectblend LAYER NAME
+                var it = std.mem.tokenizeScalar(u8, rest, ' ');
+                _ = it.next();
+                if (!std.mem.eql(u8, @tagName(a.d.layerBlend(@intFromFloat(nums[0]))), it.next() orelse "")) fail(ln_no, "layer blend differs", rest);
             } else if (std.mem.eql(u8, cmd, "expectcolor") and nn >= 1) {
                 // expectcolor I: stroke I has palette colour index (ink red orange yellow green blue purple)
                 const i: usize = @intFromFloat(nums[0]);
                 var it = std.mem.tokenizeScalar(u8, rest, ' ');
                 _ = it.next();
                 const want = it.next() orelse "";
-                if (i >= a.d.strokes.items.len or !std.mem.eql(u8, @tagName(a.d.strokes.items[i].color), want)) {
+                if (i >= a.d.strokes.items.len or !std.mem.eql(u8, a.d.strokes.items[i].color.name(), want)) {
                     std.log.err("script line {d}: stroke {d} colour is not {s}", .{ ln_no, i, want });
                     std.process.exit(1);
                 }
@@ -1083,6 +1204,7 @@ fn writePng(gpa: std.mem.Allocator, off: *gl.Offscreen, path: []const u8) !void 
 
 test {
     _ = @import("xopp.zig");
+    _ = @import("epub.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("audio.zig");
     _ = @import("math.zig");
